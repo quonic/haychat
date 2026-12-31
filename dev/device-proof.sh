@@ -90,6 +90,11 @@ set -euo pipefail
 #                takes piet out, but not quinn, who was let in more than 90 days ago. omar's computer
 #                writes nothing there, except to mona, the manager. Then mona takes quinn out, and
 #                what was waiting goes out (D40).
+#  21. found:    rosa's only computer is stolen. She restores her key backup on a new one and says
+#                so (key-import-lost), which locks the old one out at once. When it turns up again,
+#                it reads the messages that it had and none from after that (kept-messages). It
+#                deletes everything that HayChat had there (delete-everything), but not her key
+#                backup, a file of hers in the folder, or what a link in it leads to (12.2).
 #
 # dev/live-proof.sh --devices (and --all) runs it. Its server is its own, on a fresh database that
 # it creates and drops: it needs a role that may create databases and a free UDP port
@@ -199,7 +204,8 @@ self_id() {
 }
 
 # peer_of CLIENT: the other account. alice's clients begin with a, bob's with b, erin's with e,
-# frank's with f, ida's with i, june's with j, kate's with k and leon's with l.
+# frank's with f, ida's with i, june's with j, kate's with k, leon's with l, rosa's with r and
+# sven's with s.
 peer_of() {
 	case $1 in
 	b*) echo "$alice_id" ;;
@@ -209,6 +215,8 @@ peer_of() {
 	j*) echo "$ida_id" ;;
 	k*) echo "$leon_id" ;;
 	l*) echo "$kate_id" ;;
+	r*) echo "$sven_id" ;;
+	s*) echo "$rosa_id" ;;
 	*) echo "$bob_id" ;;
 	esac
 }
@@ -1511,6 +1519,16 @@ lost_list() {
 	fail "$3: $last_result"
 }
 
+# make_admin_here CLIENT NICKNAME: on the database of this proof's own server.
+make_admin_here() {
+	local start
+	start=$(lines "$1")
+	proof_psql "$device_db" -v owner="$2" -f deploy/sql/make-admin.sql >/dev/null ||
+		fail "could not make $2 an admin"
+	expect_event "$1" '^\{"event":"account_updated",.*"isAdmin":true' "$start" \
+		"$1 did not hear that $2 is an admin" >/dev/null
+}
+
 # room_of CLIENT ACCESS NAME: CLIENT makes an encrypted room, which secret_id is from now on.
 room_of() {
 	local start line
@@ -1557,11 +1575,7 @@ for name in m2 m3; do
 	start_device "$name" "$mona"
 done
 expect_ok m1 device-name "${device_key[m3]}" "Desk $run_tag"
-start=$(lines m1)
-proof_psql "$device_db" -v owner="$mona" -f deploy/sql/make-admin.sql >/dev/null ||
-	fail "could not make mona an admin"
-expect_event m1 '^\{"event":"account_updated",.*"isAdmin":true' "$start" \
-	"m1 did not hear that mona is an admin" >/dev/null
+make_admin_here m1 "$mona"
 room_of m1 admin-invite "lost-$run_tag"
 lets_in m1 o1
 log_at 2 m1 m2 m3 o1
@@ -1731,6 +1745,101 @@ expect_event m1 "\"content\":\"held three of $run_tag\"\\}$" "$start" \
 [[ $(run_sql "SELECT count(*) FROM chat_messages WHERE room_id = $secret_id
 	AND sender_user_id = $omar_id") == 1 ]] || fail "omar's message is not there once"
 for name in m1 m3 o1 n1 p1 q1; do
+	stop_client "$name"
+done
+
+# reads_kept CLIENT KIND ID TITLE: CLIENT, which was removed, opens what it has of that room or
+# person. The answer is in last_result.
+reads_kept() {
+	local entry
+	expect_ok "$1" kept-messages
+	entry=$(grep -oE "\\{\"number\":[0-9]+,\"kind\":\"$2\",\"id\":$3,[^{}]*\\}" <<<"$last_result") ||
+		fail "client $1 has no messages of $2 $3: $last_result"
+	[[ "$entry" == *"\"title\":\"$4\"}" ]] || fail "client $1 does not know the name $4: $entry"
+	expect_ok "$1" kept-messages "$(field "$entry" number)"
+}
+
+echo "==> [devices] found: a stolen only computer is locked out, reads on, and deletes everything"
+rosa="dvr-$run_tag"
+sven="dvs-$run_tag"
+start_device r1 "$rosa"
+start_device s1 "$sven"
+rosa_id=$(self_id r1)
+sven_id=$(self_id s1)
+expect_ok r1 user-keys "$sven_id"
+expect_ok s1 user-keys "$rosa_id"
+make_admin_here s1 "$sven"
+room_of s1 member-invite "found-$run_tag"
+lets_in s1 r1
+log_at 2 r1 s1
+say s1 dm "before the file $run_tag" r1
+say r1 secret "in the room $run_tag" s1
+key_command r1 key-export "$work_dir/rosa.hckeys" "$passphrase"
+[[ "$last_result" == '{"ok":true,'* ]] || fail "r1's export failed"
+wait_status r1 isLocked true
+log_at 3 r1 s1 # The passphrase gave r1 a key of its own.
+device_key[r1]=$(status_field r1 key)
+say s1 dm "after the file $run_tag" r1
+say r1 dm "from the laptop $run_tag" s1
+refused r1 kept-messages "this computer was not removed from its account"
+refused r1 delete-everything "do not say that this one was removed"
+file_sum=$(sha256sum <"$work_dir/rosa.hckeys")
+sleep 1.1
+at=([r1]=$(lines r1))
+start_offline_client r2 r2
+key_command r2 key-import-lost "$work_dir/rosa.hckeys" "$passphrase"
+[[ "$last_result" == '{"ok":true,'* ]] || fail "the import of rosa's backup failed"
+expect_connected r2
+expect_ok r2 wait room_list 8000
+expect_event r1 '^\{"event":"session_ended",.*"kind":"device_refused",' "${at[r1]}" \
+	"the stolen computer kept its session" >/dev/null
+lost_list r2 "\"lost\":\\[\\{\"key\":\"${device_key[r1]}\",\"since\":[1-9]" "r2 does not call r1 lost"
+for name in r2 s1; do
+	knows "$name" "$rosa_id" 1 2
+done
+log_at 4 r2 s1
+say s1 dm "without the laptop $run_tag" r2
+say s1 secret "the room without it $run_tag" r2
+say r2 dm "from the new one $run_tag" s1
+stop_client r1
+
+# It turns up again. It can read what is on it, and no more.
+start_client r1b "$rosa" r1
+refused_as_removed r1b 0
+wait "${client_pid[r1b]}" 2>/dev/null || true
+unset "client_pid[r1b]"
+start_offline_client r1c r1 # From now on without the server: what it says is in the signed list.
+wait_status r1c notice Removed
+reads_kept r1c Direct "$sven_id" "$sven"
+for text in "before the file" "after the file" "from the laptop"; do
+	[[ "$last_result" == *"\"text\":\"$text $run_tag\""* ]] || fail "r1 lost \"$text\": $last_result"
+done
+for text in "without the laptop" "from the new one"; do
+	[[ "$last_result" != *"$text"* ]] || fail "r1 has \"$text\": $last_result"
+done
+reads_kept r1c Room "$secret_id" "#found-$run_tag"
+[[ "$last_result" == *"\"text\":\"in the room $run_tag\""* && "$last_result" != *"without it"* ]] ||
+	fail "r1 does not have the room as it was: $last_result"
+
+# Somebody has put a file of theirs into the folder, and one beside it that a link leads to.
+profile_dir="$work_dir/profile-r1/haychat"
+printf 'mine\n' >"$work_dir/beside.txt"
+printf 'mine\n' >"$profile_dir/shopping.txt"
+ln -s "$work_dir/beside.txt" "$profile_dir/keys/link.txt"
+expect_ok r1c delete-everything
+wait "${client_pid[r1c]}" || fail "the deletion ended with an error"
+unset "client_pid[r1c]"
+[[ "$last_result" == *"$profile_dir/shopping.txt"* && "$last_result" == *"$profile_dir/keys/link.txt"* &&
+	"$last_result" == *"\"manual\":[\"$work_dir/rosa.hckeys\"]"* ]] ||
+	fail "it does not say what is left: $last_result"
+left=$(cd "$profile_dir" && find . ! -type d | sort | tr '\n' ' ')
+[[ "$left" == "./keys/link.txt ./shopping.txt " ]] || fail "this is left: $left"
+[[ $(cat "$work_dir/beside.txt" "$profile_dir/shopping.txt") == $'mine\nmine' ]] ||
+	fail "the deletion changed a file that is not HayChat's"
+[[ $(sha256sum <"$work_dir/rosa.hckeys") == "$file_sum" ]] || fail "the deletion touched the backup"
+say r2 dm "after the deletion $run_tag" s1
+not_printed "$passphrase"
+for name in r2 s1; do
 	stop_client "$name"
 done
 stop_device_server

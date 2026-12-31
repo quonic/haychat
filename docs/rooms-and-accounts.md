@@ -219,8 +219,10 @@ an encrypted room:
   had let in, although the member is no manager. The server writes an unsigned Remove for that, by its
   own clock: only for somebody whom that computer added itself, on the day that the member named or
   later, and at most 90 days before the removal. For everybody else a manager has to do it. The app
-  does not ask yet whether a computer was lost, so only the headless harness sends this today. Nothing
-  about it goes into the moderation log: the room's own log shows it as "the server removed dave"
+  asks for this by itself once the member has said in Settings → Devices since when somebody else might
+  have had the computer, and has chosen **Take out** for the person
+  ([What the lost computer did](user-guide.md#what-the-lost-computer-did)). Nothing about it goes into
+  the moderation log: the room's own log shows it as "the server removed dave"
   ([protocol.md](protocol.md#a-computer-that-was-lost-protocol-60)).
 - Every verified change shows in the room as an event line ("alice added carol", "the server
   removed dave", "erin (manager) added themselves"), so every addition is visible to every

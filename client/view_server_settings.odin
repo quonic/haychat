@@ -1255,15 +1255,22 @@ adminCheckboxLabelInset :: proc(ctx: ^ui.Context) -> f32 {
 }
 
 // A checkbox row: a box, ticked when checked, and the label, the whole row one button. A
-// disabled one is drawn muted and never clicks.
+// disabled one is drawn muted and never clicks. With isWhole a label that is too long for one line
+// goes on in the next, and the row gets higher.
 adminCheckbox :: proc(
 	ctx: ^ui.Context,
 	column: ^ui.Rect,
 	id: ui.ID,
 	label: string,
 	checked, enabled: bool,
+	isWhole := false,
 ) -> bool {
-	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT))
+	firstH, lineH := ui.dp(ctx, ROW_HEIGHT), ui.lineHeight(ctx)
+	labelH := lineH
+	if isWhole {
+		labelH = ui.wrappedTextHeight(ctx, label, column.w - adminCheckboxLabelInset(ctx))
+	}
+	row := ui.cutTop(column, firstH + max(labelH - lineH, 0))
 	clicked := false
 	if enabled {
 		clicked = ui.button(ctx, id, row, "", ui.ButtonOptions{align = .Left})
@@ -1272,14 +1279,20 @@ adminCheckbox :: proc(
 	enabled := enabled && !ui.guardHolds(ctx)
 	size := ui.dp(ctx, 16)
 	pad := ui.dp(ctx, ctx.theme.padding)
-	box := ui.Rect{row.x + pad, row.y + (row.h - size) / 2, size, size}
+	box := ui.Rect{row.x + pad, row.y + (firstH - size) / 2, size, size}
 	radius := ui.dp(ctx, 3)
 	ui.fillRoundedRect(ctx, box, radius, enabled ? ctx.theme.fgMuted : ctx.theme.border)
 	inner := ui.shrink(box, max(1, ui.dp(ctx, 2)))
 	ui.fillRoundedRect(ctx, inner, radius, checked ? ctx.theme.primary : ctx.theme.elevated)
 	text := row
 	_ = ui.cutLeft(&text, adminCheckboxLabelInset(ctx))
-	ui.label(ctx, text, label, enabled ? ctx.theme.fg : ctx.theme.fgMuted)
+	color := enabled ? ctx.theme.fg : ctx.theme.fgMuted
+	if labelH > lineH {
+		_ = ui.cutTop(&text, (firstH - lineH) / 2)
+		ui.wrappedLabel(ctx, text, label, color)
+	} else {
+		ui.label(ctx, text, label, color)
+	}
 	return clicked
 }
 

@@ -20,6 +20,10 @@ COMPOSER_PADDING :: 12
 PANEL_PADDING :: 8
 
 viewApp :: proc(state: ^State, ctx: ^ui.Context) {
+	if State_isDeleted(state) {
+		viewDeleted(state, ctx, ctx.windowRect)
+		return
+	}
 	// Last, on top of whichever screen is drawn, after it recorded its right-clicks.
 	defer viewContextMenu(state, ctx)
 	// The Screen button's monitor picker (#208), under the context menu.
@@ -809,7 +813,9 @@ viewRoomChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Conne
 		}
 	} else if draft := State_selectedRoomDraft(state); draft != nil {
 		placeholder := "Message… (Enter to send, Shift+Enter for newline)"
-		if hasRoom {
+		if view.waits {
+			placeholder = ROOM_WAITS_PLACEHOLDER
+		} else if hasRoom {
 			placeholder = fmt.tprintf(
 				"Message #%s (Enter to send, Shift+Enter for newline)",
 				common.nameInText(room.name),

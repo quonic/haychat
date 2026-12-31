@@ -155,6 +155,114 @@ testWhatIsLeftOfALostComputersDoings :: proc(t: ^testing.T) {
 			{{MALLORY, {.LetIn, .MadeManager}, .Open, MALLORY}},
 		},
 		{
+			"left, a manager by bob, and in again by themselves",
+			{
+				create,
+				mallory,
+				{.Leave, MALLORY, X, MALLORY, false, {}},
+				{.AddManager, BOB, X, MALLORY, true, {}},
+				{.Add, MALLORY, X, MALLORY, true, {}},
+				eveByManager,
+			},
+			{},
+			{
+				{MALLORY, {.LetIn, .MadeManager}, .Open, MALLORY},
+				{EVE, {.LetIn}, .Open, MALLORY},
+			},
+		},
+		{
+			"left, and a manager by bob",
+			{
+				create,
+				mallory,
+				{.Leave, MALLORY, X, MALLORY, false, {}},
+				{.AddManager, BOB, X, MALLORY, true, {}},
+			},
+			{{ROOM, MALLORY, {.LetIn}, false, 5}},
+			{{MALLORY, {.MadeManager}, .Open, ALICE}},
+		},
+		{
+			"left, and a manager by bob, but the user had said that this one may stay",
+			{
+				create,
+				mallory,
+				{.Leave, MALLORY, X, MALLORY, false, {}},
+				{.AddManager, BOB, X, MALLORY, true, {}},
+			},
+			{{ROOM, MALLORY, {.LetIn}, true, 5}},
+			{},
+		},
+		{
+			"taken out by the server, and a manager by bob",
+			{
+				create,
+				mallory,
+				{.Remove, 0, {}, MALLORY, false, {}},
+				{.AddManager, BOB, X, MALLORY, true, {}},
+			},
+			{},
+			{{MALLORY, {.MadeManager}, .Open, ALICE}},
+		},
+		{
+			// Undone, it must not let them in again.
+			"taken out by the laptop itself, and a manager by bob",
+			{
+				create,
+				mallory,
+				{.Remove, ALICE, L, MALLORY, true, {}},
+				{.AddManager, BOB, X, MALLORY, true, {}},
+			},
+			{},
+			{{MALLORY, {.MadeManager}, .Open, ALICE}},
+		},
+		{
+			"let in by the desktop, out by the laptop, and a manager by it",
+			{
+				create,
+				{.Add, ALICE, D, MALLORY, true, {}},
+				{.Remove, ALICE, L, MALLORY, true, {}},
+				promoted,
+			},
+			{},
+			{{MALLORY, {.TookOut, .MadeManager}, .Open, ALICE}},
+		},
+		{
+			// Bob knows whom he took out.
+			"taken out by bob, and a manager by him",
+			{
+				create,
+				mallory,
+				{.Remove, BOB, X, MALLORY, true, {}},
+				{.AddManager, BOB, X, MALLORY, true, {}},
+				{.Add, MALLORY, X, MALLORY, true, {}},
+			},
+			{},
+			{},
+		},
+		{
+			"left, in again by the desktop, and a manager by bob",
+			{
+				create,
+				mallory,
+				{.Leave, MALLORY, X, MALLORY, false, {}},
+				{.Add, ALICE, D, MALLORY, true, {}},
+				{.AddManager, BOB, X, MALLORY, true, {}},
+			},
+			{},
+			{},
+		},
+		{
+			"let in by the desktop, left, and a manager by bob",
+			{
+				create,
+				{.Add, ALICE, D, MALLORY, true, {}},
+				{.Leave, MALLORY, X, MALLORY, false, {}},
+				{.AddManager, BOB, X, MALLORY, true, {}},
+			},
+			{},
+			{},
+		},
+		{
 			"a manager by bob, but the user had said that this one may stay",
 			{create, mallory, {.AddManager, BOB, X, MALLORY, true, {}}, eveByManager},
 			{{ROOM, MALLORY, {.LetIn}, true, 5}},
@@ -696,12 +804,18 @@ testAMemberAsksTheServer :: proc(t: ^testing.T) {
 	)
 	State_roomLogsTick(tower)
 	assert(len(asked) == 1 && asked[0].userID == CAROL && asked[0].since == 1_700_000_000, "asked")
-	says(tower, .DeviceNotRemoved)
-	State_roomLogsTick(tower)
-	assert(len(asked) == 1, "expected a pause before the next question")
-	tower.e2eeNowOverrideMS += 10_000
-	State_roomLogsTick(tower)
-	assert(len(asked) == 2, "expected the server asked again")
+	// Neither answer says anything about the person: the server is asked once more, after a pause.
+	for result, index in ([2]common.AddedByLostResult{.DeviceNotRemoved, .Failed}) {
+		says(tower, result)
+		State_roomLogsTick(tower)
+		assert(len(asked) == 1 + index, "expected a pause before the next question")
+		note = State_roomLostNote(tower, SERVER, ROOM)
+		assert(strings.has_prefix(note, "HayChat is about to remove User 53"), note)
+		tower.e2eeNowOverrideMS += 10_000
+		State_roomLogsTick(tower)
+		assert(len(asked) == 2 + index, "expected the server asked again")
+	}
+	ordered_remove(&asked, 0)
 	says(tower, .AddedBefore)
 	tower.e2eeNowOverrideMS += 100_000
 	State_roomLogsTick(tower)
@@ -740,6 +854,91 @@ testAMemberAsksTheServer :: proc(t: ^testing.T) {
 	assert(
 		len(keys) == 1 && roomNetWraps(&net, keys[0]) == {.Desktop, .Laptop, .Tower},
 		"expected bob to write again, without carol",
+	)
+}
+
+// The server lets this client change only so much at once, and there is much to undo. As long as a
+// step shows in the log now and then, the room does not say that the server does not do it.
+@(test)
+testTheMinuteBeginsAgainWithEachStep :: proc(t: ^testing.T) {
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	desktop := &net.computers[.Desktop]
+	roomNetChange(&net, .Desktop, .Remove, CAROL)
+	roomNetChange(&net, .Desktop, .SetAccess, access = .AdminInvite)
+	roomNetChange(&net, .Laptop, .Add, CAROL)
+	roomNetChange(&net, .Laptop, .AddManager, CAROL)
+	roomNetChange(&net, .Laptop, .SetAccess, access = .MemberInvite)
+	roomNetLose(&net, .Desktop, net.laptop)
+	State_roomLogsTick(desktop)
+	roomNetAnswer(desktop, net.laptop, CAROL, false)
+	roomNetAnswer(desktop, net.laptop, 0, false)
+	isLate :: proc(desktop: ^State) -> bool {
+		State_roomLogsTick(desktop)
+		note := State_roomLostNote(desktop, SERVER, ROOM)
+		return strings.has_prefix(note, "The server does not ")
+	}
+	State_roomLogsTick(desktop)
+	for _ in 0 ..< 2 {
+		desktop.e2eeNowOverrideMS += ROOM_UNDO_NOTE_MS - 1
+		assert(!isLate(desktop), "expected it to go on")
+		roomNetChanged(&net)
+		assert(!isLate(desktop), "expected it to go on")
+	}
+	// Nothing more comes, and then the last step after all.
+	desktop.e2eeNowOverrideMS += ROOM_UNDO_NOTE_MS
+	assert(isLate(desktop), "expected the room to say it")
+	roomNetChanged(&net)
+	State_roomLogsTick(desktop)
+	assert(State_roomLostNote(desktop, SERVER, ROOM) == "", "expected the note gone")
+}
+
+// The answer came from another computer: the page and the room say so, and from which one if it has
+// a name, because perhaps it was not the user who gave it.
+@(test)
+testThePageSaysOnWhichComputerItWasSaid :: proc(t: ^testing.T) {
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	desktop := &net.computers[.Desktop]
+	roomNetChange(&net, .Desktop, .Remove, CAROL)
+	roomNetChange(&net, .Laptop, .Add, CAROL)
+	roomNetLose(&net, .Desktop, net.laptop)
+	tablet := common.DevicePublicKeyBytes{0 = 77}
+	store := &State_e2eeOfServerKey(desktop, net.serverKey).store
+	KeyStore_hearLostAnswer(store, {net.laptop.key, {ROOM, CAROL, {.LetIn}, true, 5}, tablet, 6})
+	State_roomLostChanged(desktop)
+	events := State_findRoomLog(desktop, SERVER, ROOM).events[:]
+	line := events[len(events) - 2] // the last one is the removal of the laptop
+	expect :: proc(desktop: ^State, line: RoomLogEventLine, page, room: string) {
+		text := State_lostAnswerText(desktop, State_lostPlaces(desktop)[0])
+		assert(text == page, text)
+		text = State_roomLogRemovedDeviceText(desktop, SERVER, ROOM, line)
+		assert(text == room, text)
+	}
+	expect(
+		desktop,
+		line,
+		"It was said on another of your computers that this may stay. If that was not you, change " +
+		"it here.",
+		"User 53 was added by a computer that you lost. It was said on another of your computers " +
+		"that this may stay.",
+	)
+	Config_knowDevice(&desktop.config, tablet)
+	assert(State_nameDevice(desktop, tablet, "Tablet"), "expected a name")
+	expect(
+		desktop,
+		line,
+		"It was said on Tablet that this may stay. If that was not you, change it here.",
+		"User 53 was added by a computer that you lost. It was said on Tablet that this may stay.",
+	)
+	roomNetAnswer(desktop, net.laptop, CAROL, true)
+	expect(
+		desktop,
+		line,
+		"You said that this may stay.",
+		"User 53 was added by a computer that you lost. You said that this may stay.",
 	)
 }
 

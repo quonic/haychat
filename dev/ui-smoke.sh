@@ -151,14 +151,20 @@ set -euo pipefail
 #      window keeps of the server (#85), and deletes it, and "Only add…" brings it back from the
 #      backup, and Settings → Devices lists both computers. bob adds a device too. Then alice's
 #      first computer says that one was added, shows bob's in their conversation and in the dialog
-#      that compares keys, and removes the restored one with her passphrase. That one says so at its
-#      next start. Another copy of alice's profile, from before the passphrase, is started last and
-#      says that it is a device of its own. It gets the locked key from her other computers, and no
-#      profile of hers has the account's key without the passphrase then.
-#      A stolen laptop of hana's lets gail into two encrypted rooms and marks her as verified. hana's
-#      window asks about both. It takes gail out of the room where hana is a manager, and in the
-#      other one it offers to write to the other member, alice, who gets that message. And it
-#      asks hana to compare gail's numbers again.
+#      that compares keys, and removes the restored one with her passphrase, as one that she does
+#      not use any more; the dialog does nothing before that is answered. Then she says that it was
+#      stolen after all. That one says at its next start that it was removed. Its messages can be
+#      read there, with the names of who wrote them, and then deleted with all that HayChat has
+#      there. A file that is not HayChat's stays. Another copy of alice's profile, from before the
+#      passphrase, is started last and says that it is a device of its own. It gets the locked key
+#      from her other computers, and no profile of hers has the account's key without the
+#      passphrase then.
+#      A stolen laptop of hana's lets gail into two encrypted rooms and marks her as verified.
+#      hana removes it in her window as stolen, with and without a day in the dialog, and tells
+#      her contacts, which bob must get. Her window asks about both rooms, also after a restart.
+#      It takes gail out of the room where hana is a manager, and in the other one it offers to
+#      write to the other member, alice, who gets that message. And it asks hana to compare
+#      gail's numbers again.
 #  18. a second start on a profile (#168): a plain window (no script) runs on a fresh profile;
 #      starting the client on it again exits at once with code 0, and the first window says it
 #      was asked to come to the front. With a headless client on the profile nobody answers:
@@ -294,7 +300,9 @@ encrypted_room="ui-secret-$run_tag"
 encrypted_room_message="ui smoke sealed room message $run_tag"
 # Step 17's rooms of hana's: she is a manager of the first and a member of the second.
 nickname_hana="ui-hana-$run_tag"
-hanas_laptop="Laptop $run_tag"
+# As long as a name can get, 64 bytes.
+hanas_laptop="My old laptop from the office, the black one $run_tag"
+hanas_message="ui smoke a word to hana $run_tag"
 lost_own_room="ui-lost-own-$run_tag"
 lost_room="ui-lost-$run_tag"
 gui_role="ui-role-$run_tag"
@@ -1581,30 +1589,89 @@ click-id rail-settings
 click-id settings-tab 6
 wait-id 5000 devices-remove 2
 click-id devices-remove 2
-wait-text "It can then no longer sign in or read new messages. It keeps what it already has." 5000
+wait-text "Was it lost or stolen?" 5000
 screenshot $screenshot_dir/85d-devices-remove.bmp
 wait 700
+# Without the answer the button does nothing.
 click-id devices-remove-confirm
-wait-text "This needs your account's passphrase." 5000
+wait 300
+assert-text "Was it lost or stolen?"
+click-id remove-unused
+wait-id 5000 passphrase-current
 click-id passphrase-current
 type "$key_passphrase"
-screenshot $screenshot_dir/85h-devices-remove-passphrase.bmp
-click-id passphrase-confirm
+screenshot $screenshot_dir/85e-devices-remove-unused.bmp
+click-id devices-remove-confirm
 wait-text "It is removed. Your contacts hear of it from the server." 30000
-screenshot $screenshot_dir/85e-devices-removed.bmp
+screenshot $screenshot_dir/85f-devices-removed.bmp
+# Later alice finds out that it was stolen.
+click-id devices-past
+wait-text "Removed computers" 5000
+wait-id 5000 removed-lost 0
+wait 700
+screenshot $screenshot_dir/85g-devices-past.bmp
+click-id removed-lost 0
+wait-text "It was lost or stolen" 5000
+click-id passphrase-current
+type "$key_passphrase"
+screenshot $screenshot_dir/85h-devices-later-lost.bmp
+wait 700
+click-id devices-remove-confirm
+wait-id 30000 contacts-send
+wait-text "Tell your contacts now?" 1000
+# The server has the list, and the key on that computer is behind the passphrase.
+wait-text "The device is locked out." 15000
+screenshot $screenshot_dir/85i-devices-locked-out.bmp
+wait 700
+click-id contacts-later
+wait-id 5000 devices-past
+wait 700
+click-id devices-past
+# The contacts can be told later as well.
+wait-id 5000 removed-tell 0
+wait 700
+screenshot $screenshot_dir/85j-devices-past-lost.bmp
+click-id removed-tell 0
+wait-id 5000 contacts-send
+wait 700
+click-id contacts-later
+wait-id 5000 devices-past
 wait 1000
 quit
 EOF
 
-# And the restored one after it was removed.
+# And the restored one after it was removed: what is on it can be read, and deleted.
 removed_script="$work_dir/removed.uis"
 cat >"$removed_script" <<EOF
 wait-text "This computer was removed from your account." 20000
-screenshot $screenshot_dir/85f-devices-this-removed.bmp
-click-id rail-settings
-click-id settings-tab 6
+screenshot $screenshot_dir/86-removed-notice.bmp
+wait 700
+click-id device-notice 16
+wait-text "The messages on this computer" 5000
+wait-id 5000 kept-open 0
+wait 300
+screenshot $screenshot_dir/86b-removed-kept.bmp
+click "$nickname_bob"
+wait-text "$dm_message" 15000
+screenshot $screenshot_dir/86c-removed-kept-messages.bmp
+click-id kept-list
+wait-id 5000 kept-back
+click-id kept-back
 wait-text "This computer was removed from your account." 5000
-screenshot $screenshot_dir/85g-devices-this-removed-tab.bmp
+screenshot $screenshot_dir/86d-removed-tab.bmp
+click-id device-notice 15
+wait-text "Delete everything on this computer?" 5000
+screenshot $screenshot_dir/86e-removed-delete.bmp
+click-id delete-cancel
+wait-gone "Delete everything on this computer?" 5000
+click-id device-notice 15
+wait-text "Delete everything on this computer?" 5000
+wait 700
+click-id delete-everything
+wait-text "Everything that HayChat had on this computer is deleted." 30000
+wait-id 5000 delete-close
+wait 300
+screenshot $screenshot_dir/86f-removed-deleted.bmp
 quit
 EOF
 
@@ -1625,62 +1692,104 @@ screenshot $screenshot_dir/81c-devices-copied-next.bmp
 # Her other computers give it the locked key, and then it deletes the one that it came with.
 click-id rail-settings
 click-id settings-tab 6
-wait-text "Change it…" 15000
+scroll-until "Change it…" 700 400 2 20000
 wait-gone "The key that is still on this computer without one" 15000
 screenshot $screenshot_dir/81e-devices-copied-locked.bmp
 quit
 EOF
 
-# hana's computer at home once her laptop was stolen: that let gail into two rooms, and marked her as
-# verified. hana is no admin.
+# hana's laptop was stolen. It let gail into two rooms, and marked her as verified. hana is no admin,
+# and her account has no passphrase.
+stolen_script="$work_dir/stolen.uis"
+cat >"$stolen_script" <<EOF
+wait-text "# general" 15000
+wait-id 15000 dm-conversation 1 $user_bob
+click-id rail-settings
+click-id settings-tab 6
+wait-id 5000 devices-remove 1
+click-id devices-remove 1
+wait-text "Was it lost or stolen?" 5000
+screenshot $screenshot_dir/82g-stolen-remove.bmp
+click-id remove-lost
+wait-id 5000 remove-day
+screenshot $screenshot_dir/82h-stolen-lost.bmp
+click-id remove-day
+wait-id 5000 remove-day-text
+click-id remove-day-text
+# Today stands there.
+key Ctrl+A
+type "$(date -u -d yesterday +%F)"
+wait 200
+screenshot $screenshot_dir/82i-stolen-day.bmp
+click-id remove-no-day
+wait 700
+click-id devices-remove-confirm
+wait-id 30000 contacts-send
+wait-text "Tell your contacts now?" 1000
+# Whoever has it can come back with the account's key.
+wait-text "$hanas_laptop is removed from your account." 1000
+wait 700
+screenshot $screenshot_dir/82j-stolen-locked-out.bmp
+click-id contacts-send
+wait-text "What a lost computer did" 10000
+wait-id 10000 lost-undo 1
+wait 500
+screenshot $screenshot_dir/82k-stolen-what-it-did.bmp
+quit
+EOF
+
+# Her computer at home at its next start.
 lost_script="$work_dir/lost.uis"
 lost_notice="Somebody else may have done that. This computer writes nothing there until you have said"
 lost_notice+=" what may stay."
 cat >"$lost_script" <<EOF
 wait-text "$lost_notice" 20000
-screenshot $screenshot_dir/82g-lost-notice.bmp
+screenshot $screenshot_dir/87-lost-notice.bmp
 wait 700
 click-id device-notice 14
 wait-text "What a lost computer did" 5000
 wait-id 5000 lost-undo 1
 wait 700
-screenshot $screenshot_dir/82h-lost-page.bmp
+screenshot $screenshot_dir/87b-lost-page.bmp
 wait-text "Contacts to compare again" 5000
 click-id lost-undo 0
 # hana is a manager there, so her computer signs it, and nothing is left to say about that room.
 wait-gone "All of these may stay" 5000
 wait-gone "HayChat is undoing this." 30000
 wait 300
-screenshot $screenshot_dir/82i-lost-one-undone.bmp
+screenshot $screenshot_dir/87c-lost-one-undone.bmp
 click-id rail-settings
 wait-text "# $lost_room" 5000
 click "# $lost_room"
 wait-id 5000 room-lost 2
+wait-text "What you send here waits for now." 5000
 wait 700
-screenshot $screenshot_dir/82j-lost-strip.bmp
+screenshot $screenshot_dir/87d-lost-strip.bmp
 click-id room-lost 2
 wait-id 10000 room-lost 4
 wait 700
-screenshot $screenshot_dir/82k-lost-strip-undo.bmp
+screenshot $screenshot_dir/87e-lost-strip-undo.bmp
 click-id room-lost 4
 wait-id 5000 tell-send
 wait 300
-screenshot $screenshot_dir/82l-lost-tell.bmp
+screenshot $screenshot_dir/87f-lost-tell.bmp
 click-id tell-send
-wait-text "It is on its way to all of them." 5000
+wait-text "Your message is on its way." 5000
 wait-id 5000 lost-compare 0
 wait 700
 click-id lost-compare 0
 wait-text "Verify encryption with $nickname_gail" 5000
 wait 500
-screenshot $screenshot_dir/82m-lost-compare.bmp
+screenshot $screenshot_dir/87g-lost-compare.bmp
 click "Close"
 wait-gone "Verify encryption with $nickname_gail" 5000
 click-id lost-read 0
 wait-gone "Contacts to compare again" 5000
-screenshot $screenshot_dir/82n-lost-told.bmp
+screenshot $screenshot_dir/87h-lost-told.bmp
 click-id lost-back
 wait-id 5000 devices-lost
+wait 300
+screenshot $screenshot_dir/87i-lost-passphrase.bmp
 quit
 EOF
 
@@ -1848,7 +1957,7 @@ while IFS= read -r line; do
 	[[ "$line" == "screenshot "* ]] || continue
 	expected_shots+=("${line#screenshot }")
 done < <(cat -- "$script" "$small_script" "$restore_script" "$devices_script" "$removed_script" \
-	"$late_script" "$lost_script" "$carol_script" "$rename_script")
+	"$late_script" "$stolen_script" "$lost_script" "$carol_script" "$rename_script")
 [[ ${#expected_shots[@]} -gt 0 ]] || fail "the GUI script takes no screenshots"
 rm -f -- "${expected_shots[@]}"
 
@@ -2215,14 +2324,19 @@ expect_ok bob device-add "$work_dir/profile-bob-laptop/haychat"
 computer_window devices "$devices_script" alice
 [[ $(alice_devices "removed_at > 0") == 2 && $(alice_devices "removed_at = 0") == 2 ]] ||
 	fail "[devices] the restored computer is not removed"
+removed_dir="$work_dir/profile-restored/haychat"
+echo "alice's own" >"$removed_dir/notes.txt"
 computer_window removed "$removed_script" restored
+# What HayChat did not make stays.
+left=$(cd "$removed_dir" && find . -mindepth 1 | sort | paste -sd' ')
+[[ "$left" == "./notes.txt" ]] || fail "[devices] the removed computer still has $left"
 
 echo "==> [ui] a copy of alice's profile from before her passphrase becomes a device (#86)"
 computer_window late "$late_script" alicelate
 [[ $(alice_devices "removed_at = 0") == 3 ]] || fail "[devices] the old copy is no device"
 # The passphrase was set in alice's window, which is the account's first computer. The others got the
 # locked key from there: her other session, which became a device by itself then, and this copy.
-for name in alice restored alicewatch alicelate; do
+for name in alice alicewatch alicelate; do
 	if grep -rqiF -- "$alice_account_key" "$work_dir/profile-$name"; then
 		fail "[devices] alice's account key is in the profile $name, which has it locked"
 	fi
@@ -2290,10 +2404,20 @@ told_gail() {
 }
 told_gail '"verified":true'
 stop_client hana-laptop
-expect_ok hana-home device-lost "$laptop_key"
-told_gail '"verified":false'
+for name in bob gail; do
+	expect_ok "$name" dm "$user_hana" "$hanas_message"
+done
+wait_for_match hana-home "^\\{\"event\":\"direct_message\",.*\"senderID\":$user_gail," >/dev/null ||
+	fail "[lost] hana did not get gail's message"
 stop_client hana-home
 lost_start=$(wc -l <"$work_dir/alice-watch.out")
+stolen_start=$(wc -l <"$work_dir/bob.out")
+computer_window stolen "$stolen_script" hana
+[[ $(run_sql "SELECT count(*) FROM user_devices WHERE user_id = $user_hana AND removed_at > 0") == 1 ]] ||
+	fail "[lost] hana's laptop is not removed"
+told_bob="^\\{\"event\":\"direct_message\",.*\"senderID\":$user_hana,.*\"encrypted\":true,"
+wait_for_match bob "$told_bob" "$stolen_start" >/dev/null ||
+	fail "[lost] bob did not hear from hana that her laptop was lost"
 computer_window lost "$lost_script" hana
 # hana is a manager of the one room, where her computer took gail out. In the other one alice is.
 written="^\\{\"event\":\"direct_(message|opened)\",.*\"protection\":\"encrypted\","

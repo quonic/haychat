@@ -1290,10 +1290,27 @@ testARestoreAsksOnThePage :: proc(t: ^testing.T) {
 	rect, found := ui.Automation_findWidget(test.ctx.automation, ui.idOf("keys-replace", place))
 	assert(found, "expected the computer in view")
 	KeysViewTest_click(&test, ui.rectCentre(rect))
-	testing.expect(t, KeysViewTest_shows(&test, DEVICE_REMOVAL_WARNING), "expected the warning")
-	// The other answer makes room by itself.
+	testing.expect(t, KeysViewTest_shows(&test, DEVICES_CHOICE_TEXT), "expected what comes of it")
+	// The other answer makes room by itself. It leads to another question.
 	KeysViewTest_clickID(t, &test, "keys-writer-gone")
 	testing.expect(t, form.confirmation.removed == nil, "expected nothing else removed")
+	testing.expect(t, !keyBackupIsAnswered(form.confirmation), "expected it asked what became of it")
+	testing.expect(t, KeysViewTest_shows(&test, "Was it lost or stolen?"), "expected the question")
+	KeysViewTest_clickID(t, &test, "remove-lost")
+	madeOn := localDayText(form.confirmation.contents.createdAt)
+	testing.expect(t, KeysViewTest_shows(&test, madeOn), "expected the day of the file")
+	KeysViewTest_clickID(t, &test, "remove-day")
+	clear(&form.confirmation.removal.day)
+	KeysViewTest_frame(&test)
+	testing.expect(t, KeysViewTest_shows(&test, DEVICE_DAY_BAD_TEXT), "expected the day asked for")
+	KeysViewTest_clickID(t, &test, "keys-confirm")
+	testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
+	KeysViewTest_clickID(t, &test, "remove-unused")
+	testing.expect(
+		t,
+		KeysViewTest_shows(&test, DEVICE_REMOVAL_SELL_TEXT),
+		"expected what comes of it",
+	)
 	replaceShown = KeysViewTest_shows(&test, KEY_BACKUP_REPLACE_QUESTION)
 	testing.expect(t, !replaceShown, "expected no other question")
 	testing.expect(t, keyBackupIsAnswered(form.confirmation), "expected it to go on now")
@@ -1337,6 +1354,113 @@ testARestoreAsksOnThePage :: proc(t: ^testing.T) {
 	}
 	KeysViewTest_clickID(t, &test, "keys-confirm-cancel")
 	testing.expect_value(t, form.phase, KeyBackupPhase.Idle)
+}
+
+// Somebody whose only computer was stolen has a key backup left. The restore locks the computer
+// out, and then says the same and asks for the same as after a removal in Settings → Devices.
+//
+// The file can be from an earlier computer than the stolen one, which it does not know. So the
+// question names the computer that it is about, and the page after the restore lists the others
+// that are still on the account when a server has told of them.
+@(test)
+testARestoreAfterTheComputerWasStolen :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc86_view_stolen")
+	defer configTestRemovePathIfExists(root)
+	state, file := testKeysState(root, 1)
+	defer State_deinit(&state)
+	state.passphrase.parameters = KEY_BACKUP_TEST_PARAMETERS
+	form := &state.keyBackup
+	test: KeysViewTest
+	KeysViewTest_init(&test, &state, {1280, 1600})
+	defer KeysViewTest_destroy(&test)
+	test.area = {432, 20, 480, 1500}
+	KeysViewTest_frame(&test)
+	KeysViewTest_click(&test, KeysViewTest_ready(&test, file))
+	KeysViewTest_wait(&test)
+	writer := form.confirmation.contents.device
+	form.confirmation.contents.createdAt -= 60 // It was made a while ago.
+	assert(len(form.confirmation.contents.devices) == 1, "expected one computer in the file")
+	inFile := &form.confirmation.contents.devices[0]
+	made := localDayText(form.confirmation.contents.createdAt)
+	added: string
+	for device in form.confirmation.known.devices {
+		if device.deviceKey == writer {
+			added = messageDeviceDate(device.addedAt)
+		}
+	}
+	unnamed := fmt.tprintf(
+		"It has no name and was added on %s. The file was made on %s.",
+		added,
+		made,
+	)
+	KeysViewTest_frame(&test)
+	testing.expectf(t, KeysViewTest_shows(&test, unnamed), "expected %q", unnamed)
+	delete(inFile.name)
+	inFile.name = strings.clone("Old tower")
+	KeysViewTest_frame(&test)
+	named := fmt.tprintf("It is Old tower, added on %s. The file was made on %s.", added, made)
+	testing.expectf(t, KeysViewTest_shows(&test, named), "expected %q", named)
+	KeysViewTest_clickID(t, &test, "keys-writer-gone")
+	KeysViewTest_frame(&test)
+	testing.expect(t, KeysViewTest_shows(&test, KEY_BACKUP_WRITER_ONLY_NOTE), "expected the note")
+	KeysViewTest_clickID(t, &test, "remove-lost")
+	KeysViewTest_clickID(t, &test, "keys-accept")
+	KeysViewTest_clickID(t, &test, "keys-confirm")
+	KeysViewTest_wait(&test)
+	testing.expect(t, form.restored, form.importError)
+	testing.expect(
+		t,
+		!KeysViewTest_shows(&test, KEY_BACKUP_WRITER_GOES_NOTE),
+		"expected the computer to be gone already",
+	)
+	testing.expect(t, State_ownDeviceIsRemoved(&state, writer), "expected it off the account")
+	lost, isLost := State_lostDevice(&state, writer)
+	testing.expect(t, isLost && lost.since > 0, "expected it called lost, since the file was made")
+
+	KeysViewTest_clickID(t, &test, "keys-done")
+	testing.expect_value(t, state.settings.tab, SettingsTab.Devices)
+	testing.expect_value(t, state.devices.page, DevicesPage.LockedOut)
+	KeysViewTest_frame(&test)
+	// No server knows of it before the first sign-in.
+	testing.expect(t, KeysViewTest_shows(&test, "is removed from your account."), "expected it said")
+	testing.expect(t, KeysViewTest_shows(&test, "HayChat is not signed in to"), "expected it said")
+	// The file cannot say whether that computer has the key only locked since.
+	warned := KeysViewTest_shows(&test, DEVICE_REMOVAL_UNSURE_WARNING)
+	testing.expect(t, warned, "expected the warning")
+	testing.expect(t, KeysViewTest_shows(&test, DEVICES_OTHERS_AWAITED_TEXT), "expected it said")
+	testing.expect(t, !KeysViewTest_shows(&test, DEVICES_OTHERS_TEXT), "expected none yet")
+
+	// The first sign-in brings a laptop, which was added after the file was made.
+	laptop := testDevice()
+	accountTestAddDevice(&state.config, laptop.key, u64(e2eeNowUnix()) + 60)
+	assert(State_nameDevice(&state, laptop.key, "Laptop"), "expected a name")
+	KeysViewTest_frame(&test)
+	testing.expect(t, KeysViewTest_shows(&test, DEVICES_OTHERS_TEXT), "expected the others")
+	testing.expect(t, KeysViewTest_shows(&test, "Laptop"), "expected the laptop")
+	for row, index in buildDeviceRows(&state) {
+		id := ui.idOf("others-remove", index)
+		rect, canRemove := ui.Automation_findWidget(test.ctx.automation, id)
+		testing.expect_value(t, canRemove, !row.isThis)
+		if row.deviceKey == laptop.key {
+			KeysViewTest_click(&test, ui.rectCentre(rect))
+			break
+		}
+	}
+	testing.expect_value(t, state.devices.page, DevicesPage.Remove)
+	testing.expect_value(t, state.devices.device, laptop.key)
+	State_showLockedOut(&state, writer)
+	KeysViewTest_frame(&test)
+	// The account has the passphrase of the file since.
+	KeysViewTest_clickID(t, &test, "contacts-later")
+	testing.expect_value(t, state.devices.page, DevicesPage.List)
+
+	// The user takes the server out. Then nobody has told any list, and the page still cannot know.
+	for &server in state.config.servers {
+		Server_deinit(&server)
+	}
+	clear(&state.config.servers)
+	warning := State_deviceRemovalWarning(&state, writer)
+	testing.expect_value(t, warning, DEVICE_REMOVAL_UNSURE_WARNING)
 }
 
 // How old a file is, in words.

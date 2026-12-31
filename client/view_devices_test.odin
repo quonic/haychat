@@ -27,6 +27,7 @@ DevicesViewTest :: struct {
 	// computer instead of the notice.
 	other:       ^State,
 	stripRoomID: int,
+	stripW:      f32, // how wide that is, 0 for the whole window
 }
 
 // An account with one computer and its first list.
@@ -79,10 +80,13 @@ DevicesViewTest_frame :: proc(test: ^DevicesViewTest) {
 	state := test.other != nil ? test.other : &test.state
 	ui.beginFrame(&test.ctx)
 	area := ui.Rect{0, 0, 1280, 900}
-	if state.settingsOpen {
+	if State_isDeleted(state) {
+		viewDeleted(state, &test.ctx, area)
+	} else if state.settingsOpen {
 		viewDevices(state, &test.ctx, {432, 100, 480, 700})
 	} else if test.stripRoomID != 0 {
 		serverID := state.selected_server_id
+		area.w = test.stripW > 0 ? test.stripW : area.w
 		viewRoomLostStrip(state, &test.ctx, &area, serverID, test.stripRoomID)
 	} else {
 		viewOwnDeviceNotice(state, &test.ctx, &area)
@@ -209,15 +213,20 @@ testDevicesListNamesAndRemoves :: proc(t: ^testing.T) {
 
 	DevicesViewTest_click(t, &test, ui.idOf("devices-remove", 2))
 	DevicesViewTest_settle(&test)
+	testing.expect(t, DevicesViewTest_shows(&test, "Remove Desk?"), "expected the page")
+	DevicesViewTest_click(t, &test, ui.idOf("remove-unused"))
 	testing.expect(
 		t,
-		DevicesViewTest_shows(&test, "Remove Desk?") &&
-		DevicesViewTest_shows(&test, "can add it again"),
+		DevicesViewTest_shows(&test, "It keeps what it already has"),
 		"expected the page to say what a removal does not do",
 	)
 	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-cancel"))
 	testing.expect(t, !isRemoved(state, desk.key), "expected nothing removed")
 	DevicesViewTest_click(t, &test, ui.idOf("devices-remove", 2))
+	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
+	testing.expect(t, !isRemoved(state, desk.key), "expected nothing before the answer")
+	testing.expect_value(t, state.devices.problem, DEVICE_REMOVAL_UNANSWERED_TEXT)
+	DevicesViewTest_click(t, &test, ui.idOf("remove-unused"))
 	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
 	testing.expect(t, isRemoved(state, desk.key), "expected the computer removed")
 	testing.expect_value(t, state.devices.done, DEVICES_REMOVED_TEXT)
@@ -228,6 +237,7 @@ testDevicesListNamesAndRemoves :: proc(t: ^testing.T) {
 	// Another computer removes it while the page is open: that is what the user wanted.
 	DevicesViewTest_click(t, &test, ui.idOf("devices-remove", 1))
 	testing.expect(t, state.devices.device == old.key, "expected the page of the old one")
+	DevicesViewTest_click(t, &test, ui.idOf("remove-unused"))
 	DevicesViewTest_follow(&test)
 	TestDeviceAccount_remove(&test.account, old, deviceNow())
 	DevicesViewTest_learn(&test, deviceNow())
@@ -262,7 +272,12 @@ testAnAddedDeviceIsAskedAbout :: proc(t: ^testing.T) {
 	testing.expect(t, state.settingsOpen, "expected the page that asks")
 	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
 	testing.expect(t, isRemoved(state, stranger.key), "expected it removed")
-	testing.expect_value(t, State_ownDeviceNotice(state).kind, OwnDeviceNoticeKind.None)
+	// It was somebody else's, so that is what the page took it for.
+	_, isLost := State_lostDevice(state, stranger.key)
+	testing.expect(t, isLost, "expected it called lost")
+	notice = State_ownDeviceNotice(state)
+	testing.expect_value(t, notice.kind, OwnDeviceNoticeKind.Protect)
+	testing.expect(t, notice.stays, "expected a passphrase that cannot be put off")
 }
 
 // A copy that became a device by itself says so once. The other one goes when nobody has it.
@@ -316,13 +331,18 @@ testTheUserPicksTheComputerThatGoes :: proc(t: ^testing.T) {
 		Config_knowDevice(&state.config, device.key)
 	}
 	DevicesViewTest_learn(&test, 2_010)
-	assert(State_nameDevice(state, others[2].key, "Old laptop"), "expected a name")
+	name :: "MY OLD LAPTOP FROM THE OFFICE, THE BLACK ONE WITH A STICKER, 2"
+	assert(State_nameDevice(state, others[2].key, name), "expected a name")
 
 	state.ownDevices.copyServerID = SERVER
 	DevicesViewTest_click(t, &test, noticeButton(.Yes))
 	testing.expect_value(t, State_ownDeviceNotice(state).kind, OwnDeviceNoticeKind.WhichGoes)
 	DevicesViewTest_settle(&test)
-	testing.expect(t, DevicesViewTest_shows(&test, "Old laptop"), "expected the computers")
+	testing.expect(t, DevicesViewTest_shows(&test, name), "expected the computers")
+	// All of the name is there to read, in a second line.
+	short, _ := ui.Automation_findWidget(test.ctx.automation, ui.idOf("devices-choose", 2))
+	long, _ := ui.Automation_findWidget(test.ctx.automation, ui.idOf("devices-choose", 3))
+	testing.expect_value(t, long.h, short.h + ui.lineHeight(&test.ctx))
 	DevicesViewTest_click(t, &test, ui.idOf("devices-choose-confirm"))
 	testing.expect(t, !state.config.device.isSet, "expected nothing before one is picked")
 	DevicesViewTest_click(t, &test, ui.idOf("devices-choose", 3))

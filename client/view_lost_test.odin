@@ -61,8 +61,10 @@ testWhatALostComputerDidIsAskedInTheWindow :: proc(t: ^testing.T) {
 	roomNetChange(&net, .Desktop, .Remove, CAROL)
 	roomNetChange(&net, .Laptop, .Add, CAROL)
 	testing.expect_value(t, State_ownDeviceNotice(desktop).kind, OwnDeviceNoticeKind.None)
+	expectWaits(t, desktop, false)
 	roomNetLose(&net, .Desktop, net.laptop)
 	State_roomLogsTick(desktop)
+	expectWaits(t, desktop, true)
 
 	// The notice, and the page behind it.
 	expectShown(t, &test, "Laptop, which was lost, changed who can read #secret.")
@@ -75,7 +77,8 @@ testWhatALostComputerDidIsAskedInTheWindow :: proc(t: ^testing.T) {
 	DevicesViewTest_click(t, &test, ui.idOf("lost-undo", 0))
 	testing.expect_value(t, len(roomChainTestAppended), 1)
 	expectShown(t, &test, "HayChat is undoing this.")
-	testing.expect_value(t, State_ownDeviceNotice(desktop).kind, OwnDeviceNoticeKind.None)
+	// Nothing is asked about the rooms any more, only for a passphrase: a computer was lost.
+	testing.expect_value(t, State_ownDeviceNotice(desktop).kind, OwnDeviceNoticeKind.Protect)
 	// The same answer again is none.
 	before := desktop.ownDevices.lostRevision
 	DevicesViewTest_click(t, &test, ui.idOf("lost-undo", 0))
@@ -97,6 +100,19 @@ testWhatALostComputerDidIsAskedInTheWindow :: proc(t: ^testing.T) {
 	expectShown(t, &test, "Let User 53 stay")
 	expectShown(t, &test, "Write to the other member…")
 
+	// In a small window the second button goes below the first, and none is cut off.
+	wide: [2]ui.Rect
+	wide[0], _ = ui.Automation_findWidget(test.ctx.automation, stay)
+	wide[1], _ = ui.Automation_findWidget(test.ctx.automation, tell)
+	testing.expect(t, wide[0].y == wide[1].y, "expected both in one row")
+	test.stripW = 360
+	expectShown(t, &test, "Write to the other member…")
+	first, _ := ui.Automation_findWidget(test.ctx.automation, stay)
+	second, _ := ui.Automation_findWidget(test.ctx.automation, tell)
+	testing.expect(t, first.w == wide[0].w && second.w == wide[1].w, "expected both whole")
+	testing.expect(t, second.y >= first.y + first.h, "expected the second below the first")
+	test.stripW = 0
+
 	// What the members get can be changed, and Enter alone does not send it.
 	DevicesViewTest_click(t, &test, tell)
 	testing.expect_value(t, desktop.devices.page, DevicesPage.Tell)
@@ -117,8 +133,28 @@ testWhatALostComputerDidIsAskedInTheWindow :: proc(t: ^testing.T) {
 	// And after all she may stay.
 	DevicesViewTest_click(t, &test, stay)
 	testing.expect(t, !State_roomLostHolds(desktop, SERVER, ROOM), "expected the room to go on")
+	expectWaits(t, desktop, false)
 	testing.expect(t, !hasWidget(&test, stay), "expected the strip gone")
-	testing.expect_value(t, State_ownDeviceNotice(desktop).kind, OwnDeviceNoticeKind.None)
+	testing.expect_value(t, State_ownDeviceNotice(desktop).kind, OwnDeviceNoticeKind.Protect)
+}
+
+// Whether the message box of the room and the voice bar say that this computer sends nothing there.
+@(private = "file")
+expectWaits :: proc(t: ^testing.T, state: ^State, waits: bool, loc := #caller_location) {
+	selected := state.selected_channel_id
+	state.selected_channel_id = ROOM
+	defer state.selected_channel_id = selected
+	view := buildRoomView(state)
+	testing.expect(t, view.hasSelectedRoom && view.allowsChat, "expected a message box", loc = loc)
+	testing.expect_value(t, view.waits, waits, loc)
+
+	voice := &state.voice
+	voice.status, voice.serverID, voice.roomID, voice.encrypted = .Joined, SERVER, ROOM, true
+	defer voice.status, voice.serverID, voice.roomID, voice.encrypted = .Idle, 0, 0, false
+	bar := buildVoiceBarView(state)
+	said := strings.contains(bar.note, VOICE_ROOM_WAITS_NOTE)
+	testing.expectf(t, said == waits, "got the note %q", bar.note, loc = loc)
+	testing.expect(t, strings.contains(bar.note, VOICE_E2EE_ENCRYPTED_NOTE), bar.note, loc = loc)
 }
 
 // Several questions have one button for all of them, and a button in the room that leads to them.
@@ -193,7 +229,7 @@ testContactsToCompareAgain :: proc(t: ^testing.T) {
 	testing.expectf(t, len(marks) == 1 && marks[0].userID == CAROL, "expected carol, got %v", marks)
 	DevicesViewTest_click(t, &test, ui.idOf("lost-read", 0))
 	expectShown(t, &test, DEVICES_LOST_NOTHING_TEXT)
-	testing.expect_value(t, State_ownDeviceNotice(desktop).kind, OwnDeviceNoticeKind.None)
+	testing.expect_value(t, State_ownDeviceNotice(desktop).kind, OwnDeviceNoticeKind.Protect)
 	// The conversation goes on saying where the key came from.
 	note := contactRestoredNote(desktop, SERVER, CAROL, "Carol")
 	testing.expect(t, strings.contains(note, "only from a computer without a name, which was lost."), note)

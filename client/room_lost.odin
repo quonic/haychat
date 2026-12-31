@@ -17,7 +17,9 @@ import "core:slice"
 // - The same for what was done by somebody whom it had let in, or made a manager, unless the user
 //   has said that this one may stay. And so on for those.
 // - The manager's role of somebody whom it had let in, whoever gave it. That was in good faith, but
-//   it outlives being taken out of the room, and a manager lets themselves in again.
+//   it outlives being taken out of the room, and a manager lets themselves in again. So it is asked
+//   about too when that one had left, or the server or the lost computer had taken them out, before
+//   they got the role. Only somebody else who takes them out or lets them in ends it.
 // - Whoever was taken out and let in again since by somebody else, or by another computer of the
 //   account, is that one's doing. An entry of the server only ever takes something away.
 //
@@ -60,7 +62,8 @@ RoomLostQuestion :: struct {
 	// Who could invite people before, for SetAccess. With MemberInvite the lost computer closed the
 	// room, and otherwise it opened it.
 	access:    common.RoomLogAccess,
-	// Of the answer: when it came from another computer (Unix seconds), 0 when it was given here.
+	// Of the answer, if it came from another computer: which one, and when (Unix seconds).
+	toldBy:    common.DevicePublicKeyBytes,
 	toldAt:    i64,
 }
 
@@ -87,6 +90,8 @@ RoomLostAnswers :: map[int]KeyStoreLostAnswer
 @(private = "file")
 RoomLostPerson :: struct {
 	deeds:           common.LostDeeds,
+	// The lost computer, or somebody by it, let them in last, and nobody else has taken them out.
+	isGuest:         bool,
 	member, manager: RoomLostEntry,
 }
 
@@ -140,7 +145,8 @@ roomLostWalk :: proc(
 		case .Add:
 			person.deeds -= {.LetIn, .TookOut}
 			// The user's own account needs no question.
-			if isDoubtful && line.targetUserID != selfUserID {
+			person.isGuest = isDoubtful && line.targetUserID != selfUserID
+			if person.isGuest {
 				person.deeds += {.LetIn}
 				person.member = entry
 			}
@@ -151,10 +157,12 @@ roomLostWalk :: proc(
 				person.deeds += {.TookOut}
 				person.member = entry
 			}
+			if line.action == .Remove && !isDoubtful && line.actorUserID != 0 {
+				person.isGuest = false
+			}
 		case .AddManager:
 			person.deeds -= {.MadeManager, .TookManager}
-			isGuest :=
-				.LetIn in person.deeds && !roomLostStays(answers, line.targetUserID, {.LetIn})
+			isGuest := person.isGuest && !roomLostStays(answers, line.targetUserID, {.LetIn})
 			if (isDoubtful || isGuest) && line.targetUserID != selfUserID {
 				person.deeds += {.MadeManager}
 				person.manager = entry
@@ -190,9 +198,16 @@ roomLostWalk :: proc(
 		people[line.targetUserID] = person
 	}
 	first := len(questions)
-	for userID, person in people {
+	for userID, &person in people {
 		if person.deeds == {} {
 			continue
+		}
+		// A guest of the lost computer's whom it took out itself, with a role: to undo both would
+		// let them in again.
+		if person.isGuest &&
+		   person.deeds == {.TookOut, .MadeManager} &&
+		   !roomLostStays(answers, userID, {.LetIn}) {
+			person.deeds = {.MadeManager}
 		}
 		question := RoomLostQuestion {
 			deviceKey = lostKey,
@@ -208,7 +223,9 @@ roomLostWalk :: proc(
 			} else if !answer.stays && answer.deeds & person.deeds != {} {
 				question.status = .Undo
 			}
-			question.toldAt = answer.toldBy == {} ? 0 : i64(answer.heardAt / 1_000)
+			if answer.toldBy != {} {
+				question.toldBy, question.toldAt = answer.toldBy, i64(answer.heardAt / 1_000)
+			}
 		}
 		append(questions, question)
 	}
@@ -302,16 +319,23 @@ State_roomLostHolds :: proc(state: ^State, serverID, roomID: int) -> bool {
 	return false
 }
 
-// Whether the user said of whom this entry of the log let in that they may stay.
-State_roomLostEntryStays :: proc(state: ^State, serverID, roomID, version: int) -> bool {
+// Whether the user said of whom this entry of the log let in that they may stay, and on which
+// computer if it was not this one.
+State_roomLostEntryStays :: proc(
+	state: ^State,
+	serverID, roomID, version: int,
+) -> (
+	stays: bool,
+	toldBy: common.DevicePublicKeyBytes,
+) {
 	if lost := State_roomLost(state, serverID, roomID); lost != nil {
 		for question in lost.questions {
 			if question.member.version == version {
-				return question.status == .Stays
+				return question.status == .Stays, question.toldBy
 			}
 		}
 	}
-	return false
+	return
 }
 
 RoomLostQuestion_holds :: proc(question: RoomLostQuestion) -> bool {
@@ -329,6 +353,15 @@ State_roomWaits :: proc(state: ^State, serverID, roomID: int) -> bool {
 	return(
 		State_roomLogWaitsForRemoval(state, serverID, roomID) != 0 ||
 		State_roomLostHolds(state, serverID, roomID) \
+	)
+}
+
+// The same, when the user is told of it. The log mostly has a removal in a moment, and for that
+// long nothing is said (State_roomLogRemovalNote).
+State_roomWaitsForLong :: proc(state: ^State, serverID, roomID: int) -> bool {
+	return(
+		State_roomLostHolds(state, serverID, roomID) ||
+		len(State_roomLogRemovalNote(state, serverID, roomID)) > 0 \
 	)
 }
 

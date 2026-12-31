@@ -16,7 +16,8 @@ DEVICES_LOST_ROOMS_TEXT ::
 	"down that did it, so a day can be wrong."
 DEVICES_LOST_MARKS_TEXT ::
 	"Somebody else may have marked them, to make you trust a false key. Compare the numbers in " +
-	"person or over a call that you trust."
+	"person or over a call that you trust. OK only puts the line away: the contact is not marked as " +
+	"verified before you compare."
 DEVICES_LOST_NOTHING_TEXT :: "There is nothing left to say here."
 DEVICES_TELL_TEXT ::
 	"Each of them gets it from you as a direct message, encrypted. The server can keep a message " +
@@ -181,7 +182,7 @@ State_tellMembersConfirm :: proc(state: ^State) {
 	}
 }
 
-DEVICES_TOLD_ALL_TEXT :: "It is on its way to all of them."
+DEVICES_TOLD_ALL_TEXT :: "Your message is on its way."
 
 // ── The notice ───────────────────────────────────────────────────
 
@@ -252,11 +253,13 @@ RoomLostAction :: enum u8 {
 	Tell, // Write to the members…
 }
 
+ROOM_LOST_BUTTONS_MAX :: 3
+
 RoomLostStrip :: struct {
 	text:    string, // "" without one
 	// The question that Stay and Undo are about.
 	place:   RoomLostPlace,
-	buttons: [dynamic; 3]RoomLostButton,
+	buttons: [dynamic; ROOM_LOST_BUTTONS_MAX]RoomLostButton,
 }
 
 RoomLostButton :: struct {
@@ -345,17 +348,20 @@ TELL_TEXT_MAX_BYTES :: common.CHAT_MESSAGE_MAX_BYTES
 
 // "alice, bob and carol", or how many there are when that would be a list to scroll. Temporary.
 State_membersInText :: proc(state: ^State, serverID: int, members: []int) -> string {
-	NAMED_MAX :: 12
-	names := make([dynamic]string, 0, NAMED_MAX, context.temp_allocator)
-	for userID in members[:min(len(members), NAMED_MAX)] {
+	names := make([dynamic]string, 0, len(members), context.temp_allocator)
+	for userID in members {
 		append(&names, State_roomLogUserName(state, serverID, userID))
 	}
-	if len(members) == 0 {
-		return "There is nobody left to write to."
+	return len(names) == 0 ? "There is nobody left to write to." : namesInShortText(names[:])
+}
+
+// common.namesInText, but of a long list only the first ones and how many more there are.
+// Temporary.
+namesInShortText :: proc(names: []string) -> string {
+	NAMED_MAX :: 12
+	if len(names) <= NAMED_MAX {
+		return common.namesInText(names)
 	}
-	if len(members) > NAMED_MAX {
-		more := len(members) - NAMED_MAX
-		return fmt.tprintf("%s, and %d more", common.namesInText(names[:]), more)
-	}
-	return common.namesInText(names[:])
+	shown := common.namesInText(names[:NAMED_MAX])
+	return fmt.tprintf("%s, and %d more", shown, len(names) - NAMED_MAX)
 }

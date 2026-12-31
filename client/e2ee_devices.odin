@@ -354,6 +354,17 @@ State_e2eeListsUploaded :: proc(state: ^State, serverID, userID: int) -> bool {
 	)
 }
 
+// Whether the server has the newest lists of this account, as far as it said in this session: at
+// the sign-in it names those that it has, and it answers when it has stored others.
+State_serverHasOwnLists :: proc(state: ^State, serverID: int) -> bool {
+	index := State_e2eeServerIndex(state^, serverID)
+	selfUserID := State_selfUserID(state, serverID)
+	if index < 0 || selfUserID <= 0 || state.e2ee[index].ownListsDiffer {
+		return false
+	}
+	return State_e2eeListsUploaded(state, serverID, selfUserID)
+}
+
 // Asks for the awaited lists of one account, and gives the server lists that it lacks, one request
 // of each kind at a time. ok is false when the transport did not take one.
 State_e2eeSendDeviceLists :: proc(

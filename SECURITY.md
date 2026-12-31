@@ -112,13 +112,21 @@ described here is one.
   passphrase was set: until then the file still has the account's key, and so have older copies of
   it, such as a backup of the disk. With the key, as without a passphrase, the account is theirs for
   good.
+- **Not everything on your computer is encrypted.** The messages that HayChat keeps there are, but
+  the key to them, `storage.key`, is in the same folder. The names of the encrypted rooms and of the
+  people you wrote with there are not, and neither is whom you verified. Whoever can read HayChat's
+  folder can read all of it.
 - **Members can let others in.** The people who may add members to an encrypted room can add
   whomever they like. Every addition shows in the room. If they remove one of their own computers and
   say that it was lost, they can have the server take out whom that computer had let in within 90 days
   before. Nobody can check whether it was lost.
 - **A stolen computer can have let somebody in.** Until its owner removes it, it can do in a room what
   its owner can. After that a grey line below the addition says so to every member, but the person
-  reads along until somebody takes them out.
+  reads along until somebody takes them out. An owner who says that the computer was lost is asked about
+  everybody whom it let in, and their other computers write nothing in the room until that is settled.
+- **What was on a stolen computer stays readable.** Nothing can be deleted there from another computer.
+  **Delete everything on this computer**, which HayChat offers on a computer that was removed, deletes
+  files. It does not erase the disk, on which parts of them can remain.
 - **Reporting a message hands it over.** When a reader reports an encrypted message, the server
   and the people who handle reports can read that message and its files from then on. No other
   message is opened by it, and the client says so first.

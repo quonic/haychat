@@ -362,3 +362,55 @@ Config_deviceKeyProtection :: proc(
 	}
 	return .Protected
 }
+
+// How long after the account's first passphrase the computer that set it has a key of its own at
+// the latest: at once, or a minute later when the config could not be written
+// (State_accountLockTick).
+@(private = "file")
+ACCOUNT_KEY_LEFT_WITHIN_SECONDS :: 2 * 60
+
+// Whether a computer that was removed surely has the account key in the clear, whatever happens to
+// the passphrase later. known has the account's lists, and hearsAll says whether every server has
+// told its own: a restored key backup can be older than some of them.
+//
+// The first computer has it for as long as it goes by the account key: before the clear key goes
+// from there, a server has another key of that computer on its list (State_accountLockTick).
+//
+// Any other one has it when it was removed before the account had a passphrase. The locked key
+// alone does not say that: its time is that of the last change, and with the first passphrase the
+// computer may have got the key only locked. But the first computer gets a key of its own as soon
+// as it hears of a passphrase, and the lists say when. So a locked key from just before then is the
+// account's first one. When the first computer was not running then or is gone, or the passphrase
+// was changed since, nobody can tell, and this is false.
+Config_removedWithOpenKey :: proc(
+	config: Config,
+	known: ^common.KnownDeviceLists,
+	deviceKey: common.DevicePublicKeyBytes,
+	hearsAll: bool,
+) -> bool {
+	lockedAt := LockedAccountKey_lockedAt(config.lockedKey)
+	removedAt: u64
+	for device in known.devices {
+		if device.deviceKey == deviceKey {
+			removedAt = device.removedAt
+		}
+	}
+	if removedAt == 0 {
+		return false
+	}
+	// In the same second it cannot have heard of the passphrase either.
+	isBefore := removedAt <= lockedAt
+	if deviceKey == common.DevicePublicKeyBytes(known.accountKey) {
+		return(
+			(isBefore || hearsAll) &&
+			!common.accountKeyWasReplaced(known.accountKey, known.devices[:]) \
+		)
+	}
+	_, account, isReplaced := common.KnownDeviceLists_deviceAfterAccountKey(known)
+	return(
+		isBefore &&
+		isReplaced &&
+		account.removedAt >= lockedAt &&
+		account.removedAt - lockedAt <= ACCOUNT_KEY_LEFT_WITHIN_SECONDS \
+	)
+}

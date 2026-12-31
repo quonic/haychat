@@ -865,6 +865,12 @@ State_roomOpenEntry :: proc(
 	} else {
 		isCached = true
 	}
+	if entry.security.protection == .Encrypted {
+		State_rememberName(state, serverID, .Direct, entry.senderId, entry.senderNickname)
+		if room := State_knownRoom(state, serverID, roomID); room != nil {
+			State_rememberName(state, serverID, .Room, roomID, room.name)
+		}
+	}
 	#partial switch entry.security.protection {
 	case .Plain, .Encrypted, .Failed:
 		isHeard := entry.security.protection != .Failed

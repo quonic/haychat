@@ -694,7 +694,9 @@ State_messageCacheImportSettle :: proc(
 		return
 	}
 	item.isSettled = true
+	State_rememberServerName(state, item.serverID, item.key.kind, item.key.id)
 	for &sender in item.senders {
+		State_rememberServerName(state, item.serverID, .Direct, sender.userID)
 		known := State_senderDevices(state, item.serverID, roomID, sender.userID).? or_continue
 		sender.account = common.KnownDeviceLists_clone(known)
 		sender.isKnown = true

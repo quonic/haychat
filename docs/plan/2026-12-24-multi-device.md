@@ -1,16 +1,16 @@
 # HayChat: several devices per account (2026-12-24)
 
-> **Status (2026-12-31).** Design for #86, revised after three reviews. **Built: MD1 to MD5, so an
-> account can be used on up to five computers.** MD1 is the formats and rules in `common/`, MD2 the
+> **Status (2026-12-31).** Design for #86, revised after three reviews. **Built: MD1 to MD6. An
+> account can be used on up to five computers, and a stolen one can be locked out.** MD1 is the formats and rules in `common/`, MD2 the
 > server and the sign-in (sections 5.3, 5.5, 5.6, 6 and 10.1, protocol 50), MD3 the messages
 > (sections 5.4, 5.5, 7.2 and 18.4, protocol 54), MD4 rooms and voice (sections 7.1, 8 and 18.2,
 > protocol 55), and MD5 copies, backups, the removal of unused computers and everything the user
-> sees of it (sections 5.6, 10, 11 and 12.1, protocol 57). **Of MD6 most is built** (section 12.2):
+> sees of it (sections 5.6, 10, 11 and 12.1, protocol 57). **MD6 is built as well** (section 12.2):
 > messages between the user's own computers (section 11.4, protocol 59), the passphrase for the
-> account key on every one of them (section 4.2), and what follows when the user says that a computer
-> was lost: what it said is taken back, and what it did in rooms is asked about and undone (section
-> 8.1, protocol 60). So a stolen computer can be locked out. The dialog in which the user says so is
-> missing. **Section 19 says what is there and what is missing.**
+> account key on every one of them (section 4.2), and the removal of a lost or stolen computer: it is
+> locked out, what it said is taken back, and what it did in rooms is asked about and undone (sections
+> 8.1 and 12, protocol 60). **So every package of this plan is there.** Section 19 says what that is,
+> what its limits are, and what comes next.
 >
 > **No question is open:** the maintainer has answered the last seven, and section 15.3 records the
 > answers. Two things were decided earlier: several devices come before the weekly key change
@@ -218,32 +218,34 @@ section 8.1.
 | Left out | Encrypted for the stolen laptop by somebody who knew | Encrypted for its reader by somebody who knew, while the laptop could still sign | Encrypted for its reader after Alice wrote in the room | After the server became honest |
 | --- | --- | --- | --- | --- |
 | Nothing | 0 | 0 | 0 | 0 |
-| New chains at once | 29,831 | 0 | 0 | 0 |
-| Waiting for the log | 0 | 30,980 | 0 | 0 |
-| Waiting also after entries by the laptop itself | 0 | 9,015 | 0 | 0 |
-| The wait also ends when Alice is out of the room | 0 | 0 | 0 | **17,736 members wait for ever** |
-| Alice's devices write only after the undo | 0 | 0 | 7,636 | 0 |
-| Alice is asked about *everybody* the laptop let in | 0 | 0 | 418 | 0 |
-| ... and about those whom these people let in | 0 | 0 | 18 | in 6,215 runs a reader stays |
-| ... and about a role that one of them got in good faith | 0 | 0 | 0 | in 236 runs a reader stays |
-| ... and about what a manager by the laptop's word did, whoever let them in | 0 | 0 | 0 | in 35 runs a reader stays |
-| Signatures name the log's hash | 0 | 0 | 219 | 0 |
+| New chains at once | 29,436 | 0 | 0 | 0 |
+| Waiting for the log | 0 | 30,053 | 0 | 0 |
+| Waiting also after entries by the laptop itself | 0 | 8,641 | 0 | 0 |
+| The wait also ends when Alice is out of the room | 0 | 0 | 0 | **18,338 members wait for ever** |
+| Alice's devices write only after the undo | 0 | 0 | 7,156 | 0 |
+| Alice is asked about *everybody* the laptop let in | 0 | 0 | 366 | 0 |
+| ... and about those whom these people let in | 0 | 0 | 25 | in 5,831 runs a reader stays |
+| ... and about a role that one of them got in good faith | 0 | 0 | 1 | in 210 runs a reader stays |
+| ... also when that one had left before, or the laptop or the server had taken them out | 0 | 0 | 1 | in 16 runs a reader stays |
+| ... and about what a manager by the laptop's word did, whoever let them in | 0 | 0 | 0 | in 67 runs a reader stays |
+| Signatures name the log's hash | 0 | 0 | 217 | 0 |
 
 The fifth row is a mistake of the previous version of this plan, which the second review found. The
-ninth is one of the first version of the code, which its review found. With all rules nobody was
+ninth is one of the first version of the code, which its review found, and the tenth one of the
+second version, which the next review found. With all rules nobody was
 left waiting once the server had become honest, no reader was left, and all members with the same
 log encrypted for the same devices, the late readers included. At every version of every branch
 Alice was asked about everybody who was there, or a manager, only because of the thief.
 
 *Not taking out the wrong people* needs rules, too. Without "the last entry about somebody decides"
-Alice's devices took out 614 people whom Bob or Carol had let in again. The server's help for
-somebody who is no manager goes by the newest `Add` (else 641 such people were taken out), never
-against a manager (935), by the server's own clock and not by the date in the entry (else it refused
-6,691 times what it should have done), from the day that Alice names (1,823) and at most 90 days
-before the removal (801).
+Alice's devices took out 598 people whom Bob or Carol had let in again. The server's help for
+somebody who is no manager goes by the newest `Add` (else 550 such people were taken out), never
+against a manager (744), by the server's own clock and not by the date in the entry (else it refused
+6,048 times what it should have done), from the day that Alice names (1,751) and at most 90 days
+before the removal (798).
 
-**What no rule prevented:** members encrypted for the laptop's reader 37,698 times before they had
-heard of the removal, 29,378 times after it but before Alice's undo had reached them, and 9,070
+**What no rule prevented:** members encrypted for the laptop's reader 36,876 times before they had
+heard of the removal, 28,213 times after it but before Alice's undo had reached them, and 8,454
 times while Alice herself was out of the room.
 
 **Finding copies of a profile** by sign-in numbers (section 10.1), 20,000 runs each: a single
@@ -409,7 +411,8 @@ added. HayChat asks for a passphrase from MD6 on
 - when the user writes a key backup, which needs a passphrase anyway. There is only one from then
   on, not two. The suggestion of five words comes with MD5 already, because until MD6 the file has
   the account key in the clear inside;
-- when the user removes a device as lost or stolen: this one cannot be put off;
+- when the user removes a device as lost or stolen. The page can be cancelled, and then the account has
+  none. But the notice about it stays until there is one, without **Not now**;
 - in Settings → Devices, **Protect this account…**, at any time.
 
 **Choosing it.** A thief can guess for years on their own computers, and the account key can never
@@ -1940,6 +1943,9 @@ somebody can lose the file. Nothing in MD1 to MD6, F4 or F5 has to wait for them
 
 ## 12. Removing a device
 
+**Built with MD5 (12.1) and MD6 (12.2, "Removing a lost or stolen computer").** The texts below are the
+design's; 12.2 says what became different, and why.
+
 Settings → Devices lists: name, system, "this device", added on, last seen on (a date), and
 **Remove…**.
 
@@ -2107,8 +2113,7 @@ Points that sections 5.6 and 10 to 12 leave open or that turned out differently.
   others.
 - **With five active devices** the first computer of the account is one of the choices, as "The
   computer that this one is a copy of" if it is that.
-- **"Delete everything on this computer"** (12) is left to MD6, where a computer hears that it was
-  lost.
+- **"Delete everything on this computer"** (12) came with MD6 (12.2).
 
 **Add a computer (11.1)**
 
@@ -2150,7 +2155,7 @@ Points that sections 5.6 and 10 to 12 leave open or that turned out differently.
 
 MD6 is built in three parts: messages between the user's own computers (6A, section 11.4, protocol
 59), the passphrase (6B, section 4.2), and removing a lost or stolen computer (6C, sections 8.1 and
-12, protocol 60). 6A, 6B and the first part of 6C are here.
+12, protocol 60). All three are here.
 
 #### Messages between the user's own computers (6A)
 
@@ -2650,7 +2655,7 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
   boxes are the same as before, and the passphrase in them is the account's from then on. Later it is
   asked once a year whether the user knows it.
 - **Removing a computer in an account without a passphrase** still works without one. That a lost or
-  stolen one makes the user set it (4.2) comes with the dialog of 6C, which knows the difference.
+  stolen one makes the user set it (4.2) came with the dialog of 6C, which knows the difference.
 
 **How the passphrase gets to the other computers**
 
@@ -2722,10 +2727,90 @@ with the computer's clock, and then a wrong clock would keep a user from their o
 
 #### Removing a lost or stolen computer (6C)
 
-6C comes in two parts. Here are the word that a computer was lost, what is taken back, the questions
-about rooms, the answers and the server's help. The dialog that asks "Was it lost or stolen?" and
-**Delete everything on this computer** come next (19.3). Until then only the harness can say the word
-(`device-lost`), so nobody meets any of this in the app.
+6C came in two parts: first the word that a computer was lost, what is taken back, the questions about
+rooms, the answers and the server's help, then the dialog that asks "Was it lost or stolen?" and what
+the removed computer offers. The harness can say the word too (`device-lost`).
+
+**The dialog**
+
+What can go wrong here is the person: in a hurry, on the last computer that is left, or removing the
+wrong one. So every page says before the click what happens at once and what can still be changed.
+
+- **The click that locks the computer out comes first.** **Remove…**, "Yes", the passphrase, **Remove
+  it**: everything else can wait, and is asked after that. Nothing is selected at the start, and the
+  button does nothing before the question is answered.
+- **An account without a passphrase sets one after the removal,** not before it as 4.2 has it. Whoever
+  stands before this page has no time to think of a passphrase, and the clear key on the lost computer
+  is there already. The page says that it can come back in with it. The page for the passphrase follows
+  by itself when the computer did nothing that the user is asked about. Otherwise that page comes first,
+  because somebody may be reading along. **Cancel** leaves the account without a passphrase, and a notice
+  without "Not now" stays until there is one.
+- **"I do not know" since when is preselected** (12), and says what follows: HayChat asks about
+  everything. A day can be named later, on a page of its own behind **Removed computers…**, and changes
+  neither what was answered nor what was taken back.
+- **"It was lost or stolen…"** stands beside every computer there that was removed as "not used any
+  more". It needs the passphrase, because the account key signs the word.
+- **Servers that the user is not signed in to** are named before the click and after it: there the
+  computer can sign in until HayChat has been there once.
+- **On the last computer that is left** without a key backup the page says so: before the click when
+  the other one is not used any more, and after it when it was lost, because then the click comes first.
+- **With five computers** the page that asks which one goes keeps "not used any more", and points to
+  **Removed computers…** for one that was lost. It shows whole names, because no page asks again.
+- **A restore asks as well** (10.4). If the computer that wrote the file is gone and was lost, it is
+  removed at once and not first asked for what it still has. "I do not know" then counts from when the
+  file was made: what is in it was good, because the user made it. The file can be from an earlier
+  computer than the one that was lost, so the question names the computer, with its days. The file may
+  not know the lost one at all. So when its own computer was called lost, the page after the restore
+  lists the account's other computers, with **Remove…**, and more come with the first sign-in. After any
+  other answer that page does not come, and a lost computer is removed under **Devices**.
+- **The page after it says "locked out" only when that is so:** every server has answered that it has the
+  new list, and the account key on the computer is behind a passphrase. Otherwise the computer "is
+  removed from your account", with the servers that have not answered. The page changes by itself.
+- **It says when it does not know how the key is kept there.** An account's first key backup sets the
+  passphrase, and is written before the open key is gone from the computer: that waits for a server. So
+  the file cannot say that the key is only locked there, and after a restore the page says when it is.
+  A computer that was removed before the account had a passphrase has the open key for good, and the
+  page goes on saying so. The lists tell that: the computer that goes by the account key gets one of its
+  own as soon as there is a passphrase, so a locked key from just before then is the account's first one.
+  After a change of the passphrase, or when the first computer was not running then, or is gone, nobody
+  can tell, and the page says that it does not know. The first computer itself has the open key as long
+  as no server of this profile knows another key of it, also when it was removed after the passphrase was
+  set. Without a server the page does not know then, and a server that is not in this profile may know
+  better.
+- **"Tell your contacts now?"** says whom it goes to: everybody with whom there was a direct message
+  in the last 90 days, at most 50 on each server. The text can be changed, because any
+  message makes a contact's computer hear of the removal. The page opens again from **Removed
+  computers…**, since at the removal there was perhaps no server to send it through.
+
+**The computer that was removed**
+
+- **It deletes nothing by itself,** as 12 has it. It offers to read its messages and to delete
+  everything once its account's signed list says that it was removed, not because a server says so.
+- **The deletion is not offered when no computer is left on the list.** Then this one may be all that
+  the user has, and **Add this computer again** is there. The question also warns whoever did not
+  remove the computer themselves: somebody else has their account's key then.
+- **A mark goes to the disk first and leaves last** (`delete-everything`,
+  [client-configuration.md](../client-configuration.md#deleting-everything)). Otherwise a crash in the
+  middle could leave a profile that the next start takes for a new one, with a new account beside the
+  old messages. With the mark every start goes on with the deletion, and loads nothing. It names the
+  account, because a client from before the mark makes a new one in the same folder: a `config.json`
+  that is not known to be the marked account's is never deleted at a start. One that cannot be read at
+  the moment, or a mark that cannot, is waited for, and then the next start goes on.
+- **The keys go before the messages,** so nobody can read what a crash left. Nothing is overwritten
+  first, because an SSD would not do it, and the page says that the disk may still have parts.
+- **Nothing outside the profile is touched.** Each step goes from an open directory to a name in it and
+  follows no link: of one that has a name of HayChat's only the link goes. The profile's own path may be a link: then
+  HayChat's files behind it go. Only names that HayChat gives are deleted. The page names what stays,
+  says that key backups do, also the one this computer was added with, and names those that were made
+  here.
+- **Reading needs no server.** The reader takes the message cache, so it has the encrypted rooms and
+  direct messages, without files. Rooms without encryption were never kept.
+- **The names of rooms and people are in the key store since then** (`names`, format 14). Before, the
+  client had them from the server alone, and this computer cannot ask one any more. They are written
+  when a conversation is opened, when the server's lists arrive, and when messages come from a backup,
+  and go with the messages: a room's name with the room's, and a person's when neither a conversation
+  with them nor any room is left. They are not encrypted, like the pins beside them, and SECURITY.md
+  says so.
 
 **The user's word**
 
@@ -2774,7 +2859,12 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
 - **Also asked about is the manager's role of somebody whom it had let in, whoever gave it.** Bob makes
   Mallory a manager in good faith, and Mallory lets Eve in as one. Without this rule nobody would ask
   about Eve. The role also outlives being taken out: a manager lets themselves in again, so it goes
-  first when Mallory is taken out.
+  first when Mallory is taken out. And it can come after Mallory has left. So she stays the lost
+  computer's guest until somebody honest takes her out or lets her in: her own leaving, an entry of
+  the server's and one of the lost computer's do not end that.
+- **One way back raises no question:** somebody who has the manager's role from an honest member, and
+  whom the lost computer had only let in again. Once taken out they let themselves in by that role.
+  That is the honest member's doing, and the log looks as if the lost computer had never been there.
 - **The last entry about somebody decides,** also when the lost computer has only put back what it had
   changed. The user may have thrown Mallory out on the laptop, and the thief lets them in again there:
   the log shows the same computer both times. So the user is asked about everybody whose last entry is
@@ -2784,7 +2874,7 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
 - **They are about all of it, whatever day the user named.** The dates in the log are the lost
   computer's own word.
 - **Entries that the server wrote** only ever take something away, so they answer a question and never
-  raise one. Whoever left by themselves is not asked about.
+  raise one. Whoever left by themselves is not asked about, unless they are given a role after that.
 - **Taking somebody out does not stop the room.** Only what lets people read holds the messages back:
   let in, made a manager, let every member invite. The user is asked about people who were taken out,
   and about a rule that the lost computer made tighter, too, and can write meanwhile.
@@ -2800,12 +2890,14 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
   one server's rooms. **A computer tells only the answers that were given on itself.** So an answer is
   always the word of whoever sent it, and is gone if that computer turns out to be lost too.
 - Of two answers the later one counts. **None is later than when it arrived here,** as for names, so
-  nobody can date one that outranks all others for good. What the user says here counts whatever came
-  before. If the clock of one computer is up to a day ahead, an answer that is changed on another one
+  nobody can date one that outranks all others for good. Two that arrive at once go by their own dates,
+  unless one is dated more than a day ahead. What the user says here counts whatever came before. If the clock of one computer is up to a day ahead, an answer that is changed on another one
   gets a time just after it, so that the first one takes it for later, too.
 - **Every computer keeps the last answer of each of the others,** and asks which one counts when it
   needs it. So an old message that the server hands out again changes nothing, and what a stolen
-  computer answered takes no honest answer with it when it goes.
+  computer answered takes no honest answer with it when it goes. A store keeps 16,384 of them, and at
+  most a quarter from one other computer, so that a stolen one that nobody has missed yet cannot take
+  the place of all the others.
 - **The computer that was answered on undoes it, and the others only after 30 seconds,** in case that
   one was switched off. Otherwise all of them would sign the same entry at once, and all but one would
   be refused.
@@ -2843,7 +2935,7 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
 | It can | What comes of it |
 | --- | --- |
 | keep the removal out of the log | The messages wait, as D34 has it, although everything else is undone. The live proof holds that. |
-| not write the undo, or refuse to help | After a minute the room says so and offers to write to the members. The computer keeps trying and writes nothing. |
+| not write the undo, or refuse to help | A minute after the last step that the log shows the room says so and offers to write to the members. The computer keeps trying and writes nothing. |
 | hold back the word or the answers | The other computers ask the user themselves when they hear of the word, on any server. Until then they know at most that the computer was removed, and go on as for one that was not lost. |
 | write a `Remove` by itself | It always could, in every room |
 | say "removed" though it did not do it | The log counts and not the answer |
@@ -2856,6 +2948,13 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
   a new key, which the word does not name. The marks it made have to be compared again.
 - *Has one computer:* there is no word, no message, no file and no question. `State_lostDevices` is
   empty, and every path here ends there.
+- *Had one computer, and that was stolen:* the key backup on another one is the way (10.4). Without a
+  backup nobody can lock the computer out, and the user guide says so first of all.
+- *Removes the wrong computer:* it is off the list for good, and is added again like a new one. Its
+  messages stay on it until its user deletes them, and the question there warns whoever did not
+  remove it themselves.
+- *Deletes everything on the wrong computer:* that is offered only where the signed list says that the
+  computer was removed, and only after a second click on a page that says what goes.
 
 **What happens when the client or the server ends after any step**
 
@@ -3048,8 +3147,8 @@ members the numbers of section 1.3 are bearable.
 
 ## 15. The order of work
 
-**MD1 to MD5 are built** (section 19). Each package is one pull request that can be reviewed and
-merged alone; MD5 needed two. Sizes are added lines, estimated from merged packages of the same kind: account keys
+**MD1 to MD6 are built** (section 19). Each package is one pull request that can be reviewed and
+merged alone; MD5 needed two, and MD6 four. Sizes are added lines, estimated from merged packages of the same kind: account keys
 (E1) had 4,735, encrypted direct messages (E2) 4,938, the member log (E4a) 6,605, room messages
 (E4b) 6,078, registration (G1) 5,492.
 
@@ -3426,8 +3525,8 @@ all earlier formats. No number is reserved here.
 ## 19. What is there, and what is missing
 
 Everything below is in the normal program, for every account. With one computer nothing in the app
-asks about devices; Settings → Devices then shows that one computer. This is the state after MD5, the
-first two parts of MD6 (6A and 6B) and half of the third (6C).
+asks about devices; Settings → Devices then shows that one computer. This is the state after MD6, the
+last package of this plan.
 
 ### 19.1 There
 
@@ -3444,7 +3543,9 @@ first two parts of MD6 (6A and 6B) and half of the third (6C).
 | What the user sees | **Add a computer…** with five suggested words, Settings → Devices with names, dates and the removal of unused devices, the questions about copies and backups, the notices, the contacts' grey lines and the devices in the key dialog, the chapter in the user guide | 5.6, 11, 12, 12.1 |
 | Messages between the user's own computers | "Verified" with the computer it was made on, pins, contacts' newest lists, heads of room logs and names on every computer; everything once for a new one; the wait after a restore; who said what, for 6C. The server keeps the messages for 30 days and 4 MB at most, and cannot read them. | 11.4, 12.2 |
 | The passphrase | The account key locked in `account.dat` on every computer; the locked key and every change of the passphrase reach the others by themselves; everything that signs a list asks for it; setting, changing and trying it, and the way back from another computer or a key backup; the notices about it; key backups that hold only the locked key | 4.2, 4.4, 10.4, 12.2 |
-| A lost computer | The user's signed word that one was lost; what it had said is taken back on every computer; the questions about whom it let into encrypted rooms, the answers on every computer, the undo and the server's help; the page, the notice and the strip above a room that waits. Nothing in the window says the word yet. | 8.1, 11.4, 12.2 |
+| A lost computer | The user's signed word that one was lost; what it had said is taken back on every computer; the questions about whom it let into encrypted rooms, the answers on every computer, the undo and the server's help; the page, the notice and the strip above a room that waits | 8.1, 11.4, 12.2 |
+| Removing a computer | "Was it lost or stolen?", with the day, also for a computer that was removed long ago and when a key backup is restored; the message to the contacts; the passphrase, whose notice stays after a loss | 12, 12.2 |
+| A computer that was removed | Reads its messages without a server, with the names of rooms and people; deletes everything that HayChat has there, also after a crash in the middle, and names what stays | 12, 12.2 |
 | Tests | `./dev.sh live --devices` for the protocol and for what the computers tell each other, `--key-backup` for restored computers, `--message-sync` for copies, `--sign-in` for a removed one, `--ui` for the dialogs | 15.1 |
 
 ### 19.2 Not before a date
@@ -3452,18 +3553,15 @@ first two parts of MD6 (6A and 6B) and half of the third (6C).
 The first protocol change that is released at least 90 days after MD5 may refuse to encrypt for
 accounts without a device list (5.4, D31). The days count from the first release with protocol 57.
 
-### 19.3 Missing: the rest of MD6
+### 19.3 What comes next
 
-What is left of 6C is what the user does with a computer that is gone:
+Nothing of this plan is missing. After it come:
 
-- **The dialog for removing** a device, with "Was it lost or stolen?", the day, the passphrase, and
-  "Tell your contacts now?" (12). Today **Remove…** treats every computer as one that is not used any
-  more: nothing is taken back, and nothing is asked about rooms. `AccountKeyUse.RemoveLost` and
-  `State_removeLostDevice` are what the dialog has to call.
-- **Delete everything on this computer** and **Keep my messages for reading** on a computer that was
-  removed (12).
-- **The chapter "My computer was lost or stolen"** in the user guide, with the page and the strip that
-  12.2 describes.
+- **F4 of the forward secrecy plan** (#85, section 13): the encryption keys of every device change each
+  week. Then a stolen computer, or a copy of a key, opens fewer old messages. F3 goes before it.
+- **F5** needs MD6 (13.1): the server may delete old messages once every device has them, and a lost
+  device must not hold that up. Now it can be removed.
+- **Pairing with a typed code and sending old messages** (17) only if users ask for it.
 
 ### 19.4 Known limits of what is there
 
@@ -3477,6 +3575,14 @@ What is left of 6C is what the user does with a computer that is gone:
   what would help are in `docs/e2ee-measurements.md`.
 - A reader whom a stolen device added reads along until something by one of Alice's devices reaches
   a member (section 3).
+- What is on the disk of a stolen computer can be read by whoever has it, and the passphrase does not
+  change that: it locks the account's key and not the messages (4.2).
+- A thief with a clear account key, or one who finds the passphrase, can add a computer again. Then
+  only a new account helps (12, step 2).
+- **Delete everything on this computer** deletes files. What a disk keeps of them is not erased (12.2).
+- On a removed computer somebody whose name HayChat never wrote down is "User 7" in the reader: that is
+  so for messages from before the key store's format 14 in conversations that nobody opened after it
+  (12.2).
 - In rooms without encryption nobody is asked whom a lost computer let in, because no signed list says
   it (12.2).
 - Nobody notices when a server says that it stored a message for the user's other computer and did not,
@@ -3493,7 +3599,8 @@ What is left of 6C is what the user does with a computer that is gone:
   `HAYCHAT_DEVICE_MODEL_RUNS=4000`, and `./dev.sh live --devices`.
 - MD4 had about 13,500 added lines with its tests and documents, instead of the 7,000 to 8,000 of
   section 15, and MD5 about 10,000 (without its list of words) instead of 3,000 to 4,000. Half of
-  them are tests. MD6 may well need more than its estimate, too.
+  them are tests. MD6 had about 35,000 with tests and documents instead of 3,500 to 4,500, and its
+  tests are half of that too.
 - What F2 (sync) and F4 (weekly keys) expect of devices is in 13.2.
 
 ## Sources

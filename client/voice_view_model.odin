@@ -312,6 +312,12 @@ voiceMicrophoneNote :: proc(
 	return ""
 }
 
+// The encrypted room gets no key from this computer (State_roomWaits), so what it sends cannot be
+// opened by anybody.
+VOICE_ROOM_WAITS_NOTE ::
+	"Nobody hears or sees you here yet: this computer sends nothing into the room for now. Open " +
+	"the room to see why."
+
 buildVoiceBarView :: proc(
 	state: ^State,
 	allocator := context.temp_allocator,
@@ -342,6 +348,19 @@ buildVoiceBarView :: proc(
 			view.note = voiceMicrophoneNote(voice, allocator)
 			if view.note == "" && VoiceEngine_usedDeviceFallback(voice.engine) {
 				view.note = VOICE_DEVICE_FALLBACK_NOTE
+			}
+		}
+		if voice.encrypted && State_roomWaitsForLong(state, voice.serverID, voice.roomID) {
+			view.speaking = false
+			if len(view.note) > 0 {
+				view.note = fmt.aprintf(
+					"%s · %s",
+					VOICE_ROOM_WAITS_NOTE,
+					view.note,
+					allocator = allocator,
+				)
+			} else {
+				view.note = VOICE_ROOM_WAITS_NOTE
 			}
 		}
 	case .Joining:

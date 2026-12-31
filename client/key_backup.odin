@@ -330,7 +330,7 @@ KeyBackupContents :: struct {
 	createdAt:              i64, // Unix seconds
 	displayName:            string,
 	servers:                [dynamic]KeyBackupServer,
-	// Without room chains, and without cacheFiles when there are no messages.
+	// Without room chains, and without cacheFiles and names when there are no messages.
 	stores:                 [dynamic]KeyStore,
 	// The computer that wrote the file, and what it knew of the account's computers. A file from
 	// before protocol 50 does not name it (namesDevice), and device is the account key.
@@ -763,6 +763,7 @@ keyBackupEncodeContents :: proc(
 		written.roomChains = nil
 		if !hasMessages {
 			written.cacheFiles = nil
+			written.names = nil
 		}
 		storeBytes, encoded := keyStoreEncode(written)
 		if !encoded {

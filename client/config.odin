@@ -253,6 +253,14 @@ loadConfig :: proc() -> (config: Config, err: ConfigError) {
 		return
 	}
 
+	configDir := getConfigDir()
+	defer delete(configDir)
+	// Before anything in it is read: without its config.json it would be taken for a new profile.
+	if err = profileDeleteFinish(configDir); err.kind != .None {
+		fmt.eprintfln("[%s] %s", err.kind == .Deleted ? "Info" : "Error", ConfigError_text(err))
+		return
+	}
+
 	path := getConfigPath()
 	defer delete(path)
 	found: bool
@@ -296,8 +304,6 @@ loadConfig :: proc() -> (config: Config, err: ConfigError) {
 		shouldPersist = true
 	}
 	now := u64(max(time.time_to_unix(time.now()), 1))
-	configDir := getConfigDir()
-	defer delete(configDir)
 	if _, changed := accountFileLoad(configDir, &config, now); changed {
 		shouldPersist = true
 	}

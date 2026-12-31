@@ -193,6 +193,9 @@ State :: struct {
 	passphrase:                     AccountPassphrase,
 	// Settings → Devices (devices_window.odin).
 	devices:                        DevicesForm,
+	everything:                     DeleteEverything,
+	// The messages on a computer that was removed (kept_messages.odin).
+	kept:                           KeptMessages,
 	// Settings → Storage (view_storage.odin).
 	storage:                        StorageForm,
 	// Settings → General's settings file (#68, settings_file_state.odin): an import that waits
@@ -393,6 +396,8 @@ State_deinit :: proc(state: ^State) {
 	AccountPassphrase_deinit(&state.passphrase)
 	OwnDevices_deinit(&state.ownDevices)
 	DevicesForm_deinit(&state.devices)
+	DeleteEverything_deinit(&state.everything)
+	KeptMessages_deinit(&state.kept)
 	StorageForm_deinit(&state.storage)
 	SettingsFileForm_deinit(&state.settingsFile)
 	State_attachmentUIDeinit(state)

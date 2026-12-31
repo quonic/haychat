@@ -436,6 +436,42 @@ passphrase: an account that has none yet gets the one its first backup is made w
   be deleted by hand while no client runs. A copy of your own under any other name, such as
   `keys.old` or `keys.import-from-laptop`, is never touched.
 
+## Deleting Everything
+
+**Delete everything on this computer** (#86) is offered only on a computer that was removed from its
+account while the account has another one
+([user guide](user-guide.md#on-the-computer-that-was-removed)). It deletes what is in the profile
+directory and has a name that HayChat gives.
+
+- **`delete-everything`** is the mark that this is going on. It is written to the disk before anything
+  is deleted, and is the last file to go. After a crash or a power cut the next start finds it, goes on
+  with the deletion and loads nothing. A message box then says what is left and why. Only a file with
+  HayChat's own text in it counts, so another file with this name deletes nothing.
+- **The mark names the account** (`Account:` and the fingerprint of its public key). A HayChat from
+  before this mark does not know it: started in the folder, it makes a new account beside what is left.
+  So a start deletes nothing while there is a `config.json` that is another account's or damaged, or
+  when the mark names no account. HayChat does not start then, and says what to do: delete
+  `delete-everything` to keep the account in `config.json`, or `config.json` to have everything deleted.
+- **A file that cannot be read now** says nothing about whose it is. On Windows a virus scanner often has
+  `config.json` or the mark open for a moment. The start waits for that as it does for a file that it
+  cannot delete, 3 seconds in all. If it still cannot read the file then, HayChat deletes nothing and does
+  not start. It says that another program has the file open, or that it is not allowed to read it, and the
+  next start goes on. The same when it cannot see whether the mark is there: only a mark that is
+  not there means that there is no deletion. In a folder that may not be entered every start says that
+  `config.json` cannot be read, with a mark or without.
+- **The order.** First `storage.key`, `config.json` and `account.dat` with their older copies, then
+  files that a crash left, `keys`, `cache`, `haychat.lock` and the mark. So from the first moment on
+  nobody can read the messages that are still there.
+- **What stays.** Every file with another name, also in `keys` and `cache`, and with it its folder.
+  Of a link that has one of HayChat's names only the link goes, and not what it leads to. When the profile directory is itself a link, what
+  HayChat has in the folder behind it is deleted. HayChat lists what stays, up to 20 of them.
+- **What it does not look for:** key backups and other files outside the directory. It says that they
+  stay, and names those that were made on this computer (`key_backups[]`), but not the one that this
+  computer was added with, which is not noted anywhere. It also names, on Linux, the config of a very old
+  client (above), which a client without a `config.json` would start with again.
+- **Nothing is overwritten first.** SSDs and many file systems put new bytes somewhere else, so HayChat
+  could not promise that the old ones are gone. Only erasing the whole disk does that.
+
 ## One Client per Profile
 
 Every client that uses a profile directory (the window, `--ui-script` and `--headless`) first
@@ -487,7 +523,7 @@ headless harness (`--config-dir`), never by tests.
 
 ```json
 {
-  "format": 13,
+  "format": 14,
   "server_public_key": "<the server's identity key, hex>",
   "sign_in_number": 12,
   "signed_in_name": "alice",
@@ -546,13 +582,14 @@ headless harness (`--config-dir`), never by tests.
   "lost_answers": [
     {"device_key": "<hex>", "room_id": 5, "user_id": 9, "did": 1, "stays": false,
      "answered_at": 1735600000000, "heard_at": 1735600000000}
-  ]
+  ],
+  "names": [{"room_id": 5, "name": "Garden"}, {"user_id": 4, "name": "Bob"}]
 }
 ```
 
 | Key | Purpose |
 | --- | --- |
-| `format` | The file format, 13 (protocol 17 added `direct_conversations`, protocol 18 `rooms` entries, protocol 19 `room_chains`, protocol 39 the pins' ML-KEM fields, #85 `cache_files`, protocol 50 `bundles`, the device fields, `sign_in_number` and `signed_in_name`, #85 `sync` and the cursors in `cache_files`, protocol 55 the `device_key` of `room_chains`, #86 `restored_from`, protocol 59 `told_by` and `key_changed`, #86 `account_key_successor`, protocol 60 `lost_devices`, `taken_back` and `lost_answers`; an older file loads as is and is written back as 13). A client that finds a newer format uses the file read-only and never writes it, so a newer client's data survives |
+| `format` | The file format, 14 (protocol 17 added `direct_conversations`, protocol 18 `rooms` entries, protocol 19 `room_chains`, protocol 39 the pins' ML-KEM fields, #85 `cache_files`, protocol 50 `bundles`, the device fields, `sign_in_number` and `signed_in_name`, #85 `sync` and the cursors in `cache_files`, protocol 55 the `device_key` of `room_chains`, #86 `restored_from`, protocol 59 `told_by` and `key_changed`, #86 `account_key_successor`, protocol 60 `lost_devices`, `taken_back` and `lost_answers`, #86 `names`; an older file loads as is and is written back as 14). A client that finds a newer format uses the file read-only and never writes it, so a newer client's data survives |
 | `server_public_key` | The server the file belongs to; a file for another key is not used for writing |
 | `sign_in_number` | The number of this profile's last sign-in on the server (protocol 50), 0 before the first one. The client confirms it to the server once it is written here. If the server has seen a later one, a copy of this profile has signed in since, and the client writes a warning to its log ([protocol.md](protocol.md#several-devices-per-account-protocol-50)) |
 | `signed_in_name` | The display name this profile last signed in with (protocol 50). The client asks the server to rename the account only when your name here is another one ([Display Names](rooms-and-accounts.md#display-names)) |
@@ -571,6 +608,7 @@ headless harness (`--config-dir`), never by tests.
 | `lost_devices[]` | The entries of `lost_devices` in `config.json` that were already used on this file: what those computers had said was taken out of `told_by`. A file that was not at hand when you removed a computer gets its turn when it is read |
 | `taken_back[]` | The contacts of whom a lost computer (`device_key`) had said something that nobody else says: that you compared the numbers (`mark`), or that this is their identity key at all (`key`). `at` is when it was taken back, in Unix seconds. An entry is gone once the numbers are compared again |
 | `lost_answers[]` | What you answered about the people whom a lost computer (`device_key`) had let into an encrypted room: `did` is the sum of 1 (it let them in), 2 (made them a manager), 4 (took them out), 8 (took the manager role from them) and 16 (changed who may invite people, without a `user_id`), `stays` whether that stays so, `answered_at` when you said it by the clock of the computer you said it on, and `heard_at` when this one took it in, both in Unix milliseconds. An answer from another computer has that one in `told_by`, and each computer has one answer to a question here. The newest counts, by the earlier one of the two times |
+| `names[]` | The names of the encrypted rooms (`room_id`) and of the people (`user_id`) whose messages are kept in the [message cache](#message-cache), as the server gave them last. A computer that was removed from your account cannot ask a server any more, and shows them when you read its messages. They are not encrypted, although the messages are: whoever can read the file sees them. The name of a room goes with its messages. The name of a person goes when neither your conversation with them nor any room is kept any more, because nothing says who wrote in which room. A key backup has them only together with the messages |
 
 A client keeps the key store in memory and saves it whole, so only one client may run on a
 profile directory at a time; the [profile lock](#one-client-per-profile) makes sure of it.

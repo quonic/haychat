@@ -342,7 +342,15 @@ testWhatARestoreAsksAboutTheComputers :: proc(t: ^testing.T) {
 		testing.expect(t, keyBackupIsAnswered(asked^), "expected it to go on now")
 		asked.removed = nil
 		State_keyBackupAnswerWriter(&state, .Gone)
+		testing.expect(t, !keyBackupIsAnswered(asked^), "expected it asked what became of it")
+		asked.removal.why = .Unused
 		testing.expect(t, keyBackupIsAnswered(asked^), "expected the writer to make room")
+		asked.removal.why = .Lost
+		testing.expect(t, keyBackupIsAnswered(asked^), "expected that nobody has to know the day")
+		DeviceRemoval_setDay(&asked.removal, max(u64))
+		testing.expect(t, !keyBackupIsAnswered(asked^), "expected a day asked for")
+		DeviceRemoval_setDay(&asked.removal, NOW)
+		testing.expect(t, keyBackupIsAnswered(asked^), "expected the day taken")
 	}
 
 	// The desktop itself, which is a device of the account.
@@ -361,6 +369,62 @@ testWhatARestoreAsksAboutTheComputers :: proc(t: ^testing.T) {
 	State_keyBackupToggleAccepted(&state)
 	State_keyBackupConfirm(&state)
 	testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
+}
+
+// The computer that wrote the file was stolen, and the file is all that is left. The restore locks
+// it out in the write that brings the profile, and not when the messages are here. What it had said
+// before the file was made is in the file, and counts unless the user names an earlier day.
+@(test)
+testARestoreLocksOutALostWriter :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc86_restore_lost")
+	defer configTestRemovePathIfExists(root)
+	desktop := newComputer(root, "desktop", "Alice")
+	defer Config_deinit(&desktop.config)
+	Config_nameDevice(&desktop.config, keyOf(desktop.config), "Desktop")
+	// It has a key of its own, as every computer of an account with a passphrase has.
+	assert(Config_becomeDevice(&desktop.config, NOW - 200) == .None, "expected a device")
+	Config_nameDevice(&desktop.config, keyOf(desktop.config), "Laptop")
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	backUp(desktop, &contents)
+	contents.createdAt = NOW
+	unknown := keyBackupLostSince(contents)
+	testing.expect_value(t, unknown, u64(NOW + 1))
+
+	for since, index in ([]u64{unknown, NOW - 100, 0}) {
+		laptop := newComputer(root, fmt.tprintf("laptop%d", index), "Bob")
+		defer Config_deinit(&laptop.config)
+		stolen := keyOf(desktop.config)
+		restore(t, &laptop, &contents, {writerIsLost = true, since = since})
+		active := activeOf(laptop.config)
+		testing.expect(t, !slice.contains(active[:], stolen), "expected it off the account at once")
+		testing.expect(t, slice.contains(active[:], keyOf(laptop.config)), "expected this one on it")
+		words := Config_lostDevices(laptop.config, context.temp_allocator)
+		testing.expect_value(t, len(words), 1)
+		testing.expect(
+			t,
+			len(words) == 1 && words[0].deviceKey == stolen && words[0].since == since,
+			"expected the user's word about it",
+		)
+		testing.expect_value(t, Config_deviceName(laptop.config, stolen), "Laptop")
+		for device in laptop.config.own_devices {
+			testing.expect(t, !device.gone, "expected nothing left to wait for")
+		}
+
+		state := State_initFromConfig(laptop.config)
+		defer State_deinit(&state)
+		delete(state.keyStoreDir)
+		state.keyStoreDir = keyStoreDirForProfile(laptop.dir, laptop.config)
+		e2ee, ok := State_e2eeEnsureStore(&state, laptop.config.servers[0].id)
+		assert(ok && len(e2ee.store.pins) == 1, "expected the contact")
+		isKept := since == unknown
+		testing.expect_value(t, KeyPin_isVerified(e2ee.store.pins[0]), isKept)
+		testing.expect_value(t, len(buildLostMarks(&state)), isKept ? 0 : 1)
+	}
+
+	// Nobody knows when a file from the future was made.
+	contents.createdAt = e2eeNowUnix() + 1_000
+	testing.expect_value(t, keyBackupLostSince(contents), 0)
 }
 
 // A backup that is written after a computer was stolen says so, and what was answered since, and

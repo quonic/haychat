@@ -70,6 +70,7 @@ FileWriteStep :: enum u8 {
 	Flush,
 	Rename,
 	SyncDirectory,
+	Delete, // delete_profile.odin
 }
 
 // Called on this thread at each step with the target's path (for SyncDirectory the directory's).
@@ -230,8 +231,13 @@ oldTemporaryFileNameIsOurs :: proc(name: string) -> bool {
 // the profile lock held, since another client's file may be about to be renamed.
 removeLeftoverTemporaryFiles :: proc(directory: string) {
 	removeTemporaryFiles(directory, proc(entry: os.File_Info) -> bool {
-		return temporaryFileNameIsOurs(entry.name) || oldTemporaryFileNameIsOurs(entry.name)
+		return leftoverNameIsOurs(entry.name)
 	})
+}
+
+// Whether name is one that a write in the profile can have left.
+leftoverNameIsOurs :: proc(name: string) -> bool {
+	return temporaryFileNameIsOurs(name) || oldTemporaryFileNameIsOurs(name)
 }
 
 // How old a temporary file must be before it counts as abandoned where others may be writing.

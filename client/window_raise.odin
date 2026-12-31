@@ -73,6 +73,20 @@ windowRaisePath :: proc(
 	)
 }
 
+// Whether name is one that windowRaisePath makes, or a leftover of it (windowRaiseRequest).
+windowRaiseNameIsOurs :: proc(name: string) -> bool {
+	rest := strings.trim_prefix(name, WINDOW_RAISE_FILE_PREFIX)
+	if len(rest) == len(name) || len(rest) < 16 {
+		return false
+	}
+	pid := rest[16:]
+	return(
+		len(strings.trim_left(rest[:16], "0123456789abcdef")) == 0 &&
+		(len(pid) == 0 ||
+				(len(pid) > 1 && pid[0] == '.' && len(strings.trim_left(pid[1:], "0123456789")) == 0)) \
+	)
+}
+
 // The second process: leaves a request at path and waits for the window to take it. Returns
 // false, with no request left behind, when none did within wait.
 windowRaiseRequest :: proc(path: string, wait: time.Duration) -> bool {

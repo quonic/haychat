@@ -194,8 +194,8 @@ testAGoneComputerThatWaitsHoldsUpNoOther :: proc(t: ^testing.T) {
 	testing.expect_value(t, State_ownDeviceNotice(state).kind, OwnDeviceNoticeKind.Gone)
 
 	// The user removes it by hand meanwhile: nothing is left to ask.
-	State_devicesAskRemove(state, restored.desktop)
-	State_devicesRemove(state)
+	State_openDevices(state)
+	State_devicesAskRemove(state, restored.desktop, .Unused)
 	append(&state.passphrase.current, KEY_BACKUP_TEST_PASSPHRASE)
 	PassphraseTest_confirm(t, state)
 	expectRemoved(t, state, restored, "removed by hand")

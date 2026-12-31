@@ -651,6 +651,25 @@ testMessageCacheImportChecksRoomMessages :: proc(t: ^testing.T) {
 	importTestAdd(t, bob, path, {messages = 2, edits = 1})
 	cacheTestRoomExpect(t, &test)
 
+	// Whose they are and where goes into the key store also while nobody opens the room (#86).
+	restart(&test)
+	KeyStore_dropNames(&bob.e2ee[0].store)
+	users := ClientTransportRuntimeEvent {
+		kind     = .UserListReceived,
+		serverID = ROOM_CHAIN_TEST_SERVER,
+	}
+	alice := common.UserSummary {
+		id       = ROOM_CHAIN_TEST_ALICE,
+		nickname = strings.clone("alice"),
+	}
+	append(&users.users, alice)
+	State_applyRuntimeEvent(bob, &users)
+	ClientTransportRuntimeEvent_deinit(&users)
+	importTestAdd(t, bob, path, {messages = 2, edits = 1})
+	names := bob.e2ee[0].store
+	testing.expect_value(t, KeyStore_name(names, .Room, ROOM_CHAIN_TEST_ROOM), "secret")
+	testing.expect_value(t, KeyStore_name(names, .Direct, ROOM_CHAIN_TEST_ALICE), "alice")
+
 	// This computer's log ends before the messages' epoch, though alice is a member since the
 	// first; and it is known to be older than the room's.
 	leftOut :: proc(problem: MessageCacheImportProblem) -> (result: MessageCacheImportResult) {
@@ -669,9 +688,9 @@ testMessageCacheImportChecksRoomMessages :: proc(t: ^testing.T) {
 
 	// The log says that alice was no member yet, or not any more, or nothing about alice.
 	room := State_findRoomLog(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
-	alice := 0
-	for room.memberships[alice].userID != ROOM_CHAIN_TEST_ALICE {
-		alice += 1
+	alices := 0
+	for room.memberships[alices].userID != ROOM_CHAIN_TEST_ALICE {
+		alices += 1
 	}
 	for changed in ([]RoomLogMembership {
 			{ROOM_CHAIN_TEST_ALICE, 3, 0},
@@ -680,7 +699,7 @@ testMessageCacheImportChecksRoomMessages :: proc(t: ^testing.T) {
 		}) {
 		restart(&test)
 		room = State_findRoomLog(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
-		room.memberships[alice] = changed
+		room.memberships[alices] = changed
 		importTestAdd(t, bob, path, {refused = 3})
 	}
 

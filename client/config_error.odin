@@ -35,6 +35,14 @@ ConfigErrorKind :: enum u8 {
 	KeyMissing, // a key without the one it goes with: name is there, other is not
 	KeyInvalid, // name is not a key
 	KeyMismatch, // name does not belong to other, or, when that is "", to the file's other keys
+	Deleted, // the user had everything deleted here, and it is done now (delete_profile.odin)
+	NotDeleted, // the same, but path cannot be deleted (cause)
+	// The same, but the config at path is another account's, or damaged, so that nobody knows.
+	NotTheDeleted,
+	// The same, but the file at path has to be read first and cannot be: another program has it
+	// open (DeletionInUse), or for another reason (cause). The next start goes on.
+	DeletionInUse,
+	DeletionUnread,
 }
 
 // The section of docs/client-configuration.md about these errors.
@@ -47,11 +55,22 @@ ConfigError :: struct {
 	name:  string, // static; "" when there is none to name
 	other: string, // static
 	cause: os.Error,
+	// Of a deletion: what else is still there and why, a line for each (ProfileDeletion_leftText).
+	// Owned.
+	left:  string,
 }
 
 ConfigError_deinit :: proc(err: ^ConfigError) {
 	delete(err.path)
+	delete(err.left)
 	err^ = {}
+}
+
+// The mark says that there is a deletion to finish. When it is the file that cannot be read, nobody
+// knows that.
+@(private = "file")
+deletionDuty :: proc(err: ConfigError) -> string {
+	return strings.has_suffix(err.path, PROFILE_DELETE_MARK_NAME) ? "may have to" : "has to"
 }
 
 // One sentence for a person, a log line or a script.
@@ -79,10 +98,57 @@ ConfigError_text :: proc(err: ConfigError, allocator := context.temp_allocator) 
 			err.path,
 			allocator = allocator,
 		)
+	case .Deleted:
+		return strings.clone(
+			"HayChat has finished deleting everything that it had on this computer",
+			allocator,
+		)
+	case .NotDeleted:
+		return fmt.aprintf(
+			"HayChat did not start: it is deleting everything that it has on this computer, and " +
+			"cannot delete %s (%s)",
+			pathInOneLine(err.path),
+			profileDeleteErrorText(err.cause),
+			allocator = allocator,
+		)
+	case .NotTheDeleted:
+		return fmt.aprintf(
+			"HayChat did not start: it was deleting everything of one account here, but the " +
+			"settings file %s is not known to be that account's. Nothing more was deleted",
+			err.path,
+			allocator = allocator,
+		)
+	case .DeletionInUse:
+		return fmt.aprintf(
+			"HayChat did not start: it %s finish deleting everything that it has on this " +
+			"computer, but another program has the file %s open. Nothing more was deleted",
+			deletionDuty(err),
+			pathInOneLine(err.path),
+			allocator = allocator,
+		)
+	case .DeletionUnread:
+		if err.cause == .Permission_Denied {
+			return fmt.aprintf(
+				"HayChat did not start: it %s finish deleting everything that it has on " +
+				"this computer, but is not allowed to read the file %s. Nothing more was deleted",
+				deletionDuty(err),
+				pathInOneLine(err.path),
+				allocator = allocator,
+			)
+		}
+		return fmt.aprintf(
+			"HayChat did not start: it %s finish deleting everything that it has on this " +
+			"computer, but cannot read the file %s (%s). Nothing more was deleted",
+			deletionDuty(err),
+			pathInOneLine(err.path),
+			os.error_string(err.cause),
+			allocator = allocator,
+		)
 	}
 	what: string
 	switch err.kind {
 	case .None, .NoDirectory, .NotSaved, .Newer:
+	case .Deleted, .NotDeleted, .NotTheDeleted, .DeletionInUse, .DeletionUnread:
 	case .ReadFailed:
 		what = os.error_string(err.cause)
 	case .Empty:
@@ -148,6 +214,23 @@ ConfigError_advice :: proc(err: ConfigError) -> string {
 	case .Newer:
 		return "Start the newer HayChat, or update this one. Do not delete the file: it holds " +
 			"your account's keys."
+	case .Deleted:
+		return "You asked for that before HayChat was closed. When you start it again, it is new " +
+			"here and has no account."
+	case .NotDeleted:
+		return "Close every other program that may have it open, or delete it yourself. Then " +
+			"start HayChat again."
+	case .NotTheDeleted:
+		return "To keep the account in the settings file, delete the file \"" +
+			PROFILE_DELETE_MARK_NAME +
+			"\" beside it. To delete everything, delete the settings file, which has that " +
+			"account's key. Then start HayChat again."
+	case .DeletionInUse:
+		return "HayChat goes on with it at the next start. So wait a moment, close the other " +
+			"program if you know which one it is, and start HayChat again."
+	case .DeletionUnread:
+		return "HayChat goes on with it as soon as it can read the file. Check that the disk is " +
+			"there and that you may read the file, then start HayChat again."
 	case .ReadFailed:
 		return "Check that the disk is there and that you may read the file, then start again."
 	case .UTF16:
@@ -175,31 +258,49 @@ CONFIG_ERROR_DIALOG_COLUMNS :: 80
 // All of the window's message box, with lines of at most CONFIG_ERROR_DIALOG_COLUMNS bytes unless a
 // word (a path) is longer. In the temporary allocator.
 ConfigError_dialogText :: proc(err: ConfigError) -> string {
-	paragraphs := [?]string {
-		fmt.tprintf("%s.", ConfigError_text(err)),
-		ConfigError_advice(err),
-		fmt.tprintf(
-			"More about this is in docs/client-configuration.md, %q.",
-			CONFIG_ERROR_DOCS_SECTION,
-		),
-	}
 	builder := strings.builder_make(context.temp_allocator)
-	for paragraph, index in paragraphs {
-		if index > 0 {
-			strings.write_string(&builder, "\n\n")
+	writeDialogLines(&builder, fmt.tprintf("%s.", ConfigError_text(err)))
+	if len(err.left) > 0 {
+		strings.write_string(&builder, "\n\n")
+		isDone := err.kind == .Deleted
+		heading := isDone ? "HayChat left these where they are:" : "These are still there too:"
+		strings.write_string(&builder, heading)
+		for line in strings.split_lines(err.left, context.temp_allocator) {
+			strings.write_string(&builder, "\n- ") // as a line may need two
+			writeDialogLines(&builder, line, column = 2)
 		}
-		column := 0
-		for word in strings.split(paragraph, " ", context.temp_allocator) {
-			if column > 0 {
-				wraps := column + 1 + len(word) > CONFIG_ERROR_DIALOG_COLUMNS
-				strings.write_byte(&builder, wraps ? '\n' : ' ')
-				column = wraps ? 0 : column + 1
-			}
-			strings.write_string(&builder, word)
-			column += len(word)
-		}
+	}
+	strings.write_string(&builder, "\n\n")
+	writeDialogLines(&builder, ConfigError_advice(err))
+	if !ConfigError_isDeletion(err) {
+		strings.write_string(&builder, "\n\n")
+		more :: "More about this is in docs/client-configuration.md, %q."
+		writeDialogLines(&builder, fmt.tprintf(more, CONFIG_ERROR_DOCS_SECTION))
 	}
 	return strings.to_string(builder)
+}
+
+@(private = "file")
+writeDialogLines :: proc(builder: ^strings.Builder, paragraph: string, column := 0) {
+	column := column
+	for word, index in strings.split(paragraph, " ", context.temp_allocator) {
+		if index > 0 {
+			wraps := column + 1 + len(word) > CONFIG_ERROR_DIALOG_COLUMNS
+			strings.write_byte(builder, wraps ? '\n' : ' ')
+			column = wraps ? 0 : column + 1
+		}
+		strings.write_string(builder, word)
+		column += len(word)
+	}
+}
+
+// Whether the profile is being deleted and there is nothing wrong with the file.
+ConfigError_isDeletion :: proc(err: ConfigError) -> bool {
+	#partial switch err.kind {
+	case .Deleted, .NotDeleted, .NotTheDeleted, .DeletionInUse, .DeletionUnread:
+		return true
+	}
+	return false
 }
 
 // The harness's startup_failed failure.
@@ -209,6 +310,10 @@ ConfigError_failure :: proc(err: ConfigError) -> string {
 		return "ConfigNotSaved"
 	case .Newer:
 		return "ConfigNewer"
+	case .Deleted:
+		return "ProfileDeleted"
+	case .NotDeleted, .NotTheDeleted, .DeletionInUse, .DeletionUnread:
+		return "ProfileNotDeleted"
 	}
 	return "ConfigUnreadable"
 }

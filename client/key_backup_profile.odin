@@ -53,20 +53,18 @@ KeyBackupPart :: enum u8 {
 	MessageCache,
 }
 
-@(private = "file")
 KeyBackupPartNames :: struct {
 	directory:     string,
 	stagingPrefix: string,
 	retiredPrefix: string,
 }
 
-@(private = "file", rodata)
+@(rodata)
 KEY_BACKUP_PARTS := [KeyBackupPart]KeyBackupPartNames {
 	.KeyStores    = {KEY_STORE_DIR_NAME, KEY_BACKUP_STAGING_PREFIX, KEY_BACKUP_RETIRED_PREFIX},
 	.MessageCache = {MESSAGE_CACHE_DIR_NAME, "cache.import-", "cache.old-"},
 }
 
-@(private = "file")
 joinPath :: proc(dir, name: string) -> string {
 	when ODIN_OS == .Windows {
 		return strings.concatenate({dir, "\\", name})
@@ -79,7 +77,6 @@ joinPath :: proc(dir, name: string) -> string {
 // account.import-<random>, and step 3 renames that to account.dat, over the old account's. Without
 // one in the backup step 3 only deletes the old account's. Until then the profile uses it under the
 // name it has (accountFilePath).
-@(private = "file")
 STAGED_ACCOUNT_PREFIX :: "account.import-"
 
 // Where the locked account key of the import that config names is staged, or "" without an import.
@@ -99,7 +96,6 @@ keyBackupStagedCachePath :: proc(profileDir, importID: string) -> string {
 
 // The random part (borrowed) of the name an import gave a directory: exactly prefix and what
 // newRandomName makes. "" for any other name.
-@(private = "file")
 keyBackupImportID :: proc(name, prefix: string) -> string {
 	id := strings.trim_prefix(name, prefix)
 	return id if len(id) < len(name) && randomNameIsValid(id) else ""
@@ -648,6 +644,10 @@ KeyBackupDevices :: struct {
 	// The computer that wrote the backup is not used any more. It is removed from the account once
 	// what was sent to it is here (State_ownDevicesTick).
 	writerIsGone: bool,
+	// It was lost or stolen, so it is removed at once, in the list that adds this computer. since:
+	// from when on somebody else may have had it (Unix seconds), 0 if nobody knows.
+	writerIsLost: bool,
+	since:        u64,
 	// The account is on five computers, and this one takes the place of this one.
 	removed:      Maybe(common.DevicePublicKeyBytes),
 }
@@ -704,7 +704,7 @@ keyBackupMakeDevice :: proc(
 			continue
 		}
 		Config_knowDevice(next, device.deviceKey)
-		if devices.writerIsGone {
+		if devices.writerIsGone || devices.writerIsLost {
 			Config_nameDevice(next, device.deviceKey, device.name)
 		} else {
 			Config_learnDeviceName(next, device.deviceKey, contents.device, device.name, 0, 0)
@@ -721,12 +721,13 @@ keyBackupMakeDevice :: proc(
 		}
 	}
 	Config_takeBackAllNames(next)
-	// The computer that wrote the backup goes at once if there is no room without that.
+	// The computer that wrote the backup goes at once if it was lost, or if there is no room
+	// without that. A server hands out what was sent to it after the removal as well.
 	removed: [dynamic; 2]common.DevicePublicKeyBytes
 	writer := Config_currentDevice(next^, contents.device)
 	if deviceKey, ok := devices.removed.?; ok {
 		append(&removed, deviceKey)
-	} else if devices.writerIsGone && Config_isFull(next^) {
+	} else if devices.writerIsLost || (devices.writerIsGone && Config_isFull(next^)) {
 		append(&removed, writer)
 	}
 	#partial switch Config_becomeDevice(next, now, removed[:]) {
@@ -739,6 +740,10 @@ keyBackupMakeDevice :: proc(
 		return .BadContents
 	}
 	Config_knowDevice(next, next.device.publicKey)
+	if devices.writerIsLost &&
+	   Config_callDeviceLost(next, writer, devices.since, ownNowMS()) != .None {
+		return .BadContents
+	}
 	if devices.writerIsGone && !slice.contains(removed[:], writer) {
 		Config_setDeviceGone(next, writer)
 	}
@@ -852,6 +857,7 @@ keyBackupSettleCacheFiles :: proc(
 		switch cacheChange {
 		case .Empty:
 			clear(&store.cacheFiles)
+			KeyStore_dropNames(&store)
 		case .Staged:
 			directory := joinPath(staged, fingerprint)
 			defer delete(directory)
@@ -867,6 +873,7 @@ keyBackupSettleCacheFiles :: proc(
 					ordered_remove(&store.cacheFiles, index)
 				}
 			}
+			KeyStore_dropUnusedNames(&store)
 		case .Keep:
 			clear(&store.cacheFiles)
 			path := keyStorePath(keys, fingerprint)
@@ -874,6 +881,9 @@ keyBackupSettleCacheFiles :: proc(
 			old := keyStoreLoadForBackup(path, fingerprint)
 			defer KeyStore_deinit(&old)
 			append(&store.cacheFiles, ..old.cacheFiles[:])
+			for entry in old.names {
+				KeyStore_setName(&store, entry.kind, entry.id, entry.name)
+			}
 			keyBackupKeepLearned(&store, &old, contents.createdAt)
 		}
 	}

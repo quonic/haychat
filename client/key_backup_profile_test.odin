@@ -439,7 +439,6 @@ testKeyBackupProfileRoundTrip :: proc(t: ^testing.T) {
 
 // A directory at link that is target. Windows lets only administrators make a symbolic link,
 // but everybody a junction.
-@(private = "file")
 keyBackupTestLinkDirectory :: proc(target, link: string) -> bool {
 	when ODIN_OS == .Windows {
 		windowsTarget, _ := strings.replace_all(target, "/", "\\", context.temp_allocator)
