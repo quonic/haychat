@@ -3,6 +3,7 @@ package client
 import "../common"
 import "core:bytes"
 import "core:fmt"
+import "core:math/rand"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -563,6 +564,20 @@ testALockedKeyFromAnotherComputer :: proc(t: ^testing.T) {
 	protection := Config_deviceKeyProtection(state.config, third.key)
 	testing.expect_value(t, protection, DeviceKeyProtection.OlderPassphrase)
 	testing.expect(t, receive(state, other, {}), "expected it done with")
+
+	// Another one of the same second that does not count is told as an older one.
+	loses, wins := accountTestLock(state.config, 1_800_000_300), LockedAccountKey{}
+	wins = accountTestLock(state.config, 1_800_000_300)
+	if lockedKeyCountsMore(loses, wins) {
+		loses, wins = wins, loses
+	}
+	Config_lockedKeyDevice(&state.config, third.key).sent_at = 1_800_000_300
+	testing.expect(t, receive(state, other, wins), "expected it taken")
+	testing.expect(t, receive(state, third, loses), "expected it done with")
+	testing.expect(t, state.config.lockedKey == wins, "expected the one that counts kept")
+	protection = Config_deviceKeyProtection(state.config, third.key)
+	testing.expect_value(t, protection, DeviceKeyProtection.OlderPassphrase)
+	testing.expect(t, Config_owesLockedKey(state.config, third.key), "expected it sent again")
 }
 
 // A copy of the folder from before the account had its passphrase, which was away since (plan
@@ -723,4 +738,108 @@ testNothingIsSentUntilTheListsAreJoined :: proc(t: ^testing.T) {
 	State_keepOwnLists(state, lists[:])
 	_, failure = State_messageSigningKey(state, test.serverID)
 	testing.expect_value(t, failure, MESSAGE_NO_DEVICE_LIST_TEXT)
+}
+
+// Two or three computers get a passphrase in the same second, and another one was away. Whatever
+// order the copies arrive in, all four end with the same one, and each knows it of the others.
+@(test)
+testPassphrasesOfTheSameSecondEndAsOne :: proc(t: ^testing.T) {
+	COMPUTERS :: 4
+	AT :: 1_900_000_000
+	Item :: struct {
+		from, to: int,
+		locked:   LockedAccountKey,
+	}
+	account := testConfigWithServers({})
+	defer Config_deinit(&account)
+	Config_ensureDeviceList(&account, 1_700_000_000)
+	devices: [COMPUTERS]TestDevice
+	for &device, index in devices {
+		device = testDevice()
+		accountTestAddDevice(&account, device.key, 1_700_000_100 + u64(index))
+	}
+	copies: [COMPUTERS]LockedAccountKey
+	for &locked, index in copies {
+		locked = accountTestLock(account, index == 0 ? AT - 500 : AT)
+	}
+	winner := copies[0]
+	for locked in copies {
+		winner = lockedKeyCountsMore(locked, winner) ? locked : winner
+	}
+	states := make([]State, COMPUTERS)
+	defer delete(states)
+	seed := rand.create(86)
+	context.random_generator = rand.default_random_generator(&seed)
+	for run in 0 ..< 60 {
+		for &state, index in states {
+			config := Config_clone(account)
+			defer Config_deinit(&config)
+			common.wipeAndDeleteString(&config.private_key)
+			config.account_key_locked = true
+			config.device = {true, devices[index].privateKey, devices[index].key}
+			// In every second run only two of them have a new one.
+			config.lockedKey = copies[run % 2 == 0 && index == 1 ? 0 : index]
+			state = State_initFromConfig(config)
+		}
+		defer for &state in states {
+			State_deinit(&state)
+		}
+		expected := winner
+		if run % 2 == 0 {
+			expected = lockedKeyCountsMore(copies[2], copies[3]) ? copies[2] : copies[3]
+		}
+		items := make([dynamic]Item, context.temp_allocator)
+		arrived := 0
+		for {
+			// Each sends what it owes at any time, and anything on the way arrives next.
+			isQuiet := true
+			for &state, from in states {
+				for device, to in devices {
+					if to == from || !Config_owesLockedKey(state.config, device.key) {
+						continue
+					}
+					isQuiet = false
+					if rand.int_max(2) == 0 {
+						locked := state.config.lockedKey
+						append(&items, Item{from, to, locked})
+						mark := Config_lockedKeyDevice(&state.config, device.key)
+						mark.sent_at = LockedAccountKey_lockedAt(locked)
+					}
+				}
+			}
+			if len(items) == 0 {
+				if isQuiet {
+					break
+				}
+				continue
+			}
+			index := rand.int_max(len(items))
+			item := items[index]
+			unordered_remove(&items, index)
+			done := State_receivedLockedKey(
+				&states[item.to],
+				devices[item.from].key,
+				item.locked[:],
+			)
+			assert(done, "expected the item done with")
+			arrived += 1
+			assert(arrived < 500, "expected them to agree")
+		}
+		for state, index in states {
+			isOne := state.config.lockedKey == expected
+			testing.expectf(t, isOne, "run %d: computer %d has another copy", run, index)
+			for device, other in devices {
+				protection := Config_deviceKeyProtection(state.config, device.key)
+				testing.expectf(
+					t,
+					other == index || protection == .Protected,
+					"run %d: computer %d thinks %d is %v",
+					run,
+					index,
+					other,
+					protection,
+				)
+			}
+		}
+	}
 }

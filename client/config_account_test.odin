@@ -221,7 +221,12 @@ testWhichLockedKeyIsNew :: proc(t: ^testing.T) {
 	testing.expect(t, Config_isNewLockedKey(config, later), "expected a later one")
 	testing.expect(t, !Config_isNewLockedKey(config, first), "expected not the same again")
 	same := accountTestLock(config, LOCKED_AT, "another passphrase")
-	testing.expect(t, !Config_isNewLockedKey(config, same), "expected not one of the same second")
+	// Of the same second one of them counts, whichever was here first.
+	config.lockedKey = same
+	isFirst := Config_isNewLockedKey(config, first)
+	config.lockedKey = first
+	isSame := Config_isNewLockedKey(config, same)
+	testing.expect(t, isFirst != isSame, "expected just one of the same second to count")
 	earlier := accountTestLock(config, LOCKED_AT - 1)
 	testing.expect(t, !Config_isNewLockedKey(config, earlier), "expected no earlier one")
 	others := accountTestLock(other, LOCKED_AT + 9)

@@ -2125,6 +2125,19 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
 | a server has let it in | The same | The clear key goes after the next sign-in |
 | `config.json` without the key has its name | The locked key only | Done |
 
+**Two passphrases at the same time**
+
+- **The later copy counts,** and on every computer the same one. Section 4.2 has only that. With two
+  copies of the same second each computer would keep its own, and the user would have two passphrases
+  for good. So of two from the same second the one with the greater bytes counts
+  (`lockedKeyCountsMore`). It is as good as any other rule: nobody can say which of the two the user
+  meant, and it comes out the same whichever copy a computer had first.
+- **What the others were sent goes by the time in the copy.** When a copy takes the place of one from
+  the same second, all marks go back by one, and it goes to every computer again. A computer that
+  sends the copy that lost is told as one with an older passphrase, and gets the other one.
+  `testPassphrasesOfTheSameSecondEndAsOne` has four computers and lets the copies arrive in 60 random
+  orders.
+
 **What is in which file**
 
 - **The lists stay in `config.json`,** because they change in one write with this computer's keys

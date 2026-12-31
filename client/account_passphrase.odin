@@ -123,7 +123,7 @@ accountKeyJobFree :: proc(job: ^AccountKeyJob) {
 
 LockedKeyTaken :: enum u8 {
 	Taken,
-	NotNew, // The one that is here is as new, or newer
+	NotNew, // The one that is here is the same, or counts for more (lockedKeyCountsMore)
 	Refused, // Not a locked key of this account
 	NotSaved,
 }
@@ -141,15 +141,23 @@ State_takeLockedKey :: proc(state: ^State, locked: LockedAccountKey) -> LockedKe
 	}
 	next := Config_clone(state.config)
 	defer Config_deinit(&next)
-	next.lockedKey = locked
+	Config_setLockedKey(&next, locked)
 	if State_keepsProfile(state) {
 		directory := getConfigDir()
 		defer delete(directory)
+		// The marks in config.json first when they change, or a client that ends in between would
+		// think that the others have this copy.
+		marksChange :=
+			LockedAccountKey_lockedAt(locked) ==
+			LockedAccountKey_lockedAt(state.config.lockedKey)
+		if marksChange && !saveConfig(next) {
+			return .NotSaved
+		}
 		if !accountFileSave(directory, next) {
 			return .NotSaved
 		}
 	}
-	state.config.lockedKey = locked
+	Config_setLockedKey(&state.config, locked)
 	// What was put off was about another passphrase, and whoever set this one knows it.
 	state.config.passphrase_ask_after = 0
 	state.config.passphrase_files_after = 0
@@ -273,9 +281,8 @@ State_sendLockedKeyTick :: proc(state: ^State) -> (changed: bool) {
 	next: Config
 	defer Config_deinit(&next)
 	for device in State_activeDevices(state, &buffer) {
-		index := Config_lockedKeyDeviceIndex(state.config, device.deviceKey)
 		if device.deviceKey == own ||
-		   (index >= 0 && state.config.locked_key_devices[index].sent_at >= lockedAt) ||
+		   !Config_owesLockedKey(state.config, device.deviceKey) ||
 		   !State_queueLockedKey(state, device.deviceKey, state.config.lockedKey) {
 			continue
 		}
@@ -330,6 +337,11 @@ State_receivedLockedKey :: proc(
 	case .NotNew:
 	}
 	lockedAt := LockedAccountKey_lockedAt(locked)
+	if locked != state.config.lockedKey &&
+	   lockedAt == LockedAccountKey_lockedAt(state.config.lockedKey) {
+		// Its copy is from the same second and does not count, so it is told as an older one.
+		lockedAt -= 1
+	}
 	if index := Config_lockedKeyDeviceIndex(state.config, from);
 	   index >= 0 && state.config.locked_key_devices[index].confirmed_at >= lockedAt {
 		return true

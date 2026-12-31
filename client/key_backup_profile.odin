@@ -558,7 +558,7 @@ keyBackupMakeConfig :: proc(
 		next.passphrase_try_after = 0
 	}
 	if Config_isNewLockedKey(next, contents.lockedKey) {
-		next.lockedKey = contents.lockedKey
+		Config_setLockedKey(&next, contents.lockedKey)
 	}
 	if contents.lockedKey != {} {
 		// Its passphrase has just been typed.
