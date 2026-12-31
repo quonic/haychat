@@ -1394,7 +1394,9 @@ testARestoreAfterTheComputerWasStolen :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.settings.tab, SettingsTab.Devices)
 	testing.expect_value(t, state.devices.page, DevicesPage.LockedOut)
 	KeysViewTest_frame(&test)
-	testing.expect(t, KeysViewTest_shows(&test, "is locked out."), "expected it said")
+	// No server knows of it before the first sign-in.
+	testing.expect(t, KeysViewTest_shows(&test, "is removed from your account."), "expected it said")
+	testing.expect(t, KeysViewTest_shows(&test, "HayChat is not signed in to"), "expected it said")
 	testing.expect(t, KeysViewTest_shows(&test, DEVICE_REMOVAL_WARNING), "expected the warning")
 	// The account has the passphrase of the file since.
 	KeysViewTest_clickID(t, &test, "contacts-later")

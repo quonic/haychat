@@ -227,11 +227,17 @@ viewLockedOut :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) {
 	if title == DEVICE_WITHOUT_NAME {
 		title = "The device"
 	}
-	removalHeading(ctx, column, fmt.tprintf("%s is locked out.", title))
-	serverSettingsWrapped(ctx, column, DEVICE_LOCKED_OUT_TEXT, theme.fg)
-	if servers := State_serversNotToldText(state); len(servers) > 0 {
-		_ = ui.cutTop(column, labelGap)
-		serverSettingsWrapped(ctx, column, servers, theme.warning)
+	// As it is now: the page is drawn again when a server has answered.
+	isLockedOut := State_deviceIsLockedOut(state, form.device)
+	heading := isLockedOut ? "%s is locked out." : "%s is removed from your account."
+	removalHeading(ctx, column, fmt.tprintf(heading, title))
+	about := isLockedOut ? DEVICE_LOCKED_OUT_TEXT : DEVICE_NOT_LOCKED_OUT_TEXT
+	serverSettingsWrapped(ctx, column, about, theme.fg)
+	for servers in ([2]string{State_serversNotToldText(state), State_serversToConfirmText(state)}) {
+		if len(servers) > 0 {
+			_ = ui.cutTop(column, labelGap)
+			serverSettingsWrapped(ctx, column, servers, theme.warning)
+		}
 	}
 	_ = ui.cutTop(column, sectionGap)
 	warning := State_deviceRemovalWarning(state, form.device)

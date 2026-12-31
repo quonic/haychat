@@ -2572,7 +2572,9 @@ The page that asks (`client/view_removal.odin`) has `remove-lost` and `remove-un
 before one of them is clicked. After `remove-lost` come `remove-no-day`, `remove-day` and the field
 `remove-day-text`. It holds today already, so select it all (`key Ctrl+A`) before you type. In an
 account with a passphrase the page also has `passphrase-current`. After a lost computer comes the page
-that says that it is locked out, with `contacts-text`, `contacts-send` and `contacts-later`.
+about it, with `contacts-text`, `contacts-send` and `contacts-later`. Its heading is "… is removed from
+your account." until every server has said that it knows, and then "… is locked out." if the account has
+a passphrase.
 `devices-past` (**Removed computers…**) opens the list of those, with `removed-lost N` and
 `removed-back`.
 

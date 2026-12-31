@@ -17,9 +17,16 @@ SELF :: 1
 @(private = "file")
 DAY :: DEVICE_DAY_SECONDS
 
-// Alice's computer, signed in, and her laptop. With isLocked her account has a passphrase.
+// Alice's computer, signed in, and her laptop. With isLocked her account has a passphrase. With
+// hasKeyStore there is a key store for the server, which can then answer (confirmLists).
 @(private = "file")
-initTest :: proc(test: ^DevicesViewTest, isLocked: bool) -> (laptop: TestDevice) {
+initTest :: proc(
+	test: ^DevicesViewTest,
+	isLocked: bool,
+	hasKeyStore := false,
+) -> (
+	laptop: TestDevice,
+) {
 	DevicesViewTest_init(test)
 	state := &test.state
 	state.passphrase.parameters = KEY_BACKUP_TEST_PARAMETERS
@@ -33,6 +40,14 @@ initTest :: proc(test: ^DevicesViewTest, isLocked: bool) -> (laptop: TestDevice)
 		Config_lockedKeyDevice(&state.config, laptop.key).confirmed_at = LockedAccountKey_lockedAt(
 			locked,
 		)
+	}
+	if hasKeyStore {
+		_, serverKey, _ := common.generateIdentityKeyPair()
+		keyHex := common.identityPublicKeyToHex(serverKey)
+		defer delete(keyHex)
+		fingerprint := common.fingerprintToHex(common.fingerprintIdentityPublicKey(serverKey))
+		defer delete(fingerprint)
+		Server_setPins(&state.config.servers[0], keyHex, fingerprint)
 	}
 	testApplyConnectedAs(state, SERVER, SELF, false)
 	State_ownDevicesTick(state)
@@ -74,6 +89,29 @@ finish :: proc(t: ^testing.T, test: ^DevicesViewTest, loc := #caller_location) {
 		time.sleep(time.Millisecond)
 	}
 	DevicesViewTest_settle(test)
+}
+
+// The account's lists went out to the server, as if there were one.
+@(private = "file")
+sendLists :: proc(state: ^State) {
+	e2ee := State_e2eeServer(state, SERVER)
+	user := ServerE2EEState_user(e2ee, SELF)
+	user.wanted, user.status = false, .Matches
+	e2ee.ownListsDiffer = false
+	e2ee.listUploadUserID = SELF
+}
+
+// The server says that it has them.
+@(private = "file")
+confirmLists :: proc(state: ^State) {
+	event := ClientTransportRuntimeEvent {
+		kind              = .DeviceListsReceived,
+		serverID          = SERVER,
+		peerUserID        = SELF,
+		deviceListsResult = .Stored,
+	}
+	State_applyRuntimeEvent(state, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
 }
 
 @(private = "file")
@@ -139,7 +177,16 @@ testAStolenComputerIsLockedOutInThreeClicks :: proc(t: ^testing.T) {
 	testing.expect(t, isLost && lost.since == 0, "expected it called lost, without a day")
 	testing.expect(t, state.config.openedKey == {}, "expected the account key wiped")
 	testing.expect_value(t, state.devices.page, DevicesPage.LockedOut)
+	// Not before the server has said that it knows.
+	expectShown(t, &test, "Laptop is removed from your account.")
+	expectShown(t, &test, "HayChat is waiting for an answer from")
+	sendLists(state)
+	expectShown(t, &test, "Laptop is removed from your account.")
+	testing.expect(t, !DevicesViewTest_shows(&test, "can no longer sign in"), "expected no such word")
+	confirmLists(state)
 	expectShown(t, &test, "Laptop is locked out.")
+	expectShown(t, &test, DEVICE_LOCKED_OUT_TEXT)
+	testing.expect(t, !DevicesViewTest_shows(&test, "waiting for an answer"), "expected it said")
 	expectShown(t, &test, "can try passphrases for as long as they like")
 
 	// Bob and Carol, but not somebody who was banned or not written to for long.
@@ -293,7 +340,7 @@ testTheUserNamesTheDay :: proc(t: ^testing.T) {
 @(test)
 testAfterALossThePassphraseIsNotPutOff :: proc(t: ^testing.T) {
 	test: DevicesViewTest
-	laptop := initTest(&test, false)
+	laptop := initTest(&test, false, hasKeyStore = true)
 	defer DevicesViewTest_destroy(&test)
 	state := &test.state
 	State_devicesAskRemove(state, laptop.key)
@@ -301,6 +348,12 @@ testAfterALossThePassphraseIsNotPutOff :: proc(t: ^testing.T) {
 	testing.expect(t, !hasWidget(&test, "passphrase-current"), "expected no passphrase asked for")
 	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
 	testing.expect_value(t, state.devices.page, DevicesPage.LockedOut)
+	sendLists(state)
+	confirmLists(state)
+	// It is gone, and whoever has it can add it again: nobody is locked out.
+	expectShown(t, &test, "Laptop is removed from your account.")
+	testing.expect(t, !DevicesViewTest_shows(&test, "can no longer sign in"), "expected no such word")
+	testing.expect(t, !DevicesViewTest_shows(&test, "waiting for an answer"), "expected it said")
 	expectShown(t, &test, "this account is no longer safe")
 	testing.expect(t, !hasWidget(&test, "contacts-send"), "expected nobody to write to")
 	DevicesViewTest_click(t, &test, ui.idOf("contacts-later"))
@@ -466,8 +519,11 @@ testThePageNamesTheServersThatDoNotKnowYet :: proc(t: ^testing.T) {
 	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
 	testing.expect_value(t, State_serversNotToldText(state), "")
 	testing.expect(t, !DevicesViewTest_shows(&test, "is not signed in to"), "expected no word of it")
+	name := common.nameInText(state.config.servers[0].name)
+	expectShown(t, &test, fmt.tprintf("HayChat is waiting for an answer from %s.", name))
 	index := State_serverConnectionIndex(state^, SERVER)
 	state.serverConnections[index].status = .Failed
-	name := common.nameInText(state.config.servers[0].name)
 	expectShown(t, &test, fmt.tprintf("HayChat is not signed in to %s right now.", name))
+	testing.expect_value(t, State_serversToConfirmText(state), "")
+	testing.expect(t, !State_deviceIsLockedOut(state, laptop.key), "expected it not said")
 }

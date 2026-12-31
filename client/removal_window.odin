@@ -71,6 +71,8 @@ DEVICE_DAY_FUTURE_TEXT :: "That day has not come yet."
 
 DEVICE_LOCKED_OUT_TEXT ::
 	"It can no longer sign in or read new messages. Whoever has it can read what is already on it."
+// The same while that is not so, or not for good (State_deviceIsLockedOut).
+DEVICE_NOT_LOCKED_OUT_TEXT :: "Whoever has it can read what is already on it."
 // A computer that has the account key without a passphrase can always come back.
 DEVICE_REMOVAL_WARNING ::
 	"Your account's key is on it without a passphrase, so whoever has it can add it again. If it " +
@@ -263,7 +265,8 @@ State_devicesTabShown :: proc(state: ^State) -> bool {
 // ── After one was lost ───────────────────────────────────────────
 
 // What there is to say of the servers that do not hear of a removal, because this computer is not
-// signed in there, or "". Temporary.
+// signed in there, or "". It was perhaps removed long ago, and they have heard of it since.
+// Temporary.
 State_serversNotToldText :: proc(state: ^State) -> string {
 	names := make([dynamic]string, context.temp_allocator)
 	for server in state.config.servers {
@@ -274,12 +277,40 @@ State_serversNotToldText :: proc(state: ^State) -> string {
 	if len(names) == 0 {
 		return ""
 	}
-	servers := common.namesInText(names[:])
 	return fmt.tprintf(
-		"HayChat is not signed in to %s right now. The other computer can still sign in there " +
-		"until this one has done so.",
-		servers,
+		"HayChat is not signed in to %s right now. Until this computer has done so, the other one " +
+		"may still be able to sign in there.",
+		common.namesInText(names[:]),
 	)
+}
+
+// The same of the servers that were sent the removal and have not said yet that they have it.
+State_serversToConfirmText :: proc(state: ^State) -> string {
+	names := make([dynamic]string, context.temp_allocator)
+	for server in state.config.servers {
+		if State_isServerConnected(state, server.id) && !State_serverHasOwnLists(state, server.id) {
+			append(&names, server.name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return fmt.tprintf(
+		"HayChat is waiting for an answer from %s. Until then the other computer can still sign in " +
+		"there.",
+		common.namesInText(names[:]),
+	)
+}
+
+// Whether a computer that is off the account cannot come back: every server knows of it, and
+// whoever has it does not have the account's key, or not without a passphrase.
+State_deviceIsLockedOut :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) -> bool {
+	for server in state.config.servers {
+		if !State_serverHasOwnLists(state, server.id) {
+			return false
+		}
+	}
+	return State_deviceRemovalWarning(state, deviceKey) != DEVICE_REMOVAL_WARNING
 }
 
 // Whether this computer is the last one with the account once the page's one is off it, and HayChat

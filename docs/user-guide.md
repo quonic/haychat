@@ -1366,8 +1366,9 @@ others. A name that you give on this computer stays as it is here.
    - *Which one is it?* The dates say when each one was added and last seen. Do not go by the names
      alone: whoever has one of your computers can give the others names, and the grey line then says
      "named on …" with that computer.
-   - *The page names a server that HayChat is not signed in to?* The lost computer can still sign in
-     there until this one has done so. So connect to that server.
+   - *The next page names a server?* The lost computer can still sign in there until that server has
+     heard of it from this one. So connect to it if HayChat is not signed in there. The page changes by
+     itself when the server has answered.
    - *You do not know the passphrase any more?* **I do not know it any more** on the same page says what
      is left to do. Without the passphrase nobody can remove a computer.
 2. **You have no other computer?** Restore your last [key backup](#backing-up-your-keys) on any
