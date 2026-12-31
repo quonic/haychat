@@ -1415,7 +1415,8 @@ leads there. Your other computers hear what you answered, and do not ask again.
 
 - **People whom it let into encrypted rooms.** For each one the page says who it is, in which room and
   when. **May stay** if that was you. **Take out** if not. While a question is open, this computer writes
-  nothing in that room and gives nobody a key: somebody else might read along.
+  nothing in that room and gives nobody a key: somebody else might read along. What you send there waits.
+  In the room's voice nobody hears or sees you until then, and the voice bar says so.
   - You can change **May stay** later. **Take out** happens at once in a room where you may do that, and
     if you change your mind, somebody has to add the person again. So look at the name before you
     click: it may be a friend whom you added yourself on that computer.

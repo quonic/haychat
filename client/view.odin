@@ -813,7 +813,9 @@ viewRoomChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Conne
 		}
 	} else if draft := State_selectedRoomDraft(state); draft != nil {
 		placeholder := "Message… (Enter to send, Shift+Enter for newline)"
-		if hasRoom {
+		if view.waits {
+			placeholder = ROOM_WAITS_PLACEHOLDER
+		} else if hasRoom {
 			placeholder = fmt.tprintf(
 				"Message #%s (Enter to send, Shift+Enter for newline)",
 				common.nameInText(room.name),

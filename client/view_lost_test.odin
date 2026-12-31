@@ -61,8 +61,10 @@ testWhatALostComputerDidIsAskedInTheWindow :: proc(t: ^testing.T) {
 	roomNetChange(&net, .Desktop, .Remove, CAROL)
 	roomNetChange(&net, .Laptop, .Add, CAROL)
 	testing.expect_value(t, State_ownDeviceNotice(desktop).kind, OwnDeviceNoticeKind.None)
+	expectWaits(t, desktop, false)
 	roomNetLose(&net, .Desktop, net.laptop)
 	State_roomLogsTick(desktop)
+	expectWaits(t, desktop, true)
 
 	// The notice, and the page behind it.
 	expectShown(t, &test, "Laptop, which was lost, changed who can read #secret.")
@@ -131,8 +133,28 @@ testWhatALostComputerDidIsAskedInTheWindow :: proc(t: ^testing.T) {
 	// And after all she may stay.
 	DevicesViewTest_click(t, &test, stay)
 	testing.expect(t, !State_roomLostHolds(desktop, SERVER, ROOM), "expected the room to go on")
+	expectWaits(t, desktop, false)
 	testing.expect(t, !hasWidget(&test, stay), "expected the strip gone")
 	testing.expect_value(t, State_ownDeviceNotice(desktop).kind, OwnDeviceNoticeKind.Protect)
+}
+
+// Whether the message box of the room and the voice bar say that this computer sends nothing there.
+@(private = "file")
+expectWaits :: proc(t: ^testing.T, state: ^State, waits: bool, loc := #caller_location) {
+	selected := state.selected_channel_id
+	state.selected_channel_id = ROOM
+	defer state.selected_channel_id = selected
+	view := buildRoomView(state)
+	testing.expect(t, view.hasSelectedRoom && view.allowsChat, "expected a message box", loc = loc)
+	testing.expect_value(t, view.waits, waits, loc)
+
+	voice := &state.voice
+	voice.status, voice.serverID, voice.roomID, voice.encrypted = .Joined, SERVER, ROOM, true
+	defer voice.status, voice.serverID, voice.roomID, voice.encrypted = .Idle, 0, 0, false
+	bar := buildVoiceBarView(state)
+	said := strings.contains(bar.note, VOICE_ROOM_WAITS_NOTE)
+	testing.expectf(t, said == waits, "got the note %q", bar.note, loc = loc)
+	testing.expect(t, strings.contains(bar.note, VOICE_E2EE_ENCRYPTED_NOTE), bar.note, loc = loc)
 }
 
 // Several questions have one button for all of them, and a button in the room that leads to them.

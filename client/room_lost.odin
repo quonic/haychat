@@ -356,6 +356,15 @@ State_roomWaits :: proc(state: ^State, serverID, roomID: int) -> bool {
 	)
 }
 
+// The same, when the user is told of it. The log mostly has a removal in a moment, and for that
+// long nothing is said (State_roomLogRemovalNote).
+State_roomWaitsForLong :: proc(state: ^State, serverID, roomID: int) -> bool {
+	return(
+		State_roomLostHolds(state, serverID, roomID) ||
+		len(State_roomLogRemovalNote(state, serverID, roomID)) > 0 \
+	)
+}
+
 // A question in one of the rooms.
 RoomLostPlace :: struct {
 	serverID, roomID: int,

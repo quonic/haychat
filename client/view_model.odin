@@ -49,6 +49,8 @@ RoomView :: struct {
 	// Protocol 18: an encrypted room, and whether its member log failed.
 	encrypted:        bool,
 	logFailed:        bool,
+	// This computer sends nothing in it for now: the message box says so (ROOM_WAITS_PLACEHOLDER).
+	waits:            bool,
 	hasOlder:         bool,
 	isLoadingHistory: bool,
 	lines:            []TranscriptLine,
@@ -56,6 +58,8 @@ RoomView :: struct {
 }
 
 ROOM_VOICE_ONLY_NOTE :: "This room is voice only"
+// Why is above the messages (viewRoomLostStrip) or in the status line.
+ROOM_WAITS_PLACEHOLDER :: "This computer writes nothing here yet. What you send waits."
 
 // Builds the selected room's view without creating caches. Lines borrow message content from
 // the room cache, so the result is only valid until State next changes.
@@ -97,6 +101,7 @@ buildRoomView :: proc(state: ^State, allocator := context.temp_allocator) -> (vi
 	serverID := state.selected_server_id
 	if view.hasSelectedRoom && State_roomIsEncrypted(state, serverID, state.selected_channel_id) {
 		view.encrypted = true
+		view.waits = State_roomWaitsForLong(state, serverID, state.selected_channel_id)
 		log := State_findRoomLog(state, serverID, state.selected_channel_id)
 		if note := State_roomChainsComposerNote(state, serverID, state.selected_channel_id);
 		   len(note) > 0 && view.allowsChat {
