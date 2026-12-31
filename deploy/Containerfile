@@ -26,7 +26,8 @@ WORKDIR /src
 COPY common common
 COPY server server
 # `odin build` checks the server's test files too, and they #load these from outside server/.
-# .containerignore has to let them through. check.sh fails when one is missing here.
+# check.sh fails when one is missing here. It does not read .containerignore, which has to let
+# them through too.
 COPY .env.example ./
 COPY docs/server-configuration.md docs/
 COPY deploy/README.md deploy/
