@@ -2371,6 +2371,12 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"device-tell", 1, 0, .Optional, "device-tell ROOM_ID [TEXT]",
 		"writes to the members of a room that this computer writes nothing in, because of a lost " +
 		"device", headlessCommandLostTell},
+	{"kept-messages", 0, 1, .None, "kept-messages [NUMBER]",
+		"on a computer that was removed from its account: the conversations that it still has, or " +
+		"the messages of one of them", headlessCommandKeptMessages},
+	{"delete-everything", 0, 0, .None, "delete-everything",
+		"on a computer that was removed from its account: deletes everything that HayChat has in " +
+		"the profile, without asking, and exits", headlessCommandDeleteEverything},
 	{"device-become", 0, 1, .None, "device-become [KEY]",
 		"makes this computer a device of its own, in the place of the one with that key",
 		headlessCommandDeviceBecome},
