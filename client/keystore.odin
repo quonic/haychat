@@ -16,17 +16,17 @@ import "core:strings"
 // atomically (writeFileAtomically). The fingerprint is the server's pinned key's, so a server
 // whose key changed and was trusted again gets a fresh store and its users are pinned again.
 //
-// Format 12, JSON (format 1 is the same without direct_conversations, rooms and room_chains
+// Format 14, JSON (format 1 is the same without direct_conversations, rooms and room_chains
 // entries, format 2 without rooms and room_chains, format 3 without room_chains, format 4
 // without ML-KEM keys, format 5 without cache_files, format 6 without devices, sign_in_number and
 // signed_in_name, format 7 without sync and what cache_files says of cursors, format 8 without the
 // device_key of room_chains, format 9 without restored_from, format 10 without key_changed and
-// told_by, format 11 without account_key_successor, and format 12 without lost_devices, taken_back
-// and lost_answers; an older file loads as is and is written back as format 13, which an older
-// build reads only read-only, so it never drops what it does not know):
+// told_by, format 11 without account_key_successor, format 12 without lost_devices, taken_back and
+// lost_answers, and format 13 without names; an older file loads as is and is written back as
+// format 14, which an older build reads only read-only, so it never drops what it does not know):
 //
 //   {
-//     "format": 13,
+//     "format": 14,
 //     "server_public_key": "<hex identity key of the server>",
 //     "sign_in_number": 12, "signed_in_name": "alice",
 //     "users": [{"user_id": 2, "identity_public_key": "<hex>", "verified": false,
@@ -56,7 +56,8 @@ import "core:strings"
 //                     "mark": true, "key": false}],
 //     "lost_answers": [{"device_key": "<hex>", "room_id": 5, "user_id": 2, "did": 1,
 //                       "stays": false, "answered_at": 1731600000000,
-//                       "told_by": "<hex>", "heard_at": 1731600000000}]
+//                       "told_by": "<hex>", "heard_at": 1731600000000}],
+//     "names": [{"room_id": 5, "name": "Garden"}, {"user_id": 2, "name": "Bob"}]
 //   }
 //
 // cache_files (#85, docs/plan/2026-12-24-forward-secrecy.md 4.4) says of each conversation's
@@ -144,7 +145,7 @@ import "core:strings"
 //
 // The GUI and the headless harness both write it (State.keyStoreDir); tests keep it in memory.
 
-KEY_STORE_FORMAT :: 13
+KEY_STORE_FORMAT :: 14
 KEY_STORE_DIR_NAME :: "keys"
 
 // The file's shape. Strings are hex; every value is owned while it is decoded.
@@ -313,6 +314,8 @@ KeyStoreFile :: struct {
 	lost_devices:         [dynamic]string `json:"lost_devices,omitempty"`,
 	taken_back:           [dynamic]KeyStoreFileTakenBack `json:"taken_back,omitempty"`,
 	lost_answers:         [dynamic]KeyStoreFileLostAnswer `json:"lost_answers,omitempty"`,
+	// Format 14.
+	names:                [dynamic]KeyStoreFileName `json:"names,omitempty"`,
 }
 
 KeyStoreFile_deinit :: proc(file: ^KeyStoreFile) {
@@ -353,6 +356,10 @@ KeyStoreFile_deinit :: proc(file: ^KeyStoreFile) {
 		delete(answer.told_by)
 	}
 	delete(file.lost_answers)
+	for entry in file.names {
+		delete(entry.name)
+	}
+	delete(file.names)
 	file^ = {}
 }
 
@@ -412,6 +419,7 @@ KeyStore :: struct {
 	lostDevices:         [dynamic]common.LostDevice,
 	takenBack:           [dynamic]KeyStoreTakenBack,
 	lostAnswers:         [dynamic]KeyStoreLostAnswer,
+	names:               [dynamic]KeyStoreName, // keystore_names.odin
 }
 
 KeyStore_deinit :: proc(store: ^KeyStore) {
@@ -430,6 +438,7 @@ KeyStore_deinit :: proc(store: ^KeyStore) {
 	delete(store.lostDevices)
 	delete(store.takenBack)
 	delete(store.lostAnswers)
+	KeyStore_dropNames(store)
 	store^ = {}
 }
 
@@ -470,6 +479,9 @@ KeyStore_cloneForBackup :: proc(store: KeyStore) -> KeyStore {
 	append(&clone.lostDevices, ..store.lostDevices[:])
 	append(&clone.takenBack, ..store.takenBack[:])
 	append(&clone.lostAnswers, ..store.lostAnswers[:])
+	for entry in store.names {
+		KeyStore_setName(&clone, entry.kind, entry.id, entry.name)
+	}
 	// The cache file that goes with it says how far it is complete, and this may be ahead of it.
 	KeyStore_forgetSync(&clone)
 	return clone
@@ -672,6 +684,9 @@ KeyStore_setCacheFile :: proc(store: ^KeyStore, file: KeyStoreCacheFile) -> bool
 		}
 		if saysNothing {
 			ordered_remove(&store.cacheFiles, index)
+			if file.kind == .Room {
+				KeyStore_dropName(store, .Room, file.id)
+			}
 			return true
 		}
 		store.cacheFiles[index] = file
@@ -842,6 +857,11 @@ keyStoreParse :: proc(data: []u8, serverPublicKey: common.IdentityPublicKeyBytes
 		answer, answerOK := keyStoreLostAnswerFromFile(fileAnswer)
 		if !answerOK || !KeyStore_hearLostAnswer(&store, answer) {
 			KeyStore_refuseWrites(&store, "the key store file has an invalid answer")
+		}
+	}
+	for fileName in file.names {
+		if !keyStoreNameFromFile(&store, fileName) {
+			KeyStore_refuseWrites(&store, "the key store file has an invalid name")
 		}
 	}
 	return store
@@ -1219,6 +1239,9 @@ keyStoreEncode :: proc(store: KeyStore) -> ([]u8, bool) {
 	}
 	for answer in store.lostAnswers {
 		append(&file.lost_answers, keyStoreLostAnswerToFile(answer))
+	}
+	for entry in store.names {
+		append(&file.names, keyStoreNameToFile(entry))
 	}
 	data, err := marshalSecretJSON(file, {pretty = true})
 	if err != nil {

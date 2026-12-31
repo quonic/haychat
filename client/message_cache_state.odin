@@ -184,25 +184,39 @@ State_messageCacheConversation :: proc(
 	key := MessageCacheKey{e2ee.store.serverPublicKey, kind, id}
 	conversation := state.messageCache.conversations[key]
 	if conversation == nil && load {
-		server, _ := State_serverConfig(state, serverID)
-		worker := State_messageCacheWorker(state)
-		path := MessageCacheWorker_path(worker, server.pinned_server_fingerprint, kind, id)
-		conversation = new(MessageCacheConversation)
-		conversation^ = {
-			key           = key,
-			accountUserID = selfUserID,
-			path          = path,
-			hadFile       = os.exists(path),
-		}
-		if file, known := KeyStore_cacheFile(&e2ee.store, kind, id); known {
-			conversation.expected = {true, file.fileID, file.lastSequence}
-		}
-		state.messageCache.conversations[key] = conversation
-		MessageCacheWorker_load(worker, conversation)
+		conversation = State_messageCacheRead(state, serverID, key, selfUserID)
 	}
 	if conversation != nil && conversation.accountUserID != selfUserID {
 		return nil // The server started over and gave this identity another account
 	}
+	return conversation
+}
+
+// Asks the worker to read the file of key, which nobody did yet, with the messages of
+// accountUserID.
+State_messageCacheRead :: proc(
+	state: ^State,
+	serverID: int,
+	key: MessageCacheKey,
+	accountUserID: int,
+) -> ^MessageCacheConversation {
+	server, _ := State_serverConfig(state, serverID)
+	worker := State_messageCacheWorker(state)
+	path := MessageCacheWorker_path(worker, server.pinned_server_fingerprint, key.kind, key.id)
+	conversation := new(MessageCacheConversation)
+	conversation^ = {
+		key           = key,
+		accountUserID = accountUserID,
+		path          = path,
+		hadFile       = os.exists(path),
+	}
+	if e2ee, ok := State_e2eeEnsureStore(state, serverID); ok {
+		if file, known := KeyStore_cacheFile(&e2ee.store, key.kind, key.id); known {
+			conversation.expected = {true, file.fileID, file.lastSequence}
+		}
+	}
+	state.messageCache.conversations[key] = conversation
+	MessageCacheWorker_load(worker, conversation)
 	return conversation
 }
 
@@ -251,7 +265,6 @@ messageCacheMayKnow :: proc(conversation: ^MessageCacheConversation) -> bool {
 	return conversation.state == .Loading
 }
 
-@(private = "file")
 MessageCacheAnswer :: struct {
 	result:  MessageCacheLookup,
 	content: common.SealedDirectMessagePlaintext, // Found: the opened text; deinit it
@@ -264,7 +277,6 @@ MessageCacheAnswer :: struct {
 // message's commitment to its key, then the body. A record that does not open is not there, and
 // neither is one in a format this build does not know. Whether to go by that identity key is the
 // caller's question.
-@(private = "file")
 messageCacheAsk :: proc(
 	conversation: ^MessageCacheConversation,
 	ref: MessageCacheMessageRef,
@@ -1217,6 +1229,7 @@ State_messageCacheDeleteServer :: proc(state: ^State, fingerprint: string) {
 		State_messageSyncDeleted(state, server.id)
 		if ok && len(e2ee.store.cacheFiles) > 0 {
 			clear(&e2ee.store.cacheFiles)
+			KeyStore_dropNames(&e2ee.store)
 			if e2ee.store.writable {
 				State_e2eeSaveStore(state, e2ee)
 			}

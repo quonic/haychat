@@ -857,6 +857,7 @@ keyBackupSettleCacheFiles :: proc(
 		switch cacheChange {
 		case .Empty:
 			clear(&store.cacheFiles)
+			KeyStore_dropNames(&store)
 		case .Staged:
 			directory := joinPath(staged, fingerprint)
 			defer delete(directory)
@@ -879,6 +880,9 @@ keyBackupSettleCacheFiles :: proc(
 			old := keyStoreLoadForBackup(path, fingerprint)
 			defer KeyStore_deinit(&old)
 			append(&store.cacheFiles, ..old.cacheFiles[:])
+			for entry in old.names {
+				KeyStore_setName(&store, entry.kind, entry.id, entry.name)
+			}
 			keyBackupKeepLearned(&store, &old, contents.createdAt)
 		}
 	}

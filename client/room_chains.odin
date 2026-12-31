@@ -862,6 +862,12 @@ State_roomOpenEntry :: proc(
 		entry.signedWith = opened.identityKey
 		State_messageCacheRoomOpened(state, serverID, roomID, entry, opened)
 	}
+	if entry.security.protection == .Encrypted {
+		State_rememberName(state, serverID, .Direct, entry.senderId, entry.senderNickname)
+		if room := State_knownRoom(state, serverID, roomID); room != nil {
+			State_rememberName(state, serverID, .Room, roomID, room.name)
+		}
+	}
 	#partial switch entry.security.protection {
 	case .Plain, .Encrypted:
 		if entry.security.device.state == .Current {

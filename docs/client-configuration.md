@@ -487,7 +487,7 @@ headless harness (`--config-dir`), never by tests.
 
 ```json
 {
-  "format": 13,
+  "format": 14,
   "server_public_key": "<the server's identity key, hex>",
   "sign_in_number": 12,
   "signed_in_name": "alice",
@@ -546,13 +546,14 @@ headless harness (`--config-dir`), never by tests.
   "lost_answers": [
     {"device_key": "<hex>", "room_id": 5, "user_id": 9, "did": 1, "stays": false,
      "answered_at": 1735600000000, "heard_at": 1735600000000}
-  ]
+  ],
+  "names": [{"room_id": 5, "name": "Garden"}, {"user_id": 4, "name": "Bob"}]
 }
 ```
 
 | Key | Purpose |
 | --- | --- |
-| `format` | The file format, 13 (protocol 17 added `direct_conversations`, protocol 18 `rooms` entries, protocol 19 `room_chains`, protocol 39 the pins' ML-KEM fields, #85 `cache_files`, protocol 50 `bundles`, the device fields, `sign_in_number` and `signed_in_name`, #85 `sync` and the cursors in `cache_files`, protocol 55 the `device_key` of `room_chains`, #86 `restored_from`, protocol 59 `told_by` and `key_changed`, #86 `account_key_successor`, protocol 60 `lost_devices`, `taken_back` and `lost_answers`; an older file loads as is and is written back as 13). A client that finds a newer format uses the file read-only and never writes it, so a newer client's data survives |
+| `format` | The file format, 14 (protocol 17 added `direct_conversations`, protocol 18 `rooms` entries, protocol 19 `room_chains`, protocol 39 the pins' ML-KEM fields, #85 `cache_files`, protocol 50 `bundles`, the device fields, `sign_in_number` and `signed_in_name`, #85 `sync` and the cursors in `cache_files`, protocol 55 the `device_key` of `room_chains`, #86 `restored_from`, protocol 59 `told_by` and `key_changed`, #86 `account_key_successor`, protocol 60 `lost_devices`, `taken_back` and `lost_answers`, #86 `names`; an older file loads as is and is written back as 14). A client that finds a newer format uses the file read-only and never writes it, so a newer client's data survives |
 | `server_public_key` | The server the file belongs to; a file for another key is not used for writing |
 | `sign_in_number` | The number of this profile's last sign-in on the server (protocol 50), 0 before the first one. The client confirms it to the server once it is written here. If the server has seen a later one, a copy of this profile has signed in since, and the client writes a warning to its log ([protocol.md](protocol.md#several-devices-per-account-protocol-50)) |
 | `signed_in_name` | The display name this profile last signed in with (protocol 50). The client asks the server to rename the account only when your name here is another one ([Display Names](rooms-and-accounts.md#display-names)) |
@@ -571,6 +572,7 @@ headless harness (`--config-dir`), never by tests.
 | `lost_devices[]` | The entries of `lost_devices` in `config.json` that were already used on this file: what those computers had said was taken out of `told_by`. A file that was not at hand when you removed a computer gets its turn when it is read |
 | `taken_back[]` | The contacts of whom a lost computer (`device_key`) had said something that nobody else says: that you compared the numbers (`mark`), or that this is their identity key at all (`key`). `at` is when it was taken back, in Unix seconds. An entry is gone once the numbers are compared again |
 | `lost_answers[]` | What you answered about the people whom a lost computer (`device_key`) had let into an encrypted room: `did` is the sum of 1 (it let them in), 2 (made them a manager), 4 (took them out), 8 (took the manager role from them) and 16 (changed who may invite people, without a `user_id`), `stays` whether that stays so, `answered_at` when you said it by the clock of the computer you said it on, and `heard_at` when this one took it in, both in Unix milliseconds. An answer from another computer has that one in `told_by`, and each computer has one answer to a question here. The newest counts, by the earlier one of the two times |
+| `names[]` | The names of the encrypted rooms (`room_id`) and of the people (`user_id`) whose messages are kept in the [message cache](#message-cache), as the server gave them last. A computer that was removed from your account cannot ask a server any more, and shows them when you read its messages. They go with the messages, and are in a key backup only together with those |
 
 A client keeps the key store in memory and saves it whole, so only one client may run on a
 profile directory at a time; the [profile lock](#one-client-per-profile) makes sure of it.

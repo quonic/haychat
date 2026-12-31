@@ -47,6 +47,14 @@ DevicesClick :: struct {
 
 viewDevices :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 	form := &state.devices
+	if form.page == .Kept {
+		// It scrolls by itself.
+		if viewKept(state, ctx, area) {
+			State_devicesShowPage(state, .List)
+			ui.requestFrame(ctx)
+		}
+		return
+	}
 	scrollID := ui.idOf("settings-devices")
 	if form.scrollToTop {
 		form.scrollToTop = false
@@ -97,6 +105,7 @@ viewDevices :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		if viewDeleteEverything(state, ctx, &column) {
 			click.action = .Back
 		}
+	case .Kept:
 	}
 	contentH := column.y + ui.dp(ctx, SETTINGS_SECTION_GAP) - top
 	ui.scrollEnd(ctx, scrollID, area)
@@ -382,9 +391,11 @@ deviceNoticeButtons :: proc(
 	switch notice.kind {
 	case .None:
 	case .Removed:
+		append(&buttons, DeviceNoticeButton{.ReadKept, "Keep my messages and read them…"})
 		append(&buttons, DeviceNoticeButton{.DeleteAll, "Delete everything on this computer…"})
 	case .Returnable:
 		append(&buttons, DeviceNoticeButton{.AddAgain, "Add this computer again"})
+		append(&buttons, DeviceNoticeButton{.ReadKept, "Read my messages…"})
 	case .WhichGoes:
 		if !inSettings {
 			append(&buttons, DeviceNoticeButton{.Choose, "Choose…"})

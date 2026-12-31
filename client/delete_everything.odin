@@ -28,6 +28,8 @@ DeleteEverything :: struct {
 	oldConfig:  string, // Owned; "" for none
 	closes:     bool, // Close HayChat
 	contentH:   f32,
+	// Tests: the files are deleted before State_deleteEverything returns.
+	unthreaded: bool,
 }
 
 DELETE_EVERYTHING_REFUSED_TEXT ::
@@ -136,6 +138,7 @@ State_deleteEverything :: proc(state: ^State) -> (problem: string) {
 		delete(profileDir)
 		return "HayChat cannot write to its folder, so nothing was deleted."
 	}
+	KeptMessages_close(&state.kept)
 	State_disconnectAll(state)
 	State_messageCacheStop(state)
 	if state.linkHandoffWatch {
@@ -171,7 +174,9 @@ State_startDeletion :: proc(state: ^State) {
 	job.wake = state.networkWake
 	job.wakeData = state.networkWakeData
 	state.everything.job = job
-	job.thread = thread.create_and_start_with_data(job, deleteEverythingRun, context)
+	if !state.everything.unthreaded {
+		job.thread = thread.create_and_start_with_data(job, deleteEverythingRun, context)
+	}
 	if job.thread == nil {
 		// No thread to be had: the window waits instead.
 		job.deletion = profileDelete(job.profileDir)

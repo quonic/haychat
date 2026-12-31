@@ -26,6 +26,7 @@ DevicesPage :: enum u8 {
 	Lost, // What a lost computer did, and what may stay (lost_window.odin)
 	Tell, // A message to the members of an encrypted room about it
 	Delete, // Everything on this computer, which was removed (view_delete_everything.odin)
+	Kept, // Its messages, for reading (view_kept_messages.odin)
 }
 
 DevicesForm :: struct {
@@ -278,13 +279,14 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 			notice.kind = .Returnable
 			notice.text =
 				"So were all the others: nobody can write to you, and you cannot sign in. The " +
-				"messages that are on this computer stay here."
+				"messages that are on this computer stay here, and you can read them."
 			return
 		}
 		notice.kind = .Removed
 		notice.text =
-			"It can no longer sign in. The messages that are on it stay here. To use it again, " +
-			"make a file with Add a computer… on one of your other computers, and restore it here."
+			"It can no longer sign in. The messages that are on it stay here until you delete them. " +
+			"To use it again, make a file with Add a computer… on one of your other computers, and " +
+			"restore it here."
 		return
 	}
 	if State_passphraseWasChanged(state) {
@@ -420,6 +422,7 @@ OwnDeviceAnswer :: enum u8 {
 	Try,
 	ShowLost,
 	DeleteAll, // Delete everything on this computer
+	ReadKept, // Keep the messages and read them
 }
 
 // Does what a button of the notice says.
@@ -502,6 +505,8 @@ State_answerDeviceNotice :: proc(
 		State_devicesAskRemove(state, notice.device, .Lost)
 	case .DeleteAll:
 		State_askDeleteEverything(state)
+	case .ReadKept:
+		State_showKept(state)
 	}
 	if text := deviceChangeText(change); len(text) > 0 {
 		if !state.settingsOpen {
@@ -525,6 +530,7 @@ State_devicesShown :: proc(state: ^State) {
 
 State_devicesShowPage :: proc(state: ^State, page: DevicesPage) {
 	form := &state.devices
+	KeptMessages_close(&state.kept)
 	form.page = page
 	form.problem = ""
 	form.done = ""

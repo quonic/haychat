@@ -335,6 +335,10 @@ State_openDirectEntry :: proc(
 		isLive  = isLive,
 	}
 	State_directOpenContent(state, serverID, keys, &entry, message)
+	if entry.security.protection == .Encrypted {
+		State_rememberName(state, serverID, .Direct, entry.senderId, entry.senderNickname)
+		State_rememberName(state, serverID, .Direct, entry.recipientId, entry.recipientNickname)
+	}
 	// Protocol 30: the tombstone, or the latest edit once the message itself is shown.
 	State_directEntrySettleEdits(state, serverID, &entry)
 	return entry
