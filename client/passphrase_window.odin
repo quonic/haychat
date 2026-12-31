@@ -485,6 +485,9 @@ State_forgetOlderKeyBackups :: proc(state: ^State) {
 // two can tell each other something. If not, this one does not hear whether that has the
 // passphrase, though a third computer may have given it the locked key.
 State_sharesServer :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) -> bool {
+	if seen := State_deviceSeen(state, deviceKey); seen.isOnline || seen.lastSeenDay > 0 {
+		return true
+	}
 	accountKey, _ := common.identityPublicKeyFromHex(state.config.public_key)
 	for &e2ee in state.e2ee {
 		pin := KeyStore_pinOfAccount(&e2ee.store, accountKey)

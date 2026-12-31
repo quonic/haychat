@@ -227,7 +227,8 @@ State_deviceKeyHint :: proc(state: ^State, deviceKey: common.DevicePublicKeyByte
 	case .OlderPassphrase:
 		return "Your passphrase from before still opens this account's key there. Start HayChat there once."
 	case .Unprotected:
-		return "Still holds this account's key without a passphrase. Start HayChat there once."
+		// It may have it since, and have been off or not yet told of this one.
+		return "As far as this computer knows, your account's key is there without a passphrase. Start HayChat there once."
 	}
 	return ""
 }
