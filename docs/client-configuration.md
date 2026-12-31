@@ -436,6 +436,29 @@ passphrase: an account that has none yet gets the one its first backup is made w
   be deleted by hand while no client runs. A copy of your own under any other name, such as
   `keys.old` or `keys.import-from-laptop`, is never touched.
 
+## Deleting Everything
+
+**Delete everything on this computer** (#86) is offered only on a computer that was removed from its
+account while the account has another one
+([user guide](user-guide.md#on-the-computer-that-was-removed)). It deletes what is in the profile
+directory and has a name that HayChat gives.
+
+- **`delete-everything`** is the mark that this is going on. It is written to the disk before anything
+  is deleted, and is the last file to go. After a crash or a power cut the next start finds it, goes on
+  with the deletion and loads nothing. Only a file with HayChat's own text in it counts, so another
+  file with this name deletes nothing.
+- **The order.** First `storage.key`, `config.json` and `account.dat` with their older copies, then
+  files that a crash left, `keys`, `cache`, `haychat.lock` and the mark. So from the first moment on
+  nobody can read the messages that are still there.
+- **What stays.** Every file with another name, also in `keys` and `cache`, and with it its folder.
+  A link is deleted, and what it leads to is not. When the profile directory is itself a link, what
+  HayChat has in the folder behind it is deleted. HayChat lists what stays, up to 20 of them.
+- **What it does not look for:** key backups and other files outside the directory. It names the key
+  backups that were made on this computer (`key_backups[]`), and on Linux the config of a very old
+  client (above), which a client without a `config.json` would start with again.
+- **Nothing is overwritten first.** SSDs and many file systems put new bytes somewhere else, so HayChat
+  could not promise that the old ones are gone. Only erasing the whole disk does that.
+
 ## One Client per Profile
 
 Every client that uses a profile directory (the window, `--ui-script` and `--headless`) first

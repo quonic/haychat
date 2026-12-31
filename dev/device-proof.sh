@@ -90,6 +90,11 @@ set -euo pipefail
 #                takes piet out, but not quinn, who was let in more than 90 days ago. omar's computer
 #                writes nothing there, except to mona, the manager. Then mona takes quinn out, and
 #                what was waiting goes out (D40).
+#  21. found:    rosa's only computer is stolen. She restores her key backup on a new one and says
+#                so (key-import-lost), which locks the old one out at once. When it turns up again,
+#                it reads the messages that it had and none from after that (kept-messages). It
+#                deletes everything that HayChat had there (delete-everything), but not her key
+#                backup, a file of hers in the folder, or what a link in it leads to (12.2).
 #
 # dev/live-proof.sh --devices (and --all) runs it. Its server is its own, on a fresh database that
 # it creates and drops: it needs a role that may create databases and a free UDP port

@@ -156,6 +156,7 @@ to upload, passphrases) is taken as it is, quotes included.
 | `key-export-keys PATH PASSPHRASE` | The same without the messages. |
 | `key-import PATH PASSPHRASE` | Replaces this profile's account with the backup's, without asking, and connects to its servers. See [Key Backups](#key-backups). |
 | `key-import-gone PATH PASSPHRASE` | The same, and the computer that wrote the backup is not used any more: it is removed from the account once this one has what was sent to it. See [Devices](#devices). |
+| `key-import-lost PATH PASSPHRASE` | The same, and that computer was lost or stolen after the backup was made: it is removed at once, and called lost since then. |
 | `key-add-messages PATH PASSPHRASE` | Adds the messages of this account's backup that the profile lacks, and changes nothing else. A `key_messages` event follows. See [Key Backups](#key-backups). |
 | `cache-stats room\|dm ID` | What the message cache's file of encrypted room ID, or of the direct conversation with account ID, holds (#85). `ok` means it was asked; the answer is a `message_cache` event with `action` `stats`, once everything cached before is on the disk. See [Message Cache](#message-cache). |
 | `sync-status` | How far this client has fetched the encrypted messages of the selected server (#85). See [Message Sync](#message-sync). |
@@ -1129,6 +1130,8 @@ with the same procedures:
 | `device-lost-list` | What there is to say about lost devices on the selected server, without asking it: `{"ok":true,"cmd":"device-lost-list","serverID":1,"lost":[{"key":"5b37…","since":0}],"questions":[{"roomID":12,"userID":7,"device":"5b37…","deeds":["LetIn","MadeManager"],"status":"Open","by":4,"way":"Sign","refusal":"","text":"…"}],"rooms":[{"roomID":12,"note":"…","tell":[9]}],"takenBack":[{"userID":7,"device":"5b37…","mark":true,"key":false}]}`. A question's `userID` is 0 for who may invite people, `deeds` has `LetIn`, `MadeManager`, `TookOut`, `TookManager` and `SetAccess`, `status` is `Open`, `Stays` or `Undo`, and `by` signed the last of it. `way` is how it can be undone: `Sign` (as a manager), `Server` (with the permission to manage members), `Help` (the server does it for a member) or `Manager` (somebody else has to). `refusal` is why the server does not help. `rooms` has those in which this client writes nothing before that, with the members to tell. `takenBack` has the contacts to compare again |
 | `device-undo ROOM_ID USER_ID stay\|undo` | Answers one question of `device-lost-list`, with user 0 for who may invite people. The client undoes it as soon as it can and says nothing more here: ask `device-lost-list` again, or wait for `room_log`. `device-undo stay-all` answers every open question on all servers with `stay` |
 | `device-tell ROOM_ID [TEXT]` | Sends a direct message to every member in `tell`, with the client's own words if there is no text: `{"ok":true,"cmd":"device-tell","roomID":12,"sent":1,"members":1}` |
+| `kept-messages [NUMBER]` | Only on a computer that was removed: what it still has, without a server. Without a number the conversations: `{"ok":true,"cmd":"kept-messages","conversations":[{"number":0,"kind":"Room","id":12,"title":"#garden"}]}` (`kind` `Room` or `Direct`, whose `id` is the user's). With one all its messages, the oldest first: `{"ok":true,"cmd":"kept-messages","number":0,"title":"#garden","messages":[{"messageID":31,"userID":7,"sender":"bob","text":"hello","isEdited":false,"isBroken":false}]}` (`isBroken`: it does not open) |
+| `delete-everything` | Only on a computer that was removed, when its account has another one: deletes everything that HayChat has in the profile, without asking, and exits: `{"ok":true,"cmd":"delete-everything","path":"/home/…/haychat","left":[],"manual":[]}`. `left` says what is left there and why, and `ok` is false when that includes something of HayChat's. `manual` has the key backups and the very old config that the user has to delete |
 | `device-become [KEY]` | Makes this computer a device of its own, in the place of the device with that key if there is one. Its sessions end and sign in again |
 | `device-copy yes\|no` | Answers the question whether a copy of this profile is in use on another computer |
 | `device-name KEY [NAME]` | Gives one of the account's devices a name, by its key or the beginning of it, or takes away the one that was given here. The account's other devices hear of it |
@@ -1228,6 +1231,11 @@ proof builds one. alice gets three devices, bob two and later a third:
    who was let in more than 90 days ago (`AddedTooLongAgo`). omar's computer holds its messages for
    the room and writes to mona, the manager (`device-tell`). mona takes quinn out, and omar's message
    goes out once.
+21. rosa's only computer is stolen. She restores her key backup on a new one with `key-import-lost`:
+   the old one's session ends at once, and it cannot sign in any more. When it turns up again,
+   `kept-messages` has everything from before that, with the names, and nothing from after it.
+   `delete-everything` leaves only a file of rosa's in the folder and what a link in it leads to, and
+   names both and the key backup, which is unchanged.
 
 No client may print a passphrase or a private key.
 
@@ -2540,8 +2548,9 @@ this computer lacks**, only for this account's own backup), `keys-confirm-export
 profile), the box `keys-accept`, `keys-confirm`, which does nothing until the box is ticked, and
 `keys-confirm-cancel`. The first-run screen shows the restore half behind `settings-restore-keys`,
 where `keys-done` is **Back**. For another computer's backup the confirmation asks (#86) whether that
-computer is still in use: `keys-writer-gone` and `keys-writer-in-use`, and with five active devices
-`keys-replace N` for the one that goes. `keys-confirm` does nothing before that is answered either.
+computer is still in use: `keys-writer-in-use`, or `keys-writer-gone`, which asks whether it was lost
+or stolen (`remove-lost` and the others of [the removal dialog](#devices-in-the-window)). With five
+active devices there is also `keys-replace N` for the one that goes. `keys-confirm` does nothing before that is answered either.
 A computer that is one of the account's gets only `keys-add-messages`. A file whose account key has a
 passphrase of its own shows "One more passphrase" before the confirmation, with
 `keys-import-passphrase`, `keys-restore` and `keys-confirm-cancel`. The page is longer than an 800 pixel window: `scroll 700 400 40`
@@ -2557,7 +2566,17 @@ Settings → Devices (#86, `client/view_devices.odin`) is `settings-tab 6`. Its 
 `devices-rename N` and `devices-remove N` for the row, counted from 0 in the order of the list,
 `devices-add` (**Add a computer…**), `devices-name` and `devices-name-save` on the page for the name,
 `devices-remove-confirm` on the one that asks (both with a `-cancel`), and `devices-choose N` with
-`devices-choose-confirm` when one of five has to go. **Add a computer…** has the widgets of the backup (`keys-export-messages`, `keys-export`), and
+`devices-choose-confirm` when one of five has to go.
+
+The page that asks (`client/view_removal.odin`) has `remove-lost` and `remove-unused`, and does nothing
+before one of them is clicked. After `remove-lost` come `remove-no-day`, `remove-day` and the field
+`remove-day-text`. It holds today already, so select it all (`key Ctrl+A`) before you type. In an
+account with a passphrase the page also has `passphrase-current`. After a lost computer comes the page
+that says that it is locked out, with `contacts-text`, `contacts-send` and `contacts-later`.
+`devices-past` (**Removed computers…**) opens the list of those, with `removed-lost N` and
+`removed-back`.
+
+**Add a computer…** has the widgets of the backup (`keys-export-messages`, `keys-export`), and
 `keys-other-words`, `keys-own-passphrase` (then `keys-export-passphrase` and `keys-export-repeat`) and
 `keys-add-computer-done`. In an account with a passphrase there is only `keys-export-passphrase`. The
 suggested words are drawn as they are, so a screenshot has them.
@@ -2575,9 +2594,15 @@ The notice above the panes, and the same one in the tab, has `device-notice N`, 
 a copy is in use; 2 no; 3 add this computer again; 4 choose which one goes; 5 see your devices; 6 the
 other one no longer exists; 7 it was me; 8 remove it; 9 enter the passphrase; 10 protect this account,
 or choose a key backup when the account's key is missing; 11 not now, or OK when another computer has
-set another passphrase; 12 show the files; 13 try the passphrase; 14 show what a lost computer did.
+set another passphrase; 12 show the files; 13 try the passphrase; 14 show what a lost computer did; 15
+delete everything on this computer; 16 read the messages that are on it.
 
-That page (`client/view_lost.odin`), also behind `devices-lost`, has `lost-stay N`, `lost-undo N` and
+The last two are there on a computer that was removed. Its reader (`client/view_kept_messages.odin`)
+has `kept-open N`, `kept-back`, `kept-older` (**Load older messages**) and `kept-list`. The question before
+the deletion (`client/view_delete_everything.odin`) has `delete-everything` and `delete-cancel`, and
+what follows, which takes the whole window, `delete-again` and `delete-close`.
+
+The page behind 14 (`client/view_lost.odin`), also behind `devices-lost`, has `lost-stay N`, `lost-undo N` and
 `lost-tell N` for the question, counted from 0: first those without an answer, each by server and room.
 `lost-all` is **All of these may stay**, `lost-compare N` and `lost-read N` are for the contacts to
 compare again, `lost-read-all` for all of them, and `lost-back`. The message to a room's members has
@@ -2763,14 +2788,17 @@ Devices there lists her computers. Neither
 window may print the passphrase, and no import may leave a directory behind. Now bob adds a device,
 and a window of alice's first computer says that one was added to her account, shows "bob added a
 device." in their conversation and bob's computers in the dialog that compares keys, and removes the
-restored one with her passphrase. SQL must find that one and the account's own key removed and two
-left, and its window must say at its next start that it was removed. (The other one of the two is the
-copy of her profile that the read marker needed.) A last window starts on a copy from before the
+restored one with her passphrase, as one that she does not use any more. SQL must find that one and
+the account's own key removed and two left. (The other one of the two is the copy of her profile that
+the read marker needed.) Under **Removed computers…** she then says that it was stolen after all. Its
+own window must say at its next start that it was removed. It reads the messages there, with bob's
+name, and deletes everything: only a file that is not HayChat's may be left. A last window starts on a copy from before the
 passphrase: it must say that it is a device of its own now, and get the locked key from her other
 computers. Then none of her four profiles may have the account key without the passphrase.
 Last, hana's laptop is stolen. It lets gail into two encrypted rooms, makes her a manager of one, and
-says that her numbers were compared. A headless session of hana's calls it lost (`device-lost`), and
-her window says that it changed who can read two rooms. On the page behind the notice she has gail
+says that her numbers were compared. hana removes it in her window as stolen, names
+a day and then says that she does not know it, and sends the message to her contacts, which bob must
+get. Her window says that it changed who can read two rooms, also after a restart. On the page behind the notice she has gail
 taken out of the room where she is a manager, in the strip above the other one she says the same,
 and because she cannot do it there she writes to alice, who can. She opens the dialog that compares
 gail's numbers again. SQL must find gail gone from the first room and still in the second, and alice
