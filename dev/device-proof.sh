@@ -271,6 +271,17 @@ knows() {
 	fail "client $client should know $active active and $removed removed devices: $result"
 }
 
+# all_said CLIENT: until the server has everything that CLIENT has to say to its other computers.
+all_said() {
+	local result="" deadline=$((SECONDS + command_timeout_secs))
+	while ((SECONDS < deadline)); do
+		result=$(client_command "$1" own-messages) || fail "client $1: no answer"
+		[[ "$result" == *'"unsent":0,"unread":0,'* ]] && return 0
+		sleep 0.2
+	done
+	fail "client $1 has not said everything: $result"
+}
+
 # wait_server_ready LOG PID
 wait_server_ready() {
 	local log=$1 pid=$2 deadline=$((SECONDS + ready_timeout_secs))
@@ -817,7 +828,10 @@ log_at 8 a1b a3 b1 b2
 say b2 secret "secret eight of $run_tag" a1b a3 b1
 [[ $(chain_wraps "$message_id") == "$all_devices" ]] ||
 	fail "b2's chain has wraps for $(chain_wraps "$message_id"), not for $all_devices"
-# a2 was away since before the device was added, and hears of it when it is gone already.
+# a2 was away since before the device was added, and hears of it when it is gone already. Its mailbox
+# says both, one after the other, and a page that came between the two would be shown without a mark.
+all_said a1b
+all_said a3
 start_device a2b "$alice" a2
 knows a2b "$bob_id" 2 1
 history a2b dm
@@ -1063,17 +1077,6 @@ told() {
 		sleep 0.2
 	done
 	fail "$what: $result"
-}
-
-# all_said CLIENT: until the server has everything that CLIENT has to say to its other computers.
-all_said() {
-	local result="" deadline=$((SECONDS + command_timeout_secs))
-	while ((SECONDS < deadline)); do
-		result=$(client_command "$1" own-messages) || fail "client $1: no answer"
-		[[ "$result" == *'"unsent":0,"unread":0,'* ]] && return 0
-		sleep 0.2
-	done
-	fail "client $1 has not said everything: $result"
 }
 
 # named CLIENT KEY NAME: until CLIENT calls the device with that key so.
