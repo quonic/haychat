@@ -20,6 +20,7 @@ What works today:
 | Room history                         | Works. Messages are stored on the server; **Load older messages** at the top of a room fetches earlier ones, also after a restart                                                                         |
 | Direct messages                      | Works. Below the rooms, the sidebar lists **Direct Messages** (recent conversations) and **Members** (everyone on the server, online first, with a green dot when online). Click a person to message them |
 | Several servers                      | Works. The client can connect to more than one server at once                                                                                                                                             |
+| Several computers                    | Works, and is new. Your account can be on up to five computers, see [Your computers](user-guide.md#your-computers). A lost or stolen one **cannot be locked out yet** |
 | Voice rooms                          | Works. Rooms have voice unless an admin made them text-only: **Join voice** in the room's header. See [Voice](#voice) |
 | Video                                | Works. Camera and screen sharing for whoever is in a room's voice. See [Video and Screen Sharing](#video-and-screen-sharing) |
 | Server settings                      | Works. The gear in a server's sidebar header: a display name for that server only, its label, and a volume slider and **Mute for me** for each person                                                     |
@@ -110,10 +111,13 @@ The first time the client starts, it shows a setup screen:
    field.
 3. Press **Connect**.
 
-The server **reserves a name for the first computer that uses it**. Once you have connected as
-`alice`, nobody else can use `alice` on that server, and neither can you from a second
-computer: each installation has its own identity. If you want to test on two computers, use
-two names, for example `alice` and `alice-laptop`.
+The server **reserves a name for the first account that uses it**. Once you have connected as
+`alice`, nobody else can use `alice` on that server.
+
+**You have a second computer?** Do not enter your name on its setup screen: that would make
+another account, and the name is taken. Add the computer to your account instead. On the first
+one open Settings → **Devices** → **Add a computer…**, and on the second one choose **Restore from
+a key backup…** on the setup screen (see [Your computers](user-guide.md#your-computers)).
 
 To add, edit, or remove a server later, open **Settings** with the gear button at the bottom
 of the narrow server bar on the left.
@@ -137,7 +141,8 @@ That key is what proves to the server that you are you. Do not share the file. I
 it, the client makes a new key, and the server will no longer let you use your old name: pick
 a new one, or ask the maintainer to free the old one. Settings → **Keys** saves the key in a
 file sealed with a passphrase, and restores it here or on another computer (see
-[Backing up your keys](user-guide.md#backing-up-your-keys)).
+[Backing up your keys](user-guide.md#backing-up-your-keys)). Do this once: without it, a lost disk
+means a lost account.
 
 ### Invite Codes
 
@@ -170,7 +175,7 @@ While the selected server is not connected, a **banner** above the room explains
 | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | "Connecting to …"                                                  | The client is trying to reach the server                                                                                                                                                                         | Wait a few seconds                                                                                                                                        |
 | "Could not connect to …" / "Disconnected from …", with a countdown | The server cannot be reached or the connection dropped. The client tries again after 1, 2, 4, … seconds, up to every 30 seconds                                                                                  | Nothing; it reconnects by itself when the server is back. **Retry now** skips the wait. If it never connects, check the host and port with the maintainer |
-| "The name … is already in use on this server"                      | Someone else, or another of your computers, already has that name                                                                                                                                                | Open **Settings** and choose another name                                                                                                                 |
+| "The name … is already in use on this server"                      | Someone else already has that name, or one of your computers that has an account of its own                                                                                                                                                | Open **Settings** and choose another name                                                                                                                 |
 | "The server's identity key does not match the one pinned for it"   | The server presents a different identity than the first time you connected. That is expected after the maintainer reset or reinstalled the server, but it could also mean someone is pretending to be the server | Ask the maintainer whether the server was reset. Only then press **Trust the new key**                                                                    |
 | "This client and the server speak different protocol versions"     | Your client is older or newer than the server. The client tries again every half minute                                                                                                                          | Download the client version that matches the server                                                                                                       |
 | "Display names must have at least 2 characters …"                  | The name in Settings is too short or too long                                                                                                                                                                    | Change it in **Settings**                                                                                                                                 |
@@ -361,8 +366,16 @@ Use HayChat as you would use any chat app, and keep an eye on these:
 - **Unread counts:** rooms and conversations show a bold name and a count of messages you
   have not read yet. Check that a count is still there after you restart the client, that it
   clears once you open the room or conversation (with the HayChat window focused), and, if
-  you can sign in on two computers with the same identity, that reading on one clears the
-  count on the other. Your own messages should never count.
+  you use several computers, that reading on one clears the count on the other. Your own messages
+  should never count.
+- **Several computers:** add a second computer to your account (Settings → **Devices** → **Add a
+  computer…**). Check that it shows your rooms, your conversations and the older messages, that
+  people can write to both computers and you can write from both, and that a call you join on one
+  leaves the other. If you had a copy of your HayChat folder on another computer, or a restored
+  backup, start HayChat once on each of them after the update, and tell us what it said. Remove a
+  computer that you no longer need, and ask somebody what they saw of it. Tell us about every
+  message that one computer shows and another does not, and about every question whose answer was
+  not clear to you.
 - **Voice:** join a room's voice with another tester (with headphones or speakers), talk, mute,
   deafen, and leave. Check that the speaking ring follows whoever talks, that mute and deafen show
   for the others, and that voice comes back by itself after a reconnect. Try push-to-talk
