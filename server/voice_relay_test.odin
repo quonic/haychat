@@ -87,25 +87,11 @@ voiceRelayTestOpenPeer :: proc(
 ) -> VoiceRelayTestClient {
 	sessionID, sessionOK := common.generateSessionID()
 	assert(sessionOK, "expected a session ID")
-	sharedSecret: common.SharedSecretBytes
-	transcriptHash: common.FingerprintBytes
-	assert(common.generateRandomBytes(sharedSecret[:]), "expected a shared secret")
-	assert(common.generateRandomBytes(transcriptHash[:]), "expected a transcript hash")
+	secret: common.HandshakeSecretBytes
+	assert(common.generateRandomBytes(secret[:]), "expected a secret")
 
-	serverKeys := common.deriveDirectionalTransportKeys(
-		.Server,
-		sessionID,
-		{},
-		sharedSecret,
-		transcriptHash,
-	)
-	clientKeys := common.deriveDirectionalTransportKeys(
-		.Client,
-		sessionID,
-		{},
-		sharedSecret,
-		transcriptHash,
-	)
+	serverKeys := common.deriveDirectionalTransportKeys(.Server, &secret, {})
+	clientKeys := common.deriveDirectionalTransportKeys(.Client, &secret, {})
 	defer common.DirectionalTransportKeys_wipe(&serverKeys)
 	defer common.DirectionalTransportKeys_wipe(&clientKeys)
 

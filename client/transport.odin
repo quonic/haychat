@@ -33,6 +33,8 @@ ClientTransportResult :: struct {
 	// ended in the registering state.
 	registration:        common.ServerRegistrationRequiredPayload,
 	hasRegistration:     bool,
+	// The packet opened with the session's keys, so the server that signed ServerHello made it.
+	opened:              bool,
 }
 
 ClientTransportRuntimeEventKind :: enum {
@@ -231,8 +233,9 @@ ClientTransportRuntimeEvent :: struct {
 	failureKind:       ClientConnectFailureKind,
 	retryable:         bool,
 	retryAt:           time.Tick,
-	// Hex server identity key and fingerprint: on Connected, a key pinned on first use that
-	// the config should store; on a ServerKeyChanged failure, the key the server offered.
+	// Hex server identity key and fingerprint: on a ServerKeyChanged failure, the key the server
+	// offered; on Connected, RegistrationRequired and any other failure, a key pinned on first use
+	// that the config should store.
 	serverPublicKey:   string,
 	serverFingerprint: string,
 	// Direct message fields. directMessage is set on DirectMessageReceived; peerUserID,
@@ -380,16 +383,12 @@ ClientServerTransport :: struct {
 	clientIdentityPublicKey:   common.IdentityPublicKeyBytes,
 	clientEphemeralPrivateKey: ecdh.Private_Key,
 	clientEphemeralPublicKey:  common.KeyExchangePublicKeyBytes,
-	// Protocol 38 (transport v5): this attempt's ML-KEM-768 key pair, made with the X25519 key
+	// Since protocol 38: this attempt's ML-KEM-768 key pair, made with the X25519 key
 	// (ClientServerTransport_newEphemeralKeys); the decapsulation key and the X25519 private
-	// key are cleared as soon as the auth challenge has derived the keys.
+	// key are cleared as soon as ServerHello is answered.
 	clientKemPrivateKey:       mlkem.Decapsulation_Key,
 	clientKemPublicKey:        common.TransportKemPublicKeyBytes,
-	serverIdentityPublicKey:   common.IdentityPublicKeyBytes,
-	serverEphemeralPublicKey:  common.KeyExchangePublicKeyBytes,
-	serverKemCiphertext:       common.TransportKemCiphertextBytes,
 	sessionID:                 common.SessionID,
-	authChallenge:             common.AuthChallengeBytes,
 	pendingKeys:               common.DirectionalTransportKeys,
 	pendingKeysReady:          bool,
 	transport:                 common.TransportState,
@@ -414,7 +413,7 @@ ClientServerTransport :: struct {
 	// Protocol 27 (D18): the server's attachment limits and this account's stored bytes, from
 	// ServerAuthSuccess or ServerRegisterResponse{Created}.
 	authenticatedAttachments:  common.AttachmentLimits,
-	// Protocol 25 (#43 G2): ClientAuthRequestPayload.registering for every attempt (the
+	// Protocol 25 (#43 G2): ClientSignInClaims.registering for every attempt (the
 	// server's "Use an invite code" setting, or an invite link being followed). Set by the UI
 	// thread under the worker lock (ClientServerTransport_setRegistering).
 	registering:               bool,
@@ -514,12 +513,8 @@ ClientServerTransport_clearSessionRuntimeState :: proc(transport: ^ClientServerT
 	peerTrustState := transport.transport.peerTrustState
 	common.TransportState_reset(&transport.transport)
 	transport.transport.peerTrustState = peerTrustState
-	transport.serverIdentityPublicKey = {}
-	transport.serverEphemeralPublicKey = {}
-	transport.serverKemCiphertext = {}
 	ClientServerTransport_wipeEphemeralKeys(transport)
 	transport.sessionID = {}
-	transport.authChallenge = {}
 	common.DirectionalTransportKeys_wipe(&transport.pendingKeys)
 	transport.pendingKeysReady = false
 	transport.authenticatedUserID = 0
@@ -897,20 +892,23 @@ ClientServerTransport_beginHandshake :: proc(transport: ^ClientServerTransport) 
 	transport.pendingKeysReady = false
 	transport.transport.phase = .ClientHelloSent
 
-	clientHello := common.ClientHello {
+	return common.buildPacketBytes(.ClientHello, ClientServerTransport_clientHello(transport))
+}
+
+// This attempt's ClientHello. It says nothing about who connects (protocol 56, #290).
+@(private = "file")
+ClientServerTransport_clientHello :: proc(transport: ^ClientServerTransport) -> common.ClientHello {
+	return common.ClientHello {
 		version                  = common.protocolVersion,
-		nickname                 = transport.nickname,
-		clientDeviceKey          = transport.clientDeviceKey,
 		clientEphemeralPublicKey = transport.clientEphemeralPublicKey,
 		clientKemPublicKey       = transport.clientKemPublicKey,
 	}
-	return common.buildPacketBytes(.ClientHello, clientHello)
 }
 
-// Handles one packet of the handshake. ServerHello and ServerAuthChallenge arrive unencrypted;
-// once the challenge derived the keys the answer to the sign-in must be sealed (protocol 46,
-// #290, ClientServerTransport_handleSignInAnswer), and of the unencrypted packets only a
-// refusal still means anything (ClientServerTransport_refusedUnsealed). Runs on the network
+// Handles one packet of the handshake. ServerHello arrives unencrypted; once it is answered the
+// answer to the sign-in must be sealed (protocol 46, #290,
+// ClientServerTransport_handleSignInAnswer), and of the unencrypted packets only a refusal still
+// means anything (ClientServerTransport_refusedUnsealed). Runs on the network
 // worker thread, so it reads the pins from the transport's own copies rather than the shared
 // config.
 ClientServerTransport_handleIncomingPacket :: proc(
@@ -943,120 +941,48 @@ ClientServerTransport_handleIncomingPacket :: proc(
 			return result, false
 		}
 
-		clientHello := common.ClientHello {
-			version                  = common.protocolVersion,
-			nickname                 = transport.nickname,
-			clientDeviceKey          = transport.clientDeviceKey,
-			clientEphemeralPublicKey = transport.clientEphemeralPublicKey,
-			clientKemPublicKey       = transport.clientKemPublicKey,
-		}
-		if !common.verifyServerHello(serverHello, clientHello) {
+		verified, helloOK := common.verifyServerHello(
+			ClientServerTransport_clientHello(transport),
+			serverHello,
+		)
+		if !helloOK {
 			ClientServerTransport_fail(transport, "server hello signature verification failed")
 			return result, false
 		}
 
 		// Refuse to authenticate to a server whose key no longer matches the pin: the user
-		// has to accept the new key explicitly.
-		serverKey := serverHello.serverIdentityPublicKey
-		if !ClientServerTransport_pinServerIdentity(transport, serverKey) {
+		// has to accept the new key explicitly. Up to here the client has not said who it is, and
+		// to such a server it never does (#290).
+		if !ClientServerTransport_pinServerIdentity(
+			transport,
+			verified.hello.serverIdentityPublicKey,
+		) {
 			ClientServerTransport_fail(transport, SERVER_KEY_CHANGED_MESSAGE)
 			return result, false
 		}
-		transport.serverIdentityPublicKey = serverHello.serverIdentityPublicKey
-		transport.serverEphemeralPublicKey = serverHello.serverEphemeralPublicKey
-		transport.serverKemCiphertext = serverHello.serverKemCiphertext
-		transport.sessionID = serverHello.sessionID
-		transport.transport.phase = .ServerHelloSent
-		return result, true
 
-	case .ServerAuthChallenge:
-		if transport.transport.phase != .ServerHelloSent {
-			ClientServerTransport_fail(transport, "unexpected auth challenge")
-			return result, false
-		}
-
-		authChallenge: common.ServerAuthChallengePayload
-		if cbor.unmarshal(outerPacket.payload, &authChallenge) != nil {
-			ClientServerTransport_fail(transport, "invalid auth challenge payload")
-			return result, false
-		}
-
-		requestSessionID := authChallenge.sessionID
-		storedSessionID := transport.sessionID
-		if !common.constantTimeEqual(requestSessionID[:], storedSessionID[:]) {
-			ClientServerTransport_fail(transport, "auth challenge session ID mismatch")
-			return result, false
-		}
-
-		transport.authChallenge = authChallenge.challenge
-		clientAuthProof := common.buildClientAuthProof(
-			transport.sessionID,
-			transport.authChallenge,
-			transport.nickname,
-			transport.clientDeviceKey,
-			transport.clientEphemeralPublicKey,
-			transport.clientKemPublicKey,
-			transport.serverIdentityPublicKey,
-			transport.serverEphemeralPublicKey,
-			transport.serverKemCiphertext,
-			common.ClientSignInClaims {
-				accountKey = transport.clientIdentityPublicKey,
-				registering = transport.registering,
-				renameAccount = transport.renameAccount,
+		clientAuthRequest, keys, answered := common.answerServerHello(
+			verified,
+			&transport.clientEphemeralPrivateKey,
+			&transport.clientKemPrivateKey,
+			transport.clientDevicePrivateKey,
+			common.ClientIdentityPayload {
+				nickname = transport.nickname,
+				clientDeviceKey = transport.clientDeviceKey,
+				claims = common.ClientSignInClaims {
+					accountKey = transport.clientIdentityPublicKey,
+					registering = transport.registering,
+					renameAccount = transport.renameAccount,
+				},
 			},
 		)
-		clientAuthRequest, clientAuthRequestOK := common.signClientAuthRequest(
-			transport.clientDevicePrivateKey,
-			clientAuthProof,
-		)
-		if !clientAuthRequestOK {
-			ClientServerTransport_fail(transport, "failed to sign auth request")
+		defer common.DirectionalTransportKeys_wipe(&keys)
+		if !answered {
+			ClientServerTransport_fail(transport, "failed to answer ServerHello")
 			return result, false
 		}
-
-		// Both secrets, then both private keys are gone: nothing after this needs them.
-		sharedSecret, sharedSecretOK := common.deriveSharedSecret(
-			&transport.clientEphemeralPrivateKey,
-			transport.serverEphemeralPublicKey,
-		)
-		defer crypto.zero_explicit(&sharedSecret, size_of(sharedSecret))
-		kemSharedSecret, kemSharedSecretOK := common.transportKemDecapsulate(
-			&transport.clientKemPrivateKey,
-			transport.serverKemCiphertext,
-		)
-		defer crypto.zero_explicit(&kemSharedSecret, size_of(kemSharedSecret))
-		ClientServerTransport_wipeEphemeralKeys(transport)
-		if !sharedSecretOK || !kemSharedSecretOK {
-			ClientServerTransport_fail(transport, "failed to derive shared secret")
-			return result, false
-		}
-
-		serverHelloProof := common.buildServerHelloProof(
-			transport.sessionID,
-			transport.nickname,
-			transport.clientDeviceKey,
-			transport.clientEphemeralPublicKey,
-			transport.clientKemPublicKey,
-			transport.serverIdentityPublicKey,
-			transport.serverEphemeralPublicKey,
-			transport.serverKemCiphertext,
-		)
-		transcriptHash, transcriptHashOK := common.deriveHandshakeTranscriptHash(
-			serverHelloProof,
-			clientAuthProof,
-		)
-		if !transcriptHashOK {
-			ClientServerTransport_fail(transport, "failed to derive transcript hash")
-			return result, false
-		}
-
-		transport.pendingKeys = common.deriveDirectionalTransportKeys(
-			.Client,
-			transport.sessionID,
-			kemSharedSecret,
-			sharedSecret,
-			transcriptHash,
-		)
+		transport.sessionID = verified.hello.sessionID
+		transport.pendingKeys = keys
 		transport.pendingKeysReady = true
 		transport.transport.phase = .AwaitingAuthResult
 
@@ -1074,8 +1000,8 @@ ClientServerTransport_handleIncomingPacket :: proc(
 		return result, true
 
 	case .EncryptedPacket:
-		// The server's first sealed packet, sequence 0, answers the sign-in. The keys the
-		// challenge derived become active for it, exactly once: activating them again would
+		// The server's first sealed packet, sequence 0, answers the sign-in. The keys made with
+		// ClientAuthRequest become active for it, exactly once: activating them again would
 		// start both counters over.
 		if transport.transport.phase != .AwaitingAuthResult || !transport.pendingKeysReady {
 			ClientServerTransport_fail(transport, "encrypted packet received before the keys exist")
@@ -1089,7 +1015,9 @@ ClientServerTransport_handleIncomingPacket :: proc(
 		}
 		// The decrypted payload is wiped once it is handled (#189).
 		defer common.wipeAndDeleteBytes(&innerPacket.payload)
-		return ClientServerTransport_handleSignInAnswer(transport, innerPacket)
+		answer, signedIn := ClientServerTransport_handleSignInAnswer(transport, innerPacket)
+		answer.opened = true
+		return answer, signedIn
 
 	case .ServerAuthFailure:
 		authFailure: common.ServerAuthFailurePayload

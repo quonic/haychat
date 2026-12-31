@@ -8,11 +8,11 @@ import "core:unicode/utf8"
 // Registration (protocol 25, #43 G1, plan docs/plan/2026-11-18-roles-and-registration.md
 // D7-D17).
 //
-// The handshake (D12, D13): a client sends ClientHello, gets ServerHello and
-// ServerAuthChallenge, and answers with ClientAuthRequest (registering set when it wants to
-// sign up with a code on an Open server). When the key has no account and the server will not
-// create one for it (the mode is not Open, or registering was set, and neither an approved
-// request nor HAYCHAT_ADMIN_PUBLIC_KEY lets it in), the server answers with
+// The handshake (D12, D13): a client sends ClientHello, gets ServerHello, and answers with
+// ClientAuthRequest (registering set when it wants to sign up with a code on an Open server). When
+// the key has no account and the server will not create one for it (the mode is not Open, or
+// registering was set, and neither an approved request nor HAYCHAT_ADMIN_PUBLIC_KEY lets it in),
+// the server answers with
 // ServerRegistrationRequired instead of ServerAuthSuccess, sealed like it since protocol 46
 // (#290). The transport is active on both sides, and the session is registering: the only
 // encrypted packets the server accepts are ClientRegister and Ping (a keepalive it never
@@ -506,8 +506,8 @@ inviteCreateRequestIsValid :: proc(request: ClientCreateInvitePayload) -> bool {
 // its permission and guards in the same statement as the change (D4).
 
 // One ClientRegister. codeHash is inviteCodeHash of the parsed code, hasCode false for an
-// empty code (only an Open server accepts that). nickname (owned) is the session's ClientHello
-// name and reason (owned) the applicant's.
+// empty code (only an Open server accepts that). nickname (owned) is the name the session
+// signed in with and reason (owned) the applicant's.
 DatabaseRegisterRequest :: struct {
 	publicKey: IdentityPublicKeyBytes,
 	nickname:  string,

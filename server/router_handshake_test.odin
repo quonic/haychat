@@ -7,7 +7,8 @@ import "core:fmt"
 import "core:strings"
 import "core:testing"
 
-// Transport v5 (protocol 38, #245): what the router refuses before a session has keys.
+// The handshake (protocol 56, #290): what the router refuses before a session has keys, and what it
+// makes of the identity that it opens.
 
 // Reads the next message to the peer as a plaintext ServerProtocolError with this message,
 // followed by the peer's disconnect.
@@ -42,15 +43,11 @@ testMainRouterRefusesMalformedKemKey :: proc(t: ^testing.T) {
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
-	_, identityPublic, identityOK := common.generateIdentityKeyPair()
-	assert(identityOK, "expected a client identity key")
 	ephemeral, ephemeralPublic, ephemeralOK := common.generateKeyExchangeKeyPair()
 	assert(ephemeralOK, "expected a client ephemeral key")
 	defer ecdh.private_key_clear(&ephemeral)
 	hello := common.ClientHello {
 		version                  = common.protocolVersion,
-		nickname                 = "router-tester",
-		clientDeviceKey          = common.DevicePublicKeyBytes(identityPublic),
 		clientEphemeralPublicKey = ephemeralPublic,
 	}
 	for index in 0 ..< len(hello.clientKemPublicKey) {
@@ -74,50 +71,72 @@ testMainRouterRefusesMalformedKemKey :: proc(t: ^testing.T) {
 	)
 }
 
-// The name in a hello has the length of a display name in bytes. What it is as a name is decided
-// after the handshake (databaseExecuteUserIdentityResolution).
+// The name has the length of a display name in bytes. What it is as a name is decided by the
+// database (databaseExecuteUserIdentityResolution). The refusal is sealed: the name is only known
+// once the keys are (protocol 56).
 @(test)
 testMainRouterChecksTheLengthOfTheName :: proc(t: ^testing.T) {
 	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
-	hello := common.ClientHello {
-		version = common.protocolVersion,
+	Name :: struct {
+		text:     string,
+		accepted: bool,
 	}
-	// Past the length, a hello without keys is refused for its key.
-	for index in 0 ..< len(hello.clientKemPublicKey) {
-		hello.clientKemPublicKey[index] = 0xff
-	}
-	names := [?][2]string {
-		{"", "Invalid nickname length"},
-		{"A", "Invalid nickname length"},
-		{"Al", "Invalid key exchange key"},
-		{"李明", "Invalid key exchange key"},
-		{
-			strings.repeat("a", common.NICKNAME_MAX_BYTES, context.temp_allocator),
-			"Invalid key exchange key",
-		},
-		{
-			strings.repeat("a", common.NICKNAME_MAX_BYTES + 1, context.temp_allocator),
-			"Invalid nickname length",
-		},
+	names := [?]Name {
+		{"", false},
+		{"A", false},
+		{"Al", true},
+		{"李明", true},
+		{strings.repeat("a", common.NICKNAME_MAX_BYTES, context.temp_allocator), true},
+		{strings.repeat("a", common.NICKNAME_MAX_BYTES + 1, context.temp_allocator), false},
 	}
 	for name, index in names {
 		peerID := u32(index + 1)
 		h.state.connectedPeers[peerID] = true
 		MainRouterState_setPeerSession(&h.state, peerID, RouterPeerSession_init())
-		hello.nickname = name[0]
-		helloBytes, helloOK := common.buildPacketBytes(.ClientHello, hello)
-		assert(helloOK, "expected ClientHello to encode")
-		defer delete(helloBytes)
-		MainRouterState_handleNetworkDataReceived(
-			&h.pm,
-			&h.state,
-			NetworkDataReceived{peerId = peerID, channel = .Chat, data = helloBytes},
+		signIn := routerTestSignIn(&h, peerID, name.text, expectRefused = !name.accepted)
+		defer common.TransportState_deinit(&signIn.transport)
+		if name.accepted {
+			query := routerPollDatabaseQuery(&h)
+			defer IPC__database_query_request_deinit(query.request)
+			identity, isIdentity := query.request.(common.DatabaseUserIdentityRequest)
+			assert(
+				isIdentity && identity.nickname == name.text,
+				fmt.tprintf("expected the name %q asked for, got %v", name.text, query.request),
+			)
+			continue
+		}
+		send := routerPollNetworkSend(&h)
+		defer delete(send.data)
+		packet, opened := common.openPacketForSession(
+			&signIn.transport,
+			routerHandshakeKeepPacket(send.data),
 		)
-		routerHandshakeExpectRefusal(&h, peerID, name[1])
+		assert(opened, fmt.tprintf("expected a sealed refusal for %q", name.text))
+		defer delete(packet.payload)
+		refusal: common.ProtocolErrorResponse
+		assert(cbor.unmarshal(packet.payload, &refusal) == nil, "expected the error payload")
+		defer delete(refusal.message)
+		assert(
+			packet.messageType == .ServerProtocolError &&
+			refusal.message == "Invalid nickname length",
+			fmt.tprintf("expected %q refused, got %v", name.text, refusal),
+		)
+		assert(routerPollDisconnect(&h).peerId == peerID, "expected the peer disconnected")
+		routerTestExpectNoDatabaseQuery(&h, "expected no account looked up for this name")
 	}
+}
+
+// Decodes a packet whose payload lives as long as the test.
+@(private = "file")
+routerHandshakeKeepPacket :: proc(data: []u8) -> (packet: common.Packet) {
+	assert(
+		cbor.unmarshal(data, &packet, allocator = context.temp_allocator) == nil,
+		"expected a packet",
+	)
+	return packet
 }
 
 // A peer without session keys cannot hand the router more than PRE_AUTH_PACKET_MAX_BYTES; the
@@ -180,37 +199,83 @@ routerHandshakeExpectRefusalSealed :: proc(h: ^RouterTestHarness, peerID: u32) {
 	)
 }
 
+// Hands the router a hello and expects "Unsupported protocol version" and a disconnect.
+@(private = "file")
+routerHandshakeExpectVersionRefusal :: proc(h: ^RouterTestHarness, peerID: u32, hello: $T) {
+	h.state.connectedPeers[peerID] = true
+	MainRouterState_setPeerSession(&h.state, peerID, RouterPeerSession_init())
+	helloBytes, helloOK := common.buildPacketBytes(.ClientHello, hello)
+	assert(helloOK, "expected ClientHello to encode")
+	defer delete(helloBytes)
+	MainRouterState_handleNetworkDataReceived(
+		&h.pm,
+		&h.state,
+		NetworkDataReceived{peerId = peerID, channel = .Chat, data = helloBytes},
+	)
+	routerHandshakeExpectRefusal(h, peerID, "Unsupported protocol version")
+}
+
 // A client of another protocol version is told so readably: neither side has keys then, and the
-// two may not even agree on how to make them (protocol 46, #290). Older and newer alike.
+// two may not even agree on how to make them (protocol 46, #290). Older and newer alike, whatever
+// else is in their hello.
 @(test)
 testMainRouterRefusesAnotherVersionReadably :: proc(t: ^testing.T) {
 	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
-	versions := []common.ProtocolVersion {
-		43, // the last one whose sign-in answer was readable
+	for version, index in ([2]common.ProtocolVersion{
 		common.protocolVersion - 1,
 		common.protocolVersion + 1,
-	}
-	for version, index in versions {
-		peerID := u32(index + 1)
-		h.state.connectedPeers[peerID] = true
-		MainRouterState_setPeerSession(&h.state, peerID, RouterPeerSession_init())
-		hello := common.ClientHello {
-			version  = version,
-			nickname = "router-tester",
-		}
-		helloBytes, helloOK := common.buildPacketBytes(.ClientHello, hello)
-		assert(helloOK, "expected ClientHello to encode")
-		defer delete(helloBytes)
-		MainRouterState_handleNetworkDataReceived(
-			&h.pm,
-			&h.state,
-			NetworkDataReceived{peerId = peerID, channel = .Chat, data = helloBytes},
+	}) {
+		routerHandshakeExpectVersionRefusal(
+			&h,
+			u32(index + 1),
+			common.ClientHello{version = version},
 		)
-		routerHandshakeExpectRefusal(&h, peerID, "Unsupported protocol version")
 	}
+
+	// Protocol 55's hello, with a real ML-KEM key's length (testHelloVersionsAreReadAcrossVersions
+	// in common compares these fields with the bytes of that version).
+	routerHandshakeExpectVersionRefusal(
+		&h,
+		3,
+		struct {
+			version:                  u32,
+			nickname:                 string,
+			clientDeviceKey:          [32]u8,
+			clientEphemeralPublicKey: [32]u8,
+			clientKemPublicKey:       [1184]u8,
+		} {
+			version = 55,
+			nickname = "router-tester",
+			clientDeviceKey = 1,
+			clientEphemeralPublicKey = 2,
+			clientKemPublicKey = 3,
+		},
+	)
+	// The last version whose sign-in answer was readable; it named the key differently.
+	routerHandshakeExpectVersionRefusal(
+		&h,
+		4,
+		struct {
+			version:                 u32,
+			nickname:                string,
+			clientIdentityPublicKey: [32]u8,
+		}{version = 43, nickname = "router-tester", clientIdentityPublicKey = 1},
+	)
+	// One that nobody has written yet, whose keys have another type and size: that must not hide
+	// from its client that it is the version.
+	routerHandshakeExpectVersionRefusal(
+		&h,
+		5,
+		struct {
+			version:                  u32,
+			clientEphemeralPublicKey: string,
+			clientKemPublicKey:       [1568]u8,
+			suites:                   [3]int,
+		}{version = common.protocolVersion + 7, clientEphemeralPublicKey = "x448"},
+	)
 }
 
 // The reason of an unencrypted refusal is logged once per connection (protocol 46, #290): the
@@ -253,8 +318,7 @@ testMainRouterLogsAnUnsealedRefusalOncePerConnection :: proc(t: ^testing.T) {
 		assert(marked(&h, peerID), "expected the refusal marked as logged")
 	}
 	hello := common.ClientHello {
-		version  = common.protocolVersion,
-		nickname = "router-tester",
+		version = common.protocolVersion,
 	}
 	hello.clientKemPublicKey = 0xff
 	helloBytes, helloOK := common.buildPacketBytes(.ClientHello, hello)
@@ -285,36 +349,11 @@ routerTestDropNetworkSend :: proc(h: ^RouterTestHarness) {
 	delete(send.data)
 }
 
-// A ClientAuthRequest whose signature does not verify is refused readably, because the server
-// derives no keys for it, and before the database is asked: the refusal cannot say anything
-// about an account.
-@(test)
-testMainRouterRefusesABadSignatureBeforeItHasKeys :: proc(t: ^testing.T) {
-	routerTestLock(t)
-	h := routerTestHarness_init()
-	defer routerTestHarness_deinit(&h)
-
-	peerID := u32(1)
-	_, identityPublic, identityOK := common.generateIdentityKeyPair()
-	assert(identityOK, "expected a client identity key")
-	session := RouterPeerSession_init()
-	session.clientNickname = strings.clone("router-tester")
-	session.clientIdentityPublicKey = identityPublic
-	session.transport.phase = .AwaitingChallengeResponse
-	MainRouterState_setPeerSession(&h.state, peerID, session)
-	authBytes, authOK := common.buildPacketBytes(
-		.ClientAuthRequest,
-		common.ClientAuthRequestPayload{},
-	)
-	assert(authOK, "expected ClientAuthRequest to encode")
-	defer delete(authBytes)
-	MainRouterState_handleNetworkDataReceived(
-		&h.pm,
-		&h.state,
-		NetworkDataReceived{peerId = peerID, channel = .Chat, data = authBytes},
-	)
-
-	send := routerPollNetworkSend(&h)
+// Reads a readable ServerAuthFailure with this message, the disconnect after it, and nothing for
+// the database; the session is left without keys and without a second try.
+@(private = "file")
+routerHandshakeExpectAuthFailure :: proc(h: ^RouterTestHarness, peerID: u32, expected: string) {
+	send := routerPollNetworkSend(h)
 	defer delete(send.data)
 	packet := routerDecodePacketBytes(send.data)
 	defer delete(packet.payload)
@@ -326,14 +365,136 @@ testMainRouterRefusesABadSignatureBeforeItHasKeys :: proc(t: ^testing.T) {
 	assert(cbor.unmarshal(packet.payload, &failure) == nil, "expected the failure payload")
 	defer delete(failure.message)
 	assert(
-		failure.message == "invalid client auth signature",
-		fmt.tprintf("expected the signature refused, got %q", failure.message),
+		failure.message == expected,
+		fmt.tprintf("expected the refusal %q, got %q", expected, failure.message),
 	)
-	assert(routerPollDisconnect(&h).peerId == peerID, "expected the peer disconnected")
-	routerTestExpectNoDatabaseQuery(&h, "expected no account looked up for a bad signature")
-	stored, _ := MainRouterState_getPeerSession(&h.state, peerID)
+	assert(routerPollDisconnect(h).peerId == peerID, "expected the peer disconnected")
+	routerTestExpectNoDatabaseQuery(h, "expected no account looked up")
+	stored := h.state.peerSessions[peerID]
+	zero: common.ServerHandshake
 	assert(
-		!common.TransportState_hasKeys(&stored.transport),
-		"expected no keys for a bad signature",
+		!common.TransportState_hasKeys(&stored.transport) &&
+		stored.transport.phase == .Failed &&
+		stored.handshake == zero &&
+		stored.clientNickname == "" &&
+		stored.clientIdentityPublicKey == {} &&
+		stored.clientDeviceKey == {},
+		"expected no keys, no handshake and nobody's name from a refused identity",
+	)
+}
+
+// A ClientAuthRequest that does not open, or whose device did not sign it, is refused readably,
+// because the session has no keys, and before the database is asked: the refusal cannot say
+// anything about an account. It is also the only one a hello gets.
+@(test)
+testMainRouterRefusesABadIdentityBeforeItHasKeys :: proc(t: ^testing.T) {
+	routerTestLock(t)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	private, public, identityOK := common.generateIdentityKeyPair()
+	otherPrivate, _, otherOK := common.generateIdentityKeyPair()
+	assert(identityOK && otherOK, "expected client identity keys")
+	identity := common.ClientIdentityPayload {
+		nickname = "router-tester",
+		clientDeviceKey = common.DevicePublicKeyBytes(public),
+		claims = {accountKey = public},
+	}
+
+	connect :: proc(h: ^RouterTestHarness, peerID: u32) -> ^RouterTestHello {
+		h.state.connectedPeers[peerID] = true
+		MainRouterState_setPeerSession(&h.state, peerID, RouterPeerSession_init())
+		return routerTestHello(h, peerID)
+	}
+
+	// Somebody without the session's keys.
+	client := connect(&h, 1)
+	defer RouterTestHello_delete(client)
+	routerTestSendAuthRequest(&h, 1, {})
+	routerHandshakeExpectAuthFailure(&h, 1, "the client's identity does not open")
+	// The good one comes too late: it would open, had there not been a first.
+	late := routerTestSendIdentity(&h, 1, client, private, identity)
+	defer common.TransportState_deinit(&late)
+	routerHandshakeExpectRefusal(&h, 1, "Unexpected ClientAuthRequest")
+	routerTestExpectNoDatabaseQuery(&h, "expected no second try for a hello")
+
+	// The keys are right and the device is somebody else's.
+	thief := connect(&h, 2)
+	defer RouterTestHello_delete(thief)
+	thiefTransport := routerTestSendIdentity(&h, 2, thief, otherPrivate, identity)
+	defer common.TransportState_deinit(&thiefTransport)
+	routerHandshakeExpectAuthFailure(&h, 2, "invalid client auth signature")
+
+	// A recorded sign-in, to a new connection that repeats its hello: the server's half is new.
+	recorded := connect(&h, 3)
+	defer RouterTestHello_delete(recorded)
+	hello := recorded.hello
+	request, keys, sealOK := common.answerServerHello(
+		recorded.verified,
+		&recorded.ephemeral,
+		&recorded.kem,
+		private,
+		identity,
+	)
+	assert(sealOK, "expected the client to seal its identity")
+	common.DirectionalTransportKeys_wipe(&keys)
+	h.state.connectedPeers[4] = true
+	MainRouterState_setPeerSession(&h.state, 4, RouterPeerSession_init())
+	helloBytes, helloOK := common.buildPacketBytes(.ClientHello, hello)
+	assert(helloOK, "expected ClientHello to encode")
+	defer delete(helloBytes)
+	MainRouterState_handleNetworkDataReceived(
+		&h.pm,
+		&h.state,
+		NetworkDataReceived{peerId = 4, channel = .Chat, data = helloBytes},
+	)
+	routerTestDropNetworkSend(&h)
+	routerTestSendAuthRequest(&h, 4, request)
+	routerHandshakeExpectAuthFailure(&h, 4, "the client's identity does not open")
+}
+
+// Until the client says who it is, the session is nobody's, and nothing the server keeps for it
+// could say more. Afterwards nothing of the handshake is left.
+@(test)
+testMainRouterKnowsNobodyBeforeTheIdentity :: proc(t: ^testing.T) {
+	routerTestLock(t)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	h.state.connectedPeers[1] = true
+	MainRouterState_setPeerSession(&h.state, 1, RouterPeerSession_init())
+	client := routerTestHello(&h, 1)
+	defer RouterTestHello_delete(client)
+	private, public, identityOK := common.generateIdentityKeyPair()
+	assert(identityOK, "expected a client identity key")
+
+	before := h.state.peerSessions[1]
+	zero: common.ServerHandshake
+	assert(
+		before.transport.phase == .AwaitingClientIdentity &&
+		before.handshake != zero &&
+		before.clientNickname == "" &&
+		before.clientDeviceKey == {} &&
+		before.clientIdentityPublicKey == {},
+		"expected nobody's name before the identity",
+	)
+	transport := routerTestSendIdentity(
+		&h,
+		1,
+		client,
+		private,
+		common.ClientIdentityPayload {
+			nickname = "router-tester",
+			clientDeviceKey = common.DevicePublicKeyBytes(public),
+			claims = {accountKey = public},
+		},
+	)
+	defer common.TransportState_deinit(&transport)
+	query := routerPollDatabaseQuery(&h)
+	IPC__database_query_request_deinit(query.request)
+	after := h.state.peerSessions[1]
+	assert(
+		after.handshake == zero &&
+		after.clientNickname == "router-tester" &&
+		after.clientIdentityPublicKey == public,
+		"expected the identity in the session and nothing of the handshake",
 	)
 }
