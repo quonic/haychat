@@ -277,7 +277,8 @@ is under it.
 The gate still needs two loud frames in a row to open. The first of them is now kept, as it comes
 out of echo cancellation and noise suppression, and sent just before the second one. It is never a
 frame from before a mute ended or before the push-to-talk key went down, because those start the
-attack over.
+attack over, also when they come and go between two frames. After a stall of the microphone it is
+left out when it is more than 100 ms old.
 
 Measured on 2026-12-30 on the same host (PipeWire 1.6.12, quantum 2048, min-quantum 1024), a
 private server on loopback, the defaults of the kit, both clients of the same build, runs of both
@@ -303,8 +304,9 @@ builds in turn:
 The two frames leave together, so the first one comes 20 ms later than its place in the stream. The
 listener's jitter buffer sees that by the second one's arrival. It counts its pre-roll from that one
 and leaves the first one out of its jitter estimate. Without that, two more runs had the spurts
-start at 159.8 / 167.2 ms, 20 ms later. A listener with an older client hears it like that; nothing
-else changes for them.
+start at 159.8 / 167.2 ms, 20 ms later. A listener with an older client hears it like that, and
+their jitter estimate rises by 1.1 to 1.4 ms, which can add a frame of depth on a path that is
+already unsteady.
 
 ## Late Frames
 

@@ -725,6 +725,7 @@ VoiceLookBackPackets :: struct {
 	count:     int,
 	sequences: [VOICE_LOOK_BACK_TEST_PACKETS]u32,
 	lengths:   [VOICE_LOOK_BACK_TEST_PACKETS]int,
+	flags:     [VOICE_LOOK_BACK_TEST_PACKETS]u8,
 	data:      [VOICE_LOOK_BACK_TEST_PACKETS][common.VOICE_OPUS_MAX_BYTES]u8,
 }
 
@@ -733,6 +734,7 @@ voiceLookBackOnOutbound :: proc(userdata: rawptr, frame: VoiceOutboundFrame) {
 	packets := (^VoiceLookBackPackets)(userdata)
 	assert(packets.count < VOICE_LOOK_BACK_TEST_PACKETS, "more packets than expected")
 	packets.sequences[packets.count] = frame.frameSequence
+	packets.flags[packets.count] = frame.flags
 	packets.lengths[packets.count] = copy(packets.data[packets.count][:], frame.opus)
 	packets.count += 1
 }
@@ -871,6 +873,96 @@ testVoiceEngineNeverLooksBackPastAMuteOrTheKey :: proc(t: ^testing.T) {
 		slice.equal(sent, []u32{2, 3, 7, 10}),
 		fmt.tprintf("expected only 2, 3, 7 and 10 to be sent, got %v", sent),
 	)
+}
+
+// The same when the mute or the change of mode came and went between two frames, where the gate
+// sees neither, and when the capture stalled between the two loud frames (#35). An open gate goes
+// on: its spurt keeps the hangover and the end-of-spurt frame.
+@(test)
+testVoiceEngineDropsTheHeldFrameOfABrokenAttack :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	Interruption :: enum {
+		None,
+		Mute,
+		Unmute,
+		OtherMode,
+		SameMode,
+		ShortStall,
+		Stall,
+	}
+	interrupt :: proc(engine: ^VoiceEngine, how: Interruption) {
+		switch how {
+		case .None:
+		case .Mute:
+			VoiceEngine_setMuted(engine, true)
+			VoiceEngine_setMuted(engine, false)
+		case .Unmute:
+			VoiceEngine_setMuted(engine, false)
+		case .OtherMode:
+			VoiceEngine_setGateMode(engine, .PushToTalk)
+			VoiceEngine_setGateMode(engine, .VoiceActivity)
+		case .SameMode:
+			VoiceEngine_setGateMode(engine, .VoiceActivity)
+		case .ShortStall:
+			engine.mediaClockMS += VOICE_LOOK_BACK_MAX_AGE_MS - VOICE_FRAME_MS
+		case .Stall:
+			engine.mediaClockMS += VOICE_LOOK_BACK_MAX_AGE_MS
+		}
+	}
+	cases := [Interruption][]u32 {
+		.None       = {0, 1, 2},
+		.Mute       = {1, 2},
+		.Unmute     = {0, 1, 2},
+		.OtherMode  = {1, 2},
+		.SameMode   = {0, 1, 2},
+		.ShortStall = {0, 1, 2},
+		.Stall      = {1, 2},
+	}
+	for expected, how in cases {
+		packets := new(VoiceLookBackPackets)
+		defer free(packets)
+		engine := VoiceEngine_create(
+			{
+				source = {kind = .Tone, toneHz = 440},
+				sink = {kind = .Null},
+				unpaced = true,
+				onOutbound = voiceLookBackOnOutbound,
+				outboundUserdata = packets,
+			},
+		)
+		defer VoiceEngine_destroy(engine)
+		assert(VoiceEngine_open(engine), VoiceEngine_lastError(engine))
+		VoiceEngine_step(engine)
+		interrupt(engine, how)
+		VoiceEngine_step(engine)
+		VoiceEngine_step(engine)
+		sent := packets.sequences[:packets.count]
+		assert(
+			slice.equal(sent, expected),
+			fmt.tprintf("%v: expected %v to be sent, got %v", how, expected, sent),
+		)
+		stats := VoiceEngine_snapshot(engine).stats
+		assert(
+			stats.framesSent + stats.framesGated == 3,
+			fmt.tprintf("%v: expected every frame counted once, got %v", how, stats),
+		)
+
+		// Now the gate is open: the same between two frames of the hangover changes nothing.
+		VoiceEngine_setVADThreshold(engine, 0)
+		for step in 0 ..< VOICE_VAD_HANGOVER_FRAMES + 5 {
+			if step == 3 {
+				interrupt(engine, how)
+			}
+			VoiceEngine_step(engine)
+		}
+		assert(
+			packets.count == len(expected) + VOICE_VAD_HANGOVER_FRAMES &&
+			packets.flags[packets.count - 1] & common.VOICE_FRAME_FLAG_END_OF_SPURT != 0,
+			fmt.tprintf("%v: expected the whole hangover, got %d", how, packets.count),
+		)
+	}
 }
 
 // Everything that adds to a speaker's delay is counted, so dev/voice-proof.sh can account for it

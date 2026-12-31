@@ -56,7 +56,7 @@ VoiceGateResult :: struct {
 	// Send the frame before this one first: it was the first loud one, held back until the
 	// second one opened the gate (#35). Only voice activity sets it, and the frames of an attack
 	// follow each other unmuted and in that mode, so what was said before a mute ended or before
-	// the push-to-talk key went down never gets out this way.
+	// the push-to-talk key went down never gets out this way (VoiceGate_restartAttack).
 	lookBack:   bool,
 	// This is the last frame of the talk spurt; it carries common.VOICE_FRAME_FLAG_END_OF_SPURT.
 	endOfSpurt: bool,
@@ -119,6 +119,14 @@ VoiceGate_update :: proc(gate: ^VoiceGate, input: VoiceGateInput) -> VoiceGateRe
 		return {transmit = true}
 	}
 	return {}
+}
+
+// VoiceGate_restartAttack makes voice activity count loud frames from the next one on. The engine
+// calls it for a mute or a change of mode that came and went between two frames, which
+// VoiceGate_update never sees. An open gate stays as it is, so a spurt keeps its hangover and its
+// end-of-spurt frame.
+VoiceGate_restartAttack :: proc(gate: ^VoiceGate) {
+	gate.aboveCount = 0
 }
 
 // voiceFrameLevelDB is the frame's RMS level in dBFS, floored at VOICE_LEVEL_FLOOR_DB.

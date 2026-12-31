@@ -127,6 +127,44 @@ testVoiceEngineSealsTheFrameBeforeTheOpeningOne :: proc(t: ^testing.T) {
 	}
 }
 
+// The send key changes between the first loud frame and the one that opens the gate (#35): both go
+// out under the new one, and without a key neither does.
+@(test)
+testVoiceEngineSealsTheHeldFrameWithTheKeyOfItsSending :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	for cleared in ([]bool{false, true}) {
+		outbound := VoiceE2EETestOutbound {
+			allSealed = true,
+		}
+		defer delete(outbound.lengths)
+		engine := voiceE2EETestEngine(&outbound)
+		defer VoiceEngine_destroy(engine)
+		VoiceEngine_setGateMode(engine, .VoiceActivity)
+		VoiceEngine_setSendKey(engine, voiceE2EETestKey(0, 1))
+		// The listener has only the new key, so a frame under the old one would not open.
+		VoiceEngine_setSpeakerKeys(engine, VOICE_LOOPBACK_USER_ID, voiceE2EETestKey(1, 2), {})
+		voiceE2EETestSteps(engine, 1)
+		if cleared {
+			VoiceEngine_clearSendKey(engine)
+		} else {
+			VoiceEngine_setSendKey(engine, voiceE2EETestKey(1, 2))
+		}
+		voiceE2EETestSteps(engine, 1)
+		stats := VoiceEngine_snapshot(engine).stats.e2ee
+		sent := cleared ? 0 : 2
+		assert(
+			outbound.count == sent &&
+			outbound.allSealed &&
+			!outbound.sequenceBack &&
+			stats.framesSealed == u64(sent) &&
+			stats.framesOpened == u64(sent),
+			fmt.tprintf("cleared %v: expected %d frames, got %v %v", cleared, sent, outbound, stats),
+		)
+	}
+}
+
 @(test)
 testVoiceEngineSealsAndOpensWithItsKeyTable :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) {

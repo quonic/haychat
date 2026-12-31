@@ -950,6 +950,54 @@ testJitterBufferPlaysASpurtWithLookBackAsEarly :: proc(t: ^testing.T) {
 	assert(withCalls == calls, fmt.tprintf("expected %d calls, got %d", calls, withCalls))
 }
 
+// The next talk may start while the end of the one before still waits in the buffer, right after
+// its last frame or one later. Its first two frames come at once too, and that must not count as
+// jitter either. Nothing moves: every frame plays as long after its place in the stream as before.
+@(test)
+testJitterBufferLeavesALookBackDuringASpurtOut :: proc(t: ^testing.T) {
+	SPURT :: 8
+	for pause in ([]u32{0, 1}) {
+		jb: JitterBuffer
+		JitterBuffer_init(&jb)
+		sequence := u32(1000)
+		played := 0
+		next :: proc(jb: ^JitterBuffer, played: ^int, now: u32) {
+			output := JitterBuffer_next(jb)
+			assert(
+				output.sequence == now - JITTER_DEFAULT_DEPTH,
+				fmt.tprintf("at %d: expected no shift, got %d", now, output.sequence),
+			)
+			assert(output.action == .Silence || output.action == .Decode, "expected no loss")
+			if output.action == .Decode {
+				played^ += 1
+			}
+		}
+		for spurt in 0 ..< 20 {
+			if spurt > 0 {
+				// The first frame, held back until the second one's time.
+				next(&jb, &played, sequence)
+				_ = jitterPush(&jb, sequence, 0, f64(sequence + 1) * VOICE_FRAME_MS)
+				sequence += 1
+			}
+			for frame in 0 ..< SPURT {
+				flags := frame == SPURT - 1 ? u8(common.VOICE_FRAME_FLAG_END_OF_SPURT) : 0
+				_ = jitterPush(&jb, sequence, flags)
+				next(&jb, &played, sequence)
+				sequence += 1
+			}
+			for _ in 0 ..< pause {
+				next(&jb, &played, sequence)
+				sequence += 1
+			}
+		}
+		assert(
+			jb.jitterMS == 0 && jb.stats.late == 0 && jb.inSpurt,
+			fmt.tprintf("pause %d: expected no jitter, got %v, %v", pause, jb.jitterMS, jb.stats),
+		)
+		assert(played > 19 * SPURT, "expected the frames to play")
+	}
+}
+
 // The same without a look-back: a first frame that was a little late, or whose follower came first,
 // keeps the whole pre-roll.
 @(test)

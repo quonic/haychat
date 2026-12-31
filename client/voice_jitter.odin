@@ -121,6 +121,8 @@ JitterBuffer :: struct {
 	// The earliest sequence of this spurt known so far; positions before it are pre-roll.
 	spurtStartSeq: u32,
 	newestSeq:     u32,
+	// Whether that one ended its talk spurt (END_OF_SPURT).
+	newestEnds:    bool,
 	// The last sequence played in an ended spurt, so stragglers from it are dropped as late.
 	hasLastPlayed: bool,
 	lastPlayedSeq: u32,
@@ -138,9 +140,11 @@ JitterBuffer :: struct {
 	delayNeeded:   bool,
 	delaySpare:    bool,
 	using arrivals: JitterArrivals,
-	// Whether only the first frame of the spurt has come so far, when it came, and what was
-	// measured before it (JitterBuffer_noteSecondFrame).
+	// Whether only the first frame of a spurt has come so far, which one it is, whether it started
+	// the pre-roll, when it came, and what was measured before it (JitterBuffer_noteSecondFrame).
 	firstAlone:     bool,
+	firstSeq:       u32,
+	firstPreroll:   bool,
 	firstArrivalMS: f64,
 	beforeFirst:    JitterArrivals,
 	stats:          JitterStats,
@@ -175,6 +179,20 @@ JitterBuffer_startPeriod :: proc(jb: ^JitterBuffer) {
 }
 
 @(private = "file")
+JitterBuffer_noteFirstFrame :: proc(
+	jb: ^JitterBuffer,
+	sequence: u32,
+	arrivalMS: f64,
+	preroll: bool,
+) {
+	jb.firstAlone = true
+	jb.firstSeq = sequence
+	jb.firstPreroll = preroll
+	jb.firstArrivalMS = arrivalMS
+	jb.beforeFirst = jb.arrivals
+}
+
+@(private = "file")
 JitterBuffer_startSpurt :: proc(jb: ^JitterBuffer, sequence: u32, arrivalMS: f64) {
 	JitterBuffer_clearSlots(jb)
 	// The depth only changes here, between spurts, so a running spurt never jumps.
@@ -185,13 +203,12 @@ JitterBuffer_startSpurt :: proc(jb: ^JitterBuffer, sequence: u32, arrivalMS: f64
 	jb.playoutSeq = sequence - u32(jb.targetDepth)
 	jb.spurtStartSeq = sequence
 	jb.newestSeq = sequence
+	jb.newestEnds = false
 	jb.plcRun = 0
 	jb.gapRun = 0
 	jb.held = 0
 	jb.heldRun = 0
-	jb.firstAlone = true
-	jb.firstArrivalMS = arrivalMS
-	jb.beforeFirst = jb.arrivals
+	JitterBuffer_noteFirstFrame(jb, sequence, arrivalMS, true)
 	JitterBuffer_startPeriod(jb)
 	jb.stats.spurts += 1
 }
@@ -200,7 +217,8 @@ JitterBuffer_startSpurt :: proc(jb: ^JitterBuffer, sequence: u32, arrivalMS: f64
 // the sender's gate (JITTER_LOOK_BACK_MIN_MS). Then it is no measure of the path: the pre-roll
 // counts from the second frame, so the spurt plays no later than without the first one, and the
 // jitter estimate leaves its arrival out. Otherwise every spurt would play 20 ms later, and short
-// ones would raise the depth.
+// ones would raise the depth. A spurt that came while the one before still played has no pre-roll
+// of its own (JitterBuffer_endSpurt), so there only the estimate is put right.
 @(private = "file")
 JitterBuffer_noteSecondFrame :: proc(jb: ^JitterBuffer, sequence: u32, arrivalMS: f64) {
 	if !jb.firstAlone {
@@ -208,11 +226,11 @@ JitterBuffer_noteSecondFrame :: proc(jb: ^JitterBuffer, sequence: u32, arrivalMS
 	}
 	jb.firstAlone = false
 	early := jb.firstArrivalMS + VOICE_FRAME_MS - arrivalMS
-	if sequence != jb.spurtStartSeq + 1 || early <= JITTER_LOOK_BACK_MIN_MS {
+	if sequence != jb.firstSeq + 1 || early <= JITTER_LOOK_BACK_MIN_MS {
 		return
 	}
 	jb.arrivals = jb.beforeFirst
-	if voiceSequenceDiff(jb.playoutSeq, jb.spurtStartSeq) < 0 {
+	if jb.firstPreroll && voiceSequenceDiff(jb.playoutSeq, jb.spurtStartSeq) < 0 {
 		jb.playoutSeq += 1
 	}
 }
@@ -317,16 +335,21 @@ JitterBuffer_push :: proc(
 		jb.stats.duplicates += 1
 		return false
 	}
-	if sequence != jb.spurtStartSeq {
+	if sequence != jb.firstSeq {
 		JitterBuffer_noteSecondFrame(jb, sequence, arrivalMS)
+	}
+	newer := voiceSequenceDiff(sequence, jb.newestSeq)
+	if newer > 0 && jb.newestEnds {
+		JitterBuffer_noteFirstFrame(jb, sequence, arrivalMS, false)
 	}
 	slot.used = true
 	slot.sequence = sequence
 	slot.flags = flags
 	slot.arrivalMS = arrivalMS
 	slot.length = copy(slot.data[:], opus)
-	if voiceSequenceDiff(sequence, jb.newestSeq) > 0 {
+	if newer >= 0 {
 		jb.newestSeq = sequence
+		jb.newestEnds = flags & common.VOICE_FRAME_FLAG_END_OF_SPURT != 0
 	}
 	if voiceSequenceDiff(sequence, jb.spurtStartSeq) < 0 {
 		jb.spurtStartSeq = sequence
