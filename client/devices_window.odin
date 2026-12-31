@@ -209,7 +209,11 @@ State_deviceKeyHint :: proc(state: ^State, deviceKey: common.DevicePublicKeyByte
 	if state.config.lockedKey == {} {
 		return ""
 	}
-	switch Config_deviceKeyProtection(state.config, deviceKey) {
+	protection := Config_deviceKeyProtection(state.config, deviceKey)
+	if protection != .Protected && !State_sharesServer(state, deviceKey) {
+		return "It is on none of this computer's servers. Look there whether it has the passphrase."
+	}
+	switch protection {
 	case .Protected:
 	case .OlderPassphrase:
 		return "Your passphrase from before still opens this account's key there. Start HayChat there once."

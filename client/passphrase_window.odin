@@ -479,8 +479,22 @@ State_forgetOlderKeyBackups :: proc(state: ^State) {
 	State_saveConfig(state)
 }
 
-// The account's other computers that, as far as this one knows, do not have the passphrase of now.
-// In the front of buffer.
+// Whether another of the account's computers was seen on a server that this one is on too: then the
+// two can tell each other something. If not, this one does not hear whether that has the
+// passphrase, though a third computer may have given it the locked key.
+State_sharesServer :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) -> bool {
+	accountKey, _ := common.identityPublicKeyFromHex(state.config.public_key)
+	for &e2ee in state.e2ee {
+		pin := KeyStore_pinOfAccount(&e2ee.store, accountKey)
+		if pin != nil && KeyPin_bundle(pin, deviceKey) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// The account's other computers that, as far as this one knows, do not have the passphrase of now,
+// and that would tell it if they had. In the front of buffer.
 State_unprotectedDevices :: proc(
 	state: ^State,
 	buffer: ^[common.DEVICES_ACTIVE_MAX]common.DeviceEntry,
@@ -493,7 +507,8 @@ State_unprotectedDevices :: proc(
 	count := 0
 	for device in devices {
 		if device.deviceKey != own &&
-		   Config_deviceKeyProtection(state.config, device.deviceKey) != .Protected {
+		   Config_deviceKeyProtection(state.config, device.deviceKey) != .Protected &&
+		   State_sharesServer(state, device.deviceKey) {
 			devices[count] = device
 			count += 1
 		}

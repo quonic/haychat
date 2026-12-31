@@ -167,6 +167,16 @@ testComputersWithoutThePassphraseAreNamed :: proc(t: ^testing.T) {
 	state := &test.state
 	assert(State_nameDevice(state, laptop.key, "Old laptop"), "expected a name")
 	lock(&test, 2 * ACCOUNT_PASSPHRASE_ELSEWHERE_SECONDS)
+	// One that no server of this computer has seen cannot say whether it has the passphrase.
+	expectNotice(t, &test, .None)
+	for row in buildDeviceRows(state) {
+		isUnknown := strings.contains(row.hint, "on none of this computer's servers")
+		testing.expect_value(t, isUnknown, !row.isThis)
+	}
+	accountKey, _ := common.identityPublicKeyFromHex(state.config.public_key)
+	pin := KeyPin_init(SELF, accountKey, 1)
+	append(&pin.bundles, KeyPinBundle{deviceKey = laptop.key}, KeyPinBundle{deviceKey = phone.key})
+	KeyStore_setPin(&State_e2eeServer(state, SERVER).store, pin)
 	expectNotice(t, &test, .Elsewhere)
 	title := State_ownDeviceNotice(state).title
 	testing.expect(t, strings.contains(title, "2 of your computers"), title)
