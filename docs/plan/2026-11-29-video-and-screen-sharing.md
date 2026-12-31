@@ -423,7 +423,7 @@ it). Screen frames come as BGRA (DXGI, X11) or as whatever PipeWire negotiates (
 | `file:PATH` | V3 | Raw I420 frames of a given size, looped. |
 | `camera[:NAME]` | V6 | SDL3 camera API (`SDL.Init` with `.CAMERA` on demand). Device list and permission state for the UI. |
 | `screen:portal` | V7 | Wayland: xdg-desktop-portal ScreenCast over D-Bus (the `client/hotkey` D-Bus loader is reused), then the PipeWire stream (a C part in the native wrapper or its own Linux-only wrapper, since PipeWire's SPA pod API is macro-heavy). The portal's own picker offers monitors and windows; the cursor is embedded. The restore token is kept per server in the profile. |
-| `screen:x11[:DISPLAY_INDEX]` | V7 | X11: XShm on the root window, the monitor's rectangle from SDL's display bounds. libXext loaded at runtime. |
+| `screen:x11[:DISPLAY_INDEX]` | V7 | X11: XShm on the root window, the monitor's rectangle from SDL's display bounds, followed through mode changes with RandR (#235). libXext and libXrandr loaded at runtime. |
 | `screen:dxgi[:DISPLAY_INDEX]` | V8 | Windows: DXGI Desktop Duplication (`vendor:directx/dxgi`, `d3d11`), the staging texture read back as BGRA, the cursor drawn in from the pointer shape. |
 
 ### 8.3 State and actions

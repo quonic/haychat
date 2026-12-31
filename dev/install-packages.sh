@@ -56,10 +56,12 @@ build_packages=(
 	# Screen sharing on Linux (#210): deploy/build-linux-screencast.sh builds HayChat's
 	# PipeWire wrapper (libhaychat-screencast.so, loaded at runtime by client/screencast)
 	# against libpipewire-0.3, and the X11 capture tests read the Xvfb root window through
-	# MIT-SHM (libXext) with the cursor from XFixes (libXfixes), both loaded at runtime.
+	# MIT-SHM (libXext) with the cursor from XFixes (libXfixes), and change its mode with RandR
+	# (libXrandr), all loaded at runtime.
 	pipewire-devel
 	libXext
 	libXfixes
+	libXrandr
 	libX11-devel
 	# Pictures (#142): the picture decoder loads libwebp.so.7 at runtime; its tests need it.
 	# Not libwebp-devel: nothing links it.
