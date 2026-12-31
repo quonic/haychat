@@ -345,6 +345,8 @@ testWhatTheFirstComputerSaidFollowsItsKey :: proc(t: ^testing.T) {
 	assert(marked, "expected the contact marked as verified")
 	account := desktop.device.key
 	assert(State_nameDevice(&desktop.state, account, "Desktop"), "expected a name")
+	assert(State_nameDevice(&desktop.state, tablet.device.key, "Slate"), "expected a name")
+	addedOn := messageDeviceDate(net.account.devices[0].addedAt)
 	OwnTestNet_run(&net, 60 * SECOND)
 	// As if it had come a day ago.
 	since := e2eeNowUnix() - 86_400
@@ -398,11 +400,22 @@ testWhatTheFirstComputerSaidFollowsItsKey :: proc(t: ^testing.T) {
 		title, from := Config_deviceNameFrom(computer.state.config, desktop.device.key)
 		testing.expectf(t, title == "Desktop", "%s: %q", name, title)
 		testing.expectf(t, from == desktop.device.key, "%s: named by %v", name, from)
-		testing.expect_value(t, len(computer.state.config.told_device_names), 1)
+		testing.expect_value(t, len(computer.state.config.told_device_names), 2)
 	}
 	for computer in net.computers {
 		check(t, &net, computer, since)
 	}
+
+	// The user has named nothing on the laptop, which says who called the tablet so: the computer
+	// that is on the list for as long as the account, and not since it has its new key.
+	named := false
+	for row in buildDeviceRows(&laptop.state) {
+		if row.deviceKey == tablet.device.key {
+			named = strings.contains(row.about, fmt.tprintf("the computer added on %s", addedOn))
+			testing.expect(t, named, row.about)
+		}
+	}
+	testing.expect(t, named, "expected the tablet's row")
 
 	// The desktop's file goes on: a start says nothing again.
 	own := &desktop.state.ownMessages
