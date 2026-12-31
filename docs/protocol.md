@@ -1887,11 +1887,11 @@ history pages, in the conversation list, in edit histories and in
 signed. An empty `ownWrap` means that there is none for this device, or that the message is from
 before protocol 54: those stay in one piece, and `envelope` has all of it.
 
-**Older keys.** With `ClientHeldKeys{keyIds}` (274, at most 16, no answer, until the session ends) a
-device names older encryption keys of its account that it still has, for instance from a key backup.
-For a message without a wrap for the device itself the server then hands it the one for such a key,
-and since protocol 55 for a room key and a voice key too.
-It is of no use without the key, so claiming one gains nothing. No client sends it yet.
+**Older keys.** With `ClientHeldKeys{keyIds}` (274, at most 128, no answer, until the session ends)
+a device names older encryption keys of its account that it still has, for instance from a key
+backup. A client sends it before it asks for messages. For a message without a wrap for the device
+itself the server then hands it the one for such a key, and since protocol 55 for a room key and a
+voice key too. It is of no use without the key, so claiming one gains nothing.
 
 **Reports.** A [report](#message-reports-protocol-48) carries the `signer` too, and the handler's
 client checks with its own pin which device signed. A device that has been removed by now is named

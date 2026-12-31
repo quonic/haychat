@@ -1,11 +1,12 @@
 # HayChat: several devices per account (2026-12-24)
 
-> **Status (2026-12-24).** Design for #86, revised after three reviews. **Built: MD1 to MD4.** MD1
+> **Status (2026-12-30).** Design for #86, revised after three reviews. **Built: MD1 to MD4, and of
+> MD5 everything below the window** (sections 10 and 12.1, no change of the protocol). MD1
 > is the formats and rules in `common/`, MD2 the server and the sign-in (sections 5.3, 5.5, 5.6, 6
 > and 10.1, protocol 50), MD3 the messages (sections 5.4, 5.5, 7.2 and 18.4, protocol 54), and MD4
 > rooms and voice (sections 7.1, 8 and 18.2, protocol 55). **Nobody can use a second computer yet:**
-> the server refuses every device list until MD5 (D36). MD5 and MD6 are not started. **Section 19
-> says what is there and what is missing.**
+> the server refuses every device list until the second part of MD5 (D36). MD6 is not started.
+> **Section 19 says what is there and what is missing.**
 >
 > **No question is open:** the maintainer has answered the last seven, and section 15.3 records the
 > answers. Two things were decided earlier: several devices come before the weekly key change
@@ -967,8 +968,7 @@ CREATE UNIQUE INDEX user_encryption_keys_named ON user_encryption_keys (user_id,
 - **Before MD5 there is nothing to store** (D36). MD2 to MD4 build all this, but the server refuses
   every list with "Not supported yet" until the protocol version of MD5. One constant decides it:
   `DEVICE_LISTS_ENABLED :: #config(HAYCHAT_TEST_DEVICE_LISTS, false)`. The tests and the live proof
-  build with it on, and `check.sh` fails if a normal build before MD5 has it, as it does for
-  `HAYCHAT_TEST_SWEEP` today. So no message can go to a second device before every part knows
+  build with it on, and a test fails if a normal build before MD5 has it. So no message can go to a second device before every part knows
   devices, and MD1 to MD4 can be merged one by one.
 - **Two rules that PR #279's restored backups depend on** (its section 9). Both are part of this
   plan, from MD2 on:
@@ -1942,6 +1942,74 @@ no active device, it offers a third button: "**Add this computer again**". It as
 passphrase, makes a new device key and new encryption keys, and signs a list with them. In MD5,
 before there are passphrases, it needs none.
 
+### 12.1 What building MD5 settled
+
+Points that sections 5.6 and 10 to 12 leave open or that turned out differently.
+
+**What the profile keeps, and in which order it is written**
+
+- **Everything about the account's devices is in `config.json`:** this computer's device key, its
+  current encryption key and the older ones that only open, the account's newest lists, and
+  `own_devices`. So a change of keys and lists is one write. The new file is flushed first and only
+  then used, in this order: copy, change, write, take over, tell the servers which older keys there
+  are, publish the list and the bundle together. A client that ends anywhere in between starts
+  either without the change or with all of it (`testAClientThatEndsInAChangeGoesOn` stops it after
+  every step of the write).
+- **The current encryption key is always newer than every removal in the profile's lists.** A list
+  with a removal and the new key are in one write, wherever the list came from. If the profile
+  cannot be written, nothing is published until it can, because a bundle that names the removal and
+  has the old key would be a lie.
+- **`own_devices` are the devices that the user knows of,** with the names given to them. An active
+  device on the list that is not among them is what "A device was added to your account" is about,
+  and **It was me** adds it. If this very computer is missing there, it became a device by itself
+  and says so.
+- **A server that is not connected** gets the list with its next session, as the exchange of lists
+  has done since MD2.
+
+**Copies (10.2)**
+
+- **By itself or with a question:** a profile whose device key is still the account key becomes a
+  device by itself. That can happen only once. Every other one asks.
+- **No, this is the only one** takes the server's number as this computer's own and ends the
+  question for this server for 30 days. After the second sign (an older encryption key) it signs its
+  own key again as a newer one.
+- **While the question is open** the computer goes on working. Only after the second sign does it
+  send nothing encrypted, because its keys are out of date.
+- **With five active devices** a copy cannot become one. It asks which computer is not used any
+  more, and that one is removed in the same list that adds this one.
+
+**Key backups (10.4)**
+
+- **The file (version 3) also has** the account's lists, the devices the user knows of, and the
+  public key of the device that wrote it. So the question about that computer can be asked, and is
+  not asked when the lists have it as removed.
+- **"No, it is gone"** removes the old computer when this one's sync is done with everything, or
+  after ten minutes of being signed in. With five active devices it goes at once, in the list that
+  adds this one: the server keeps what was sent to it, and an older key opens it.
+- **An active device of the account cannot restore a backup of it,** only add its messages. The way
+  back is open for a computer that was removed.
+- **"Not yet confirmed" ends** with the first message from the contact that is dated after the
+  backup, since that message names the lists the contact knew then.
+
+**What a new computer does with messages from before it (13.3, point 20)**
+
+- **It reads everything the server has,** from the beginning, in every conversation and room. The
+  older keys that came with the copy or the file open what was sent to the other computer.
+- **What others wrote in a From join room before the log had this computer** nobody will ever give
+  it the key of. Once the server has answered that it has no envelope either, the message counts as
+  finished: nobody is asked, nothing waits for 24 hours, and the mark moves on. The row says "This
+  message is from before this computer was on this account."
+- **What the account's own devices wrote there** still waits, because the user's other computers
+  give those keys away. In a Full history room everything waits, because every member may.
+
+**Contacts after a removal (10.5)**
+
+- **"Alice has to start HayChat once"** is a state of its own. It holds when a removal is known and
+  no device of the account has a key from after it. The message waits in the queue, and nothing
+  offers to send it without encryption. An older key that a server shows meanwhile does not change
+  that, for instance after its database was restored. In a room such a member gets no wrap and asks
+  for the key later.
+
 ## 13. How this fits forward secrecy (#85, PR #279)
 
 ### 13.1 Before or after the weekly key change? (D27)
@@ -2073,7 +2141,8 @@ Building MD4 added five, all for F5:
 20. **Sections 6.2 and 8.1, the mark of a new computer:** in a From join room it gets no key for
     what others wrote before the log had it. Its sync leaves those messages behind, so its mark
     stays before them, and the server would keep everything after them until the hold time. Before
-    F5 deletes anything it has to be settled where the mark of a new computer begins (section 19.2).
+    F5 deletes anything it has to be settled where the mark of a new computer begins. **It is**
+    (section 12.1): such an item is finished once the server has said that it has no envelope.
 21. **Sections 6.3 and 8.1, an item that is never finished:** a message or an edit by a device that
     the verified log had at its epoch waits until that device is known here, whatever the server
     answers (section 8.4). After 24 hours of being signed in the cursor passes it, but the mark
@@ -2107,7 +2176,7 @@ members the numbers of section 1.3 are bearable.
 
 ## 15. The order of work
 
-**MD1 to MD4 are built** (section 19). Each package is one pull request that can be reviewed and
+**MD1 to MD4 are built, and the first part of MD5** (section 19). Each package is one pull request that can be reviewed and
 merged alone. Sizes are added lines, estimated from merged packages of the same kind: account keys
 (E1) had 4,735, encrypted direct messages (E2) 4,938, the member log (E4a) 6,605, room messages
 (E4b) 6,078, registration (G1) 5,492.
@@ -2152,9 +2221,9 @@ MD6 should not be the end. MD3 and MD4 could change places.
 | MD5 | Section 10.3, line by line. A server that always claims a copy: one new device, then only questions. A single device publishes its list. Removal of an unused device: every other one has a new key, "verified" stays, and the removed one's copy of the old key opens nothing new. A server that goes on showing the old bundle: a contact who has heard of the removal encrypts nothing for it. Locking and the account key's own entry change nothing there. A backup restored next to its computer, after the old computer is gone, and only its messages added to a computer that is a device already. | A copied profile directory: both sign in in turns until one becomes a device, and both go on reading. A backup carried to a third profile. A copy that starts only after its original has changed keys: it shows the gap, and the messages from a backup close it. |
 | MD6 | Locking with a crash after every step. A wrong passphrase. A changed one; a locked copy without the account key's signature, and an older one sent again. Removal while offline. A forged "you were removed" without a list. Own-device messages: never a replaced pin, marks taken back, a false log head, answers sent in advance. The server's help in rooms: before and after the named day, more than 90 days before the removal, for somebody else's entry. An answer changed to "May stay": the room is open again. | A device is removed while it writes, is offline, and is in a call. Its copied keys no longer open new messages, also when the server never writes `SetDevices`. |
 
-The harness runs one client per process already. In a build for tests it has `device-list`,
-`device-add` and `device-remove` since MD3. MD5 and MD6 need `device-lock PASSPHRASE`, `device-undo`
-and the event `device_changed`. The GUI proof (`./dev.sh live --ui`) gets the dialogs of sections
+The harness runs one client per process already. Since MD5 its `device-*` commands use the client's
+own procedures, and `key-import-gone` restores a backup in the place of the computer that wrote it.
+MD6 needs `device-lock PASSPHRASE` and `device-undo`. The GUI proof (`./dev.sh live --ui`) gets the dialogs of sections
 11.1 and 12.
 
 **Measurements** for `docs/e2ee-measurements.md`: the first table of section 1.3 with the real code,
@@ -2482,13 +2551,14 @@ Whoever merges first takes the next one. Today's is 5. F1 takes 6 (PR #279, 4.1 
 packages follow in the order in which they merge, and MD2 takes the next one after them. Each reads
 all earlier formats. No number is reserved here.
 
-## 19. What is there after MD4, and what is missing
+## 19. What is there after the first part of MD5, and what is missing
 
-The work may rest here for a while. Everything below is in the normal program and runs with one
-device per account, except where it says otherwise. **The gate is closed:** `DEVICE_LISTS_ENABLED`
-(`server/database_devices.odin`) is false, so the server refuses every device list and every device
-key that is not the account key. For today's users the account key is therefore still the only
-device, nothing in the app speaks of devices, and a copied profile works as it did before.
+Everything below is in the normal program and runs with one device per account, except where it says
+otherwise. **The gate is closed:** `DEVICE_LISTS_ENABLED`
+(`common/device_protocol.odin`) is false, so the server refuses every device list and every device
+key that is not the account key, and the client makes none. For today's users the account key is
+therefore still the only device, nothing in the app speaks of devices, and a copied profile works as
+it did before.
 
 ### 19.1 There
 
@@ -2501,31 +2571,22 @@ device, nothing in the app speaks of devices, and a copied profile works as it d
 | Encrypted rooms | Devices in the member log, written by the server and repaired after mistakes; chains, requests, forwards and rejects by device; the wait for a removal that the log does not show; the grey line for whom a removed device let in; different logs are noticed | 8.1, 8.2, 8.4 |
 | Message sync (#85 F2) | What only a list, a log entry or a wrap for this computer can open waits for it, and is never counted as done with | 8.4 |
 | Voice and video | Keys for every device, taking a call over, a new key after a removal, upload in parts, 64 MB on the server | 7.1, 8.3 |
-| Tests | `./dev.sh live --devices` builds a server with the gate open and a client that can add and remove a device (`-define:HAYCHAT_TEST_DEVICE_LISTS=true`). `check.sh` runs the server's tests a second time that way. | 15.1 |
+| Several computers, below the window (first part of MD5) | A first list for every account; copies become devices or ask; a restored backup becomes a device, in the place of the one that wrote it if that is gone; new encryption keys after a removal and older ones kept for opening (`ClientHeldKeys`); no use of a contact's keys from before a removal; where a new computer's sync begins; adding, naming and removing devices as procedures | 10, 12.1 |
+| Tests | `./dev.sh live --devices` builds a server and a client with the gate open (`-define:HAYCHAT_TEST_DEVICE_LISTS=true`). `check.sh` runs the client's and the server's tests a second time that way. | 15.1 |
 
-### 19.2 Missing: MD5, several computers
+### 19.2 Missing: the second part of MD5
 
 Without these the gate must stay closed.
 
-- Opening the gate, and the test that expects it closed.
-- **A first list** for every account, and a device key of its own for every new device. The normal
-  client never makes a list. Only the test build does, with a file next to the profile.
-- **Copies become devices** (10.2). Today the client only writes a line to its log when it finds
-  one.
-- **A restored key backup becomes a device** (10.4), with a new device key and new encryption keys,
-  and it keeps the old ones for opening. Today a restored profile is the same device again.
-- **`ClientHeldKeys`.** The server gives out wraps for older keys that a device names (6.3). The
-  client never names any, because it has only its current keys so far.
-- **New encryption keys after a removal** (10.5). Today every other device signs its *same* keys
-  again. That is enough to be sealed to, but a removed copy that has the same key could still open
-  what a dishonest server gives it.
-- **Add a computer…**, **Settings → Devices**, names for the user's own devices, five suggested
-  words for the file, and the user guide (11).
+- Opening the gate, and the tests that expect it closed.
+- **What the user sees:** the questions about copies and backups (10.2, 10.4), **Add a computer…**
+  with five suggested words for the file, **Settings → Devices** (11, 12), and the user guide.
 - **Notices:** "Bob added a device." in the conversation, the list of devices in the key dialog, and
   "A device was added to your account" for the user (5.6).
-- **Where a new computer's sync begins** (13.3, point 20). It also asks for the older keys of its
-  own account only once in each session. If no other computer of the account is online then, it asks
-  again only after it has connected anew, because nobody tells it when one of them comes.
+- **"Last seen on"** in the list of devices: the server has the date and does not tell it.
+- A new computer asks for the older keys of its own account only once in each session. If no other
+  computer of the account is online then, it asks again only after it has connected anew, because
+  nobody tells it when one of them comes.
 - `device_id` goes away, and the re-join in a call goes by the device alone (8.3).
 - The date from which contacts without a list are no longer written to (5.4, D31) counts from MD5.
 
@@ -2559,8 +2620,7 @@ MD5 without MD6 should not be the end: two computers work, but a stolen one cann
 
 ### 19.5 For whoever goes on
 
-- Read 8.4 and 10.5 first, then `client/AGENTS.md` and `server/AGENTS.md` (Devices, Rooms by
-  device).
+- Read 8.4, 10.5 and 12.1 first.
 - After a change to a rule for lists or the log, run `common/device_model_test.odin` with
   `HAYCHAT_DEVICE_MODEL_RUNS=4000`, and `./dev.sh live --devices`.
 - MD4 had about 13,500 added lines with its tests and documents, instead of the 7,000 to 8,000 of
