@@ -1,5 +1,5 @@
 # Written by ./dev/lint.sh --update; see dev/tools/repo-lint/shapes.odin. Never by hand.
-[wire] protocolVersion 57
+[wire] protocolVersion 58
 AccountDevice.deviceKey: DevicePublicKeyBytes
 AccountDevice.isOnline: bool
 AccountDevice.lastSeenDay: int
@@ -17,6 +17,7 @@ AdminAction.SetRestricted = 10
 AdminAction.SetRole = 0
 AdminAction.SetUserRoles = 6
 AdminAction.SetVideoSettings = 13
+AdminAction.StopVideo = 15
 AdminAction.TruncateRoomLog = 12
 AdminBan.bannedAt: string
 AdminBan.bannedByName: string
@@ -99,6 +100,8 @@ ClientAdminSetRoomPermissionsPayload.roomId: int
 ClientAdminSetUserRolesPayload.roleIds: [dynamic]int
 ClientAdminSetUserRolesPayload.userId: int
 ClientAdminSetVideoSettingsPayload.settings: VideoSettings
+ClientAdminStopVideoPayload.reason: string
+ClientAdminStopVideoPayload.userId: int
 ClientAdminTruncateRoomLogPayload.roomId: int
 ClientAdminTruncateRoomLogPayload.toVersion: int
 ClientAppendRoomLogPayload.entry: []u8
@@ -435,6 +438,7 @@ MessageType.ClientAdminSetRole = 149
 MessageType.ClientAdminSetRoomPermissions = 187
 MessageType.ClientAdminSetUserRoles = 184
 MessageType.ClientAdminSetVideoSettings = 243
+MessageType.ClientAdminStopVideo = 277
 MessageType.ClientAdminTruncateRoomLog = 232
 MessageType.ClientAdminVideoLoad = 245
 MessageType.ClientAppendRoomLog = 167
@@ -692,6 +696,7 @@ ModerationAction.Rename = 3
 ModerationAction.Restrict = 7
 ModerationAction.RevokeAdmin = 2
 ModerationAction.SetRoles = 13
+ModerationAction.StopVideo = 15
 ModerationAction.Unban = 6
 ModerationAction.Unknown = 0
 ModerationAction.Unrestrict = 8

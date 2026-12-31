@@ -13,7 +13,8 @@ import "pg"
 //
 // Since protocol 47 (#113) kick, ban and unban, and rename are for holders of KickMembers,
 // BanMembers and RenameMembers too, who reach only accounts they outrank
-// (DATABASE_OUTRANKS_*). Granting and revoking admin, and restricting, stay with admins.
+// (DATABASE_OUTRANKS_*). Stopping an account's video (protocol 58, #230) is the kick's statement
+// with another log entry. Granting and revoking admin, and restricting, stay with admins.
 //
 // The guards, in the order they are checked:
 //
@@ -159,9 +160,14 @@ DATABASE_ADMIN_RENAME_SQL ::
 	"t.role_ids, t.permissions::text, COALESCE(t.restricted, false)::text " +
 	"FROM decision d LEFT JOIN target t ON true"
 
-// Changes nothing but the log: the router ends the target's sessions when the guards pass. $3 is
-// the reason.
-DATABASE_ADMIN_KICK_SQL ::
+// Changes nothing but the log: the router ends the target's sessions, or its video (protocol 58,
+// #230), when the guards pass. $3 is the reason. Built as
+//
+//   DATABASE_ADMIN_KICK_OPEN_SQL + the entry's action + DATABASE_ADMIN_KICK_CLOSE_SQL
+//
+// so that who may kick an account, and nobody else, may stop its video.
+@(private = "file")
+DATABASE_ADMIN_KICK_OPEN_SQL ::
 	DATABASE_ADMIN_ACTOR_AND_TARGET_SQL +
 	"decision AS (SELECT CASE " +
 	"WHEN NOT (SELECT (mask & " + DATABASE_PERMISSION_KICK_MEMBERS_SQL +
@@ -173,14 +179,23 @@ DATABASE_ADMIN_KICK_SQL ::
 	"WHEN (SELECT is_admin FROM target) THEN 'admin_target' " +
 	"ELSE 'applied' END AS outcome), " +
 	"logged AS (INSERT INTO moderation_log (action, actor_user_id, actor_name, " +
-	"target_user_id, target_name, reason) SELECT " + DATABASE_MODERATION_KICK_SQL + ", " +
-	DATABASE_MODERATION_ACTOR_SQL + ", t.id, t.nickname, $3::text FROM target t, decision d " +
+	"target_user_id, target_name, reason) SELECT "
+@(private = "file")
+DATABASE_ADMIN_KICK_CLOSE_SQL ::
+	", " + DATABASE_MODERATION_ACTOR_SQL +
+	", t.id, t.nickname, $3::text FROM target t, decision d " +
 	"WHERE d.outcome = 'applied') " +
 	"SELECT d.outcome, 'false', t.id::text, t.nickname, t.nickname_locked::text, " +
 	"t.is_admin::text, t.banned::text, t.nickname, " +
 	"COALESCE(t.public_key_hex, ''), COALESCE(t.key_status, 0)::text, " +
 	"t.role_ids, t.permissions::text, COALESCE(t.restricted, false)::text " +
 	"FROM decision d LEFT JOIN target t ON true"
+
+DATABASE_ADMIN_KICK_SQL ::
+	DATABASE_ADMIN_KICK_OPEN_SQL + DATABASE_MODERATION_KICK_SQL + DATABASE_ADMIN_KICK_CLOSE_SQL
+DATABASE_ADMIN_STOP_VIDEO_SQL ::
+	DATABASE_ADMIN_KICK_OPEN_SQL + DATABASE_MODERATION_STOP_VIDEO_SQL +
+	DATABASE_ADMIN_KICK_CLOSE_SQL
 
 // $3 is true to ban and false to unban; $4 is the reason: a ban's is kept while banned and
 // logged, an unban's only logged. Banning a banned account again keeps banned_at, replaces the
@@ -340,6 +355,9 @@ databaseRunAdminUserStatement :: proc(
 	case .Kick:
 		query = DATABASE_ADMIN_KICK_SQL
 		text = request.reason
+	case .StopVideo:
+		query = DATABASE_ADMIN_STOP_VIDEO_SQL
+		text = request.reason
 	case .Ban:
 		query = DATABASE_ADMIN_BAN_SQL
 		flag = request.banned
@@ -373,7 +391,7 @@ databaseRunAdminUserStatement :: proc(
 			transmute([^]byte)flagParam,
 			transmute([^]byte)hiddenPattern,
 		)
-	case .Kick:
+	case .Kick, .StopVideo:
 		append(&params, transmute([^]byte)textParam)
 	case .Ban:
 		append(&params, transmute([^]byte)flagParam, transmute([^]byte)textParam)

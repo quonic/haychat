@@ -41,6 +41,11 @@ set -euo pipefail
 #      clear header A forges (video-forge) fail to open at both (what depends on them waits for a
 #      keyframe), and both recover; A removes C: C leaves voice and receives nothing more, while B
 #      keeps decoding A's stream under the new epoch's key.
+#   8. a moderator stops someone's video (protocol 58, #230): B shares camera and screen in the
+#      first room. B may not stop A's video, and A not its own; A's admin-stop-video on B ends both
+#      with the reason, A's stream list empties, B stays in voice, and its next start is refused
+#      with the minutes left, also after it joined voice again and after a reconnect. A's moderation
+#      log has the entry.
 #
 # dev/live-proof.sh --video runs it against its throwaway server (and --all, so CI does too).
 # HAYCHAT_VIDEO_PROOF_ENCRYPTED=0 skips the encrypted stage (it needs psql to make A an admin,
@@ -750,6 +755,71 @@ if [[ "$run_encrypted" == 1 ]]; then
 	expect_ok b voice-leave
 	stop_client c
 fi
+
+# ── 8. a moderator stops someone's video ────────────────────────────
+echo "==> [video] 8. A stops B's camera and screen; B can start none for ten minutes"
+stop_reason="not here $run_tag"
+stopped="A moderator stopped your video\\. You can share again in"
+join_voice a "$room"
+join_voice b "$room"
+expect_ok b video-source camera "$pattern_spec"
+expect_ok b video-source screen "$pattern_spec"
+for kind in camera screen; do
+	astart=$(lines a)
+	expect_ok b video-start "$kind"
+	expect_event a "^\\{\"event\":\"video_streams\",.*\"userID\":$user_b,\"kind\":\"$kind\"" \
+		"$astart" "A never listed B's $kind"
+done
+bstart=$(lines b)
+expect_ok b admin-stop-video "$user_a"
+expect_event b '"message":"You do not have permission to stop people.s video"' "$bstart" \
+	"B, who may not kick, was not refused"
+astart=$(lines a)
+expect_ok a admin-stop-video "$user_a"
+expect_event a '"message":"You cannot stop your own video this way"' "$astart" \
+	"A was not refused its own video"
+astart=$(lines a)
+bstart=$(lines b)
+expect_ok a admin-stop-video "$user_b" "$stop_reason"
+expect_event a "^\\{\"event\":\"admin_result\",.*\"action\":\"stop-video\",\"userID\":$user_b," \
+	"$astart" "no admin_result for the stop"
+expect_event a "^\\{\"event\":\"video_streams\",.*\"roomID\":$room,\"streams\":\\[\\]\\}" \
+	"$astart" "A still lists B's streams"
+for kind in camera screen; do
+	ended="\"kind\":\"$kind\",.*$stopped 10 minutes\\. Reason: $stop_reason\""
+	expect_event b "^\\{\"event\":\"video_ended\",.*$ended" "$bstart" \
+		"B never heard why its $kind ended"
+done
+
+# b_is_refused WHEN: B's next start is refused, and once only.
+b_is_refused() {
+	local bstart refusals rejected
+	rejected="\"kind\":\"screen\",.*$stopped (10|9|8) minutes\\.\""
+	bstart=$(lines b)
+	expect_ok b video-start screen
+	expect_event b "^\\{\"event\":\"video_rejected\",.*$rejected" "$bstart" \
+		"$1: B's start was not refused"
+	sleep 1
+	refusals=$(tail -n "+$((bstart + 1))" "$work_dir/b.out" | grep -c '"event":"video_rejected"')
+	((refusals == 1)) || fail "[8] $1: B was refused $refusals times for one start"
+}
+b_is_refused "at once"
+expect_ok b voice-leave
+[[ "$last_result" == *"\"roomID\":$room,"* ]] || fail "[8] B had left voice: $last_result"
+join_voice b "$room"
+b_is_refused "after a new join"
+expect_ok b voice-leave
+reconnect_client b
+join_voice b "$room"
+b_is_refused "after a reconnect"
+astart=$(lines a)
+expect_ok a moderation-log
+logged="\"action\":\"stop-video\",[^{}]*\"actorID\":$user_a,[^{}]*\"targetID\":$user_b,"
+expect_event a "^\\{\"event\":\"moderation_log\",.*$logged[^{}]*\"reason\":\"$stop_reason\"" \
+	"$astart" "the moderation log lacks the stop"
+expect_ok a voice-leave
+expect_ok b voice-leave
+echo "==> [video] 8. B's video ended with the reason and stayed refused; the log has the stop"
 
 stop_client a
 stop_client b

@@ -167,6 +167,10 @@ set -euo pipefail
 #      Then (protocol 47, #113) the role gets Ban people. She opens Ban… on dave, where nothing
 #      happens until a reason is written, and bans him: dave must get session_ended "banned"
 #      with the reason, and the moderation log must name her. Ban… on the admin does nothing.
+#      Then (protocol 58, #230) the role has Kick people as well: she joins #general's voice and
+#      stops the video of bob, who shares his camera and screen, from his tile's menu. bob must get
+#      both ends with her reason. She turns her own (pattern) camera on, alice's account stops it
+#      with a long reason, and her voice bar says so, and how long it lasts when she tries again.
 #  20. reports (protocol 48, #267): before the windows open, carol wrote a message in #general and
 #      bob reported it with a reason. Between steps 15 and 16 alice reads it on Admin → Reports,
 #      verified, with its reason; she deletes the message from there (two clicks) and the report
@@ -268,6 +272,12 @@ reply_message="ui smoke reply from alice $run_tag"
 admin_room="ui-room-$run_tag"
 unread_message="ui smoke unread from bob $run_tag"
 moderator_reason="ui smoke moderator $run_tag"
+# Step 19's video stops: carol's reason for bob, and alice's for carol, about as long as one gets.
+stop_video_reason="ui smoke no video $run_tag"
+long_stop_reason="ui smoke $run_tag: this room is for the meeting that is running here, and a"
+long_stop_reason+=" camera that shows the whole office with the screens of everybody behind you is"
+long_stop_reason+=" not what the others joined for; ask one of us before you turn it on again"
+stopped_text="A moderator stopped your video. You can share again in"
 ban_reason="ui smoke ban $run_tag"
 access_room="ui-invite-$run_tag"
 nickname_dave="ui-dave-$run_tag"
@@ -1667,6 +1677,46 @@ screenshot $screenshot_dir/97-moderator-admin-menu.bmp
 click "Ban…"
 wait 500
 wait-gone "Reason (required)" 1000
+key Escape
+# Stop video (protocol 58, #230), which needs Kick people: from the menu of bob's tile.
+video-source camera pattern:640x360@15
+click "# general"
+click-id room-voice 1 1
+wait-id 60000 video-tile 1 1 $user_bob 0
+wait-gone "Waiting for video" 30000
+right-click-id video-tile 1 1 $user_bob 0
+wait-text "Stop video…" 5000
+screenshot $screenshot_dir/97a-stop-video-menu.bmp
+click "Stop video…"
+wait-text "Stop the video of $nickname_bob" 5000
+assert-text "Reason (optional)"
+wait 500
+click-id admin-confirm-text 1 $user_bob
+type "$stop_video_reason"
+screenshot $screenshot_dir/97b-stop-video-confirm.bmp
+click-id admin-confirm 1 $user_bob
+wait-text "$nickname_bob cannot share video for 10 minutes" 10000
+wait 300
+screenshot $screenshot_dir/97c-stop-video-done.bmp
+click-id server-settings-close 1
+click "# general"
+wait 500
+screenshot $screenshot_dir/97d-stop-video-room.bmp
+# Her own camera, which alice's other session stops: the voice bar says why, and for how long.
+click-id voice-camera
+wait-text "Camera on" 30000
+right-click-id video-tile 1 1 $user_carol 0
+wait-text "Stop video (this is yours)" 5000
+screenshot $screenshot_dir/97e-stop-video-own.bmp
+key Escape
+wait-text "$stopped_text 10 minutes. Reason: $long_stop_reason" 60000
+wait 300
+screenshot $screenshot_dir/97f-video-stopped.bmp
+click-id voice-camera
+wait-gone "$long_stop_reason" 5000
+wait-text "$stopped_text 10 minutes." 5000
+wait-gone "Camera on" 5000
+screenshot $screenshot_dir/97g-video-refused.bmp
 quit
 EOF
 
@@ -2393,6 +2443,12 @@ moderation_start=$(wc -l <"$work_dir/bob.out")
 expect_ok bob send 1 "$moderated_message"
 expect_ok alice-watch send 1 "$admin_message"
 expect_ok bob send 1 "$kept_message"
+# bob left voice after step 16; carol stops these two at the end.
+expect_ok bob voice-join 1
+wait_for_match bob '^\{"event":"voice_status",.*"status":"joined"' "$moderation_start" >/dev/null ||
+	fail "[video] bob did not join #general's voice again"
+expect_ok bob video-start camera
+expect_ok bob video-start screen
 gui_name=carol
 SDL_VIDEO_DRIVER=${SDL_VIDEO_DRIVER:-offscreen} SDL_AUDIO_DRIVER=${SDL_AUDIO_DRIVER:-dummy} \
 	SDL_CAMERA_DRIVER=dummy \
@@ -2407,10 +2463,13 @@ wait_for_shot 89-moderator-menu-again.bmp
 expect_ok alice-watch roles-assign "$user_carol" none
 wait_for_shot 90-role-gone-menu.bmp
 ban_start=$(wc -l <"$work_dir/dave.out")
-expect_ok alice-watch roles-save "$mods_role_id" ban-members "$mods_role"
+expect_ok alice-watch roles-save "$mods_role_id" ban-members,kick-members "$mods_role"
 wait_for_line alice-watch '"action":"role-save"' >/dev/null ||
 	fail "[moderation] $mods_role did not get Ban people"
+stop_start=$(wc -l <"$work_dir/bob.out")
 expect_ok alice-watch roles-assign "$user_carol" "$mods_role_id"
+wait_for_shot 97e-stop-video-own.bmp
+expect_ok alice-watch admin-stop-video "$user_carol" "$long_stop_reason"
 gui_status=0
 wait "$gui_pid" || gui_status=$?
 gui_pid=""
@@ -2456,6 +2515,21 @@ logged_ban=$(run_sql "SELECT actor_name || ':' || target_name || ':' || reason
 	FROM moderation_log WHERE target_user_id = $user_dave ORDER BY id DESC LIMIT 1")
 [[ "$logged_ban" == "$nickname_carol:$nickname_dave:$moderator_reason" ]] ||
 	fail "[moderation] the log's last entry about dave is not carol's ban: '$logged_ban'"
+
+echo "==> [ui] carol stopped bob's camera and screen, and alice hers, with their reasons (#230)"
+for kind in camera screen; do
+	stopped_pattern="^\\{\"event\":\"video_ended\",.*\"kind\":\"$kind\",\"reason\":"
+	stopped_pattern+="\"$stopped_text 10 minutes\\. Reason: $stop_video_reason\""
+	stopped_line=$(wait_for_match bob "$stopped_pattern" "$stop_start") ||
+		fail "[video] bob's $kind did not end with carol's reason"
+	echo "    bob< $stopped_line"
+done
+logged_stops=$(run_sql "SELECT string_agg(actor_name || ':' || target_name || ':' || reason, '|'
+	ORDER BY id) FROM moderation_log WHERE action = 15 AND target_user_id IN ($user_bob, $user_carol)")
+expected_stops="$nickname_carol:$nickname_bob:$stop_video_reason"
+expected_stops+="|$nickname_alice:$nickname_carol:$long_stop_reason"
+[[ "$logged_stops" == "$expected_stops" ]] ||
+	fail "[video] the moderation log does not have both video stops: '$logged_stops'"
 
 stop_client dave
 stop_client alice-watch

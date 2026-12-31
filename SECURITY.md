@@ -148,7 +148,8 @@ them, and the documentation. For example:
 ## Out of Scope
 
 - **What the operator and admins may do.** Whoever runs the server controls its database, its
-  settings and its accounts. Admins can kick, ban, rename, and remove messages and files.
+  settings and its accounts. Admins can kick, ban, rename, stop someone's video, and remove messages
+  and files.
   Reading or forging encrypted content is not among those things and stays in scope.
 - **A computer that is already taken over.** Malware, or another person using the same account on
   the computer. The same goes for root on the server's host, except for encrypted content.

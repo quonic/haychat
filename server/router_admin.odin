@@ -21,6 +21,8 @@ import "core:time"
 //   changed (#41), so its client updates without reconnecting.
 // - Kick and ban: ServerSessionEnded and then a disconnect for every session of the target,
 //   which also leave voice and go offline (MainRouterState_endUserSessions).
+// - Stop video (protocol 58, #230): the target's streams end and it may start none for a while
+//   (MainRouterState_videoStopUser, video.odin). Its sessions, voice and chat go on.
 // - Ban (protocol 32, #72): for every encrypted room the ban's transaction removed the account
 //   from, ServerRoomLog with the server's unsigned Remove and ServerRoomMembershipChanged, as
 //   for an admin's ClientRemoveRoomMember; ServerAdminActionResult.failedRoomIds names the
@@ -167,24 +169,54 @@ MainRouterState_handleClientAdminKickUser :: proc(
 ) {
 	req: common.ClientAdminKickUserPayload
 	defer common.ClientAdminKickUserPayload_deinit(&req)
-	if !routerDecode(payload, &req) ||
-	   req.userId <= 0 ||
-	   !common.adminReasonIsValid(req.reason) {
+	if !routerDecode(payload, &req) {
+		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)
+		return
+	}
+	MainRouterState_requestKickOrVideoStop(pm, state, peerID, .Kick, req.userId, &req.reason)
+}
+
+MainRouterState_handleClientAdminStopVideo :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+	payload: []u8,
+) {
+	req: common.ClientAdminStopVideoPayload
+	defer common.ClientAdminStopVideoPayload_deinit(&req)
+	if !routerDecode(payload, &req) {
+		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)
+		return
+	}
+	MainRouterState_requestKickOrVideoStop(pm, state, peerID, .StopVideo, req.userId, &req.reason)
+}
+
+// A kick, or a video stop, which has the same checks and limit. Normalizes reason.
+@(private = "file")
+MainRouterState_requestKickOrVideoStop :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+	action: common.AdminAction,
+	userID: int,
+	reason: ^string,
+) {
+	if userID <= 0 || !common.adminReasonIsValid(reason^) {
 		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)
 		return
 	}
 	if !MainRouterState_allowAdminRemoval(pm, state, peerID) {
 		return
 	}
-	common.normalizeReason(&req.reason)
+	common.normalizeReason(reason)
 	MainRouterState_enqueueAdminUserAction(
 		pm,
 		state,
 		peerID,
-		.Kick,
-		req.userId,
+		action,
+		userID,
 		false,
-		reason = req.reason,
+		reason = reason^,
 	)
 }
 
@@ -219,8 +251,8 @@ MainRouterState_handleClientAdminBanUser :: proc(
 	)
 }
 
-// Every kick and every ban writes to the moderation log, also when it changes nothing, so a
-// session may ask for only so many. False when the minute's are used up, and refused.
+// Every kick, video stop and ban writes to the moderation log, also when it changes nothing, so
+// a session may ask for only so many. False when the minute's are used up, and refused.
 @(private = "file")
 MainRouterState_allowAdminRemoval :: proc(
 	pm: ^ProcessManager,
@@ -238,7 +270,7 @@ MainRouterState_allowAdminRemoval :: proc(
 	return false
 }
 
-// Counts one kick, ban or unban against session's limit at now.
+// Counts one kick, video stop, ban or unban against session's limit at now.
 MainRouterState_takeAdminRemoval :: proc(session: ^RouterPeerSession, now: time.Tick) -> bool {
 	if session.adminRemovals == 0 ||
 	   time.tick_diff(session.adminRemovalWindow, now) >= time.Minute {
@@ -268,6 +300,8 @@ MainRouterState_adminRefusalMessage :: proc(
 		#partial switch action {
 		case .Kick:
 			return "You cannot kick yourself"
+		case .StopVideo:
+			return "You cannot stop your own video this way"
 		case .Ban:
 			return "You cannot ban yourself"
 		case .Rename:
@@ -282,6 +316,9 @@ MainRouterState_adminRefusalMessage :: proc(
 		}
 		if action == .Kick {
 			return "Remove the admin role before kicking an admin"
+		}
+		if action == .StopVideo {
+			return "Remove the admin role before stopping an admin's video"
 		}
 		return "Remove the admin role before banning an admin"
 	case .LastAdmin:
@@ -310,6 +347,8 @@ MainRouterState_adminRefusalMessage :: proc(
 		#partial switch action {
 		case .Kick:
 			return "You do not have permission to kick people"
+		case .StopVideo:
+			return "You do not have permission to stop people's video"
 		case .Ban:
 			return "You do not have permission to ban or unban people"
 		case .Rename:
@@ -320,6 +359,8 @@ MainRouterState_adminRefusalMessage :: proc(
 		#partial switch action {
 		case .Kick:
 			return "You can only kick people who rank below you"
+		case .StopVideo:
+			return "You can only stop the video of people who rank below you"
 		case .Ban:
 			return "You can only ban or unban people who rank below you"
 		case .Rename:
@@ -388,6 +429,13 @@ MainRouterState_adminSuccessMessage :: proc(
 		return fmt.aprintf("The name %s is no longer locked", nickname)
 	case .Kick:
 		return fmt.aprintf("Kicked %s", nickname)
+	case .StopVideo:
+		// Not whether there was any: the requester may not see the room it was in.
+		return fmt.aprintf(
+			"%s cannot share video for %d minutes",
+			nickname,
+			common.VIDEO_STOP_BLOCK_MINUTES,
+		)
 	case .Ban:
 		if !request.adminFlag {
 			return fmt.aprintf("Unbanned %s", nickname)
@@ -663,6 +711,8 @@ MainRouterState_handleAdminUserResult :: proc(
 		}
 	case .Kick:
 		MainRouterState_endUserSessions(pm, state, userID, .Kicked, request.description)
+	case .StopVideo:
+		MainRouterState_videoStopUser(pm, state, userID, request.description)
 	case .Ban:
 		if request.adminFlag {
 			MainRouterState_endUserSessions(pm, state, userID, .Banned, request.description)

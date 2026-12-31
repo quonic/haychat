@@ -276,7 +276,7 @@ testRoleHierarchyOnAccountsAgainstPostgreSQL :: proc(t: ^testing.T) {
 			case .Rename:
 				request.nickname = row.text
 				request.locked = row.flag
-			case .Kick:
+			case .Kick, .StopVideo:
 				request.reason = row.text
 			case .Ban:
 				request.banned = row.flag
@@ -295,6 +295,12 @@ testRoleHierarchyOnAccountsAgainstPostgreSQL :: proc(t: ^testing.T) {
 			&row,
 			alwaysLogged = row.action == .Kick || (row.action == .Ban && row.flag),
 		)
+		// Protocol 58 (#230): whoever may kick someone may stop their video, and nobody else.
+		if row.action == .Kick {
+			row.action = .StopVideo
+			what := fmt.tprintf("%s: stop video instead", row.what)
+			hierarchyTestRow(conn, what, row.outcome, run, &row, alwaysLogged = true)
+		}
 	}
 
 	// The last admin stays one, whoever asks.

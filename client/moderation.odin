@@ -602,6 +602,8 @@ moderationLogTitle :: proc(
 		return text(allocator, "%s %s the name of %s", actor, verb, target)
 	case .Kick:
 		return text(allocator, "%s kicked %s", actor, target)
+	case .StopVideo:
+		return text(allocator, "%s stopped the video of %s", actor, target)
 	case .Ban:
 		return text(allocator, "%s banned %s", actor, target)
 	case .Unban:

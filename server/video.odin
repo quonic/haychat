@@ -1,6 +1,7 @@
 package server
 
 import "../common"
+import "base:runtime"
 import "core:fmt"
 import "core:time"
 
@@ -26,6 +27,11 @@ import "core:time"
 // (V20); ClientAdminSetVideoSettings changes them through one statement that checks the admin,
 // then V21 applies: a kind turned off ends its streams, lower caps reach running senders as a
 // new ServerVideoBitrate, and lower stream limits refuse only new starts.
+//
+// Who may kick an account may stop its video (protocol 58, #230, router_admin.odin): both kinds
+// end and the account may start none for VIDEO_STOP_BLOCK_MINUTES. That is kept here by account
+// (VideoRouterState.blockedUntil), so leaving voice, a reconnect, a kick or another device does not
+// get around it. Only a restart of the server forgets it.
 
 // Reasons sent in ServerVideoStartRejected and ServerVideoStreamEnded.
 VIDEO_REJECT_NOT_AUTHENTICATED :: "Not authenticated"
@@ -45,9 +51,15 @@ VIDEO_ENDED_LEFT_VOICE :: "You left voice"
 VIDEO_ENDED_NO_CAMERA_PERMISSION :: "You may no longer share your camera in this room"
 VIDEO_ENDED_NO_SCREEN_PERMISSION :: "You may no longer share your screen in this room"
 
+// A moderator's stop: with "in 10 minutes." and the reason after it (videoStopText).
+VIDEO_STOPPED_BY_MODERATOR :: "A moderator stopped your video. You can share again in"
+
 VIDEO_SETTINGS_INVALID_MESSAGE :: "Invalid video settings"
 VIDEO_RECEIVER_REPORT_INVALID_MESSAGE :: "Invalid video receiver report"
 VIDEO_LOAD_INVALID_MESSAGE :: "Invalid video load request"
+
+// How long a stopped account may share nothing.
+VIDEO_STOP_BLOCK :: common.VIDEO_STOP_BLOCK_MINUTES * time.Minute
 
 // The allocator runs this often (design 4.3), and on every stream or subscription change.
 VIDEO_ALLOCATOR_INTERVAL :: time.Second
@@ -183,6 +195,9 @@ VideoRouterState :: struct {
 	// The startup load (V20): asked once, and again by the tick until one answer arrives.
 	settingsLoaded: bool,
 	loadPending:    bool,
+	// Until when an account whose video was stopped may start none (#230). Entries that are over go
+	// at the next stop, so it holds only the accounts stopped within VIDEO_STOP_BLOCK.
+	blockedUntil:   map[int]time.Tick,
 	// Tests set a fixed clock; zero means time.tick_now().
 	clockOverride:  time.Tick,
 	stats:          VideoRouterStats,
@@ -217,14 +232,19 @@ VideoRouterState_deinit :: proc(video: ^VideoRouterState) {
 	}
 	delete(video.rooms)
 	video.rooms = nil
+	delete(video.blockedUntil)
+	video.blockedUntil = nil
 }
 
 // Forgets every stream without telling anyone, when the network service stops: every peer goes
 // with it, and NetworkVoiceReset clears the relay's routes.
 MainRouterState_videoReset :: proc(state: ^MainRouterState) {
 	previous := state.video
+	// Not a stream: whose video was stopped stays so.
+	state.video.blockedUntil = nil
 	VideoRouterState_deinit(&state.video)
 	state.video = VideoRouterState_init()
+	state.video.blockedUntil = previous.blockedUntil
 	state.video.settings = previous.settings
 	state.video.settingsLoaded = previous.settingsLoaded
 	state.video.loadPending = previous.loadPending
@@ -1083,6 +1103,63 @@ MainRouterState_videoEndUserStreams :: proc(
 	}
 }
 
+// A moderator stopped userID's video (#230): ends what every session of it sends, in every room,
+// telling each why, and refuses it new streams for VIDEO_STOP_BLOCK from now. reason may be "".
+MainRouterState_videoStopUser :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	userID: int,
+	reason: string,
+) {
+	now := MainRouterState_videoNow(state)
+	// Collected first: the map cannot lose entries while it is read.
+	over := make([dynamic]int, 0, 4)
+	defer delete(over)
+	for blockedID, until in state.video.blockedUntil {
+		if time.tick_diff(now, until) <= 0 {
+			append(&over, blockedID)
+		}
+	}
+	for blockedID in over {
+		delete_key(&state.video.blockedUntil, blockedID)
+	}
+	state.video.blockedUntil[userID] = time.tick_add(now, VIDEO_STOP_BLOCK)
+	text := videoStopText(common.VIDEO_STOP_BLOCK_MINUTES, reason)
+	defer delete(text)
+	// An account is in one room's voice, but nothing here depends on that.
+	for roomID in state.video.rooms {
+		MainRouterState_videoEndUserStreams(pm, state, roomID, userID, text)
+	}
+	MainRouterState_videoAllocate(pm, state, now)
+}
+
+// The minutes until userID may share again after a moderator's stop, rounded up; 0 when it may.
+@(private = "file")
+MainRouterState_videoBlockedMinutes :: proc(state: ^MainRouterState, userID: int) -> int {
+	until, blocked := state.video.blockedUntil[userID]
+	if !blocked {
+		return 0
+	}
+	left := time.tick_diff(MainRouterState_videoNow(state), until)
+	return left <= 0 ? 0 : int((left + time.Minute - 1) / time.Minute)
+}
+
+// What a stopped sender reads. The reason comes last, so that however long it is, and whatever it
+// says, the sentences before it are whole. Heap allocated; the caller frees it.
+@(private = "file")
+videoStopText :: proc(minutes: int, reason: string) -> string {
+	// The router loop never frees the temporary allocator, which nameInText uses.
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	return fmt.aprintf(
+		"%s %d %s.%s%s",
+		VIDEO_STOPPED_BY_MODERATOR,
+		minutes,
+		minutes == 1 ? "minute" : "minutes",
+		len(reason) > 0 ? " Reason: " : "",
+		common.nameInText(reason),
+	)
+}
+
 // Ends every stream in roomID, telling each sender why (a text-only edit).
 MainRouterState_videoEndRoomStreams :: proc(
 	pm: ^ProcessManager,
@@ -1295,9 +1372,15 @@ MainRouterState_handleClientVideoStart :: proc(
 		reject(pm, state, peerID, req, reason)
 		return
 	}
+	userID := session.authenticatedUserID
+	if minutes := MainRouterState_videoBlockedMinutes(state, userID); minutes > 0 {
+		text := videoStopText(minutes, "")
+		defer delete(text)
+		reject(pm, state, peerID, req, text)
+		return
+	}
 
 	// Counts and the bandwidth floor leave out the stream this start replaces.
-	userID := session.authenticatedUserID
 	roomCount, serverCount, floorEgress := 0, 0, 0
 	for otherRoomID, room in state.video.rooms {
 		for stream in room.streams {

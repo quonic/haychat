@@ -248,6 +248,29 @@ testAdminConfirmationsSendTheRightRequest :: proc(t: ^testing.T) {
 		adminSendBridgeTestLast.action == .Kick && adminSendBridgeTestLast.reason == "cool off",
 		fmt.tprintf("expected the kick, got %v", adminSendBridgeTestLast),
 	)
+	// Protocol 58 (#230): the same for his video.
+	State_openAdminConfirm(&state, 1103, .StopVideo, ADMIN_UI_TEST_BOB)
+	stop := buildServerSettingsView(&state).admin.confirm
+	testExpectString(t, stop.title, "Stop the video of bob", "the video stop's title")
+	testing.expectf(
+		t,
+		stop.confirmLabel == "Stop video" &&
+		stop.fieldLabel == "Reason (optional)" &&
+		stop.missing == "" &&
+		stop.maxBytes == common.ADMIN_REASON_MAX_BYTES &&
+		strings.contains(stop.note, "for 10 minutes"),
+		"expected a kick's confirmation that says for how long, got %v",
+		stop,
+	)
+	append(&confirm.text, "not here")
+	State_submitAdminConfirm(&state)
+	testing.expect(
+		t,
+		adminSendBridgeTestLast ==
+			AdminRequest{action = .StopVideo, userID = ADMIN_UI_TEST_BOB, reason = "not here"} &&
+		confirm.kind == .None,
+		fmt.tprintf("expected the video stop, got %v", adminSendBridgeTestLast),
+	)
 	State_openAdminConfirm(&state, 1103, .Ban, ADMIN_UI_TEST_BOB)
 	testExpectString(t, buildServerSettingsView(&state).admin.confirm.title, "Ban bob", "title")
 	append(&confirm.text, "spam")
@@ -286,6 +309,8 @@ testAdminConfirmationsSendTheRightRequest :: proc(t: ^testing.T) {
 	testing.expect(
 		t,
 		!State_openAdminConfirm(&state, 1103, .Kick, ADMIN_UI_TEST_SELF) &&
+		!State_openAdminConfirm(&state, 1103, .StopVideo, ADMIN_UI_TEST_SELF) &&
+		!State_openAdminConfirm(&state, 1103, .StopVideo, ADMIN_UI_TEST_CAROL) &&
 		!State_openAdminConfirm(&state, 1103, .Ban, ADMIN_UI_TEST_CAROL) &&
 		!State_openAdminConfirm(&state, 1103, .Ban, ADMIN_UI_TEST_DAVE) &&
 		!State_adminSetRole(&state, 1103, ADMIN_UI_TEST_SELF, false) &&

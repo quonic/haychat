@@ -4,8 +4,8 @@ import "core:unicode/utf8"
 
 // The moderation log and the ban list (protocol 47, #113).
 //
-// Every action on an account or a role (grant or revoke admin, rename, kick, ban, unban,
-// restrict, and creating, editing, deleting, moving and giving roles) writes one row to
+// Every action on an account or a role (grant or revoke admin, rename, kick, stop video, ban,
+// unban, restrict, and creating, editing, deleting, moving and giving roles) writes one row to
 // moderation_log in the statement that makes the change, whoever made it: an admin, a role with
 // the permission, or an operator with one of the helpers in deploy/sql. Names are kept as they
 // were, so an entry stays readable after a rename or a deleted role, and nothing deletes one.
@@ -35,6 +35,7 @@ ModerationAction :: enum u8 {
 	MoveRole    = 12,
 	SetRoles    = 13, // The account's permissions before and after, and the roles that changed
 	InviteRoles = 14, // What SetRoles has, for a new account and the code's maker as the actor
+	StopVideo   = 15, // Protocol 58 (#230): also of an account that shared nothing just then
 }
 
 // Most entries one ServerAdminModerationLog page carries.
@@ -199,16 +200,16 @@ adminBanIsValid :: proc(ban: AdminBan) -> bool {
 	return ban.userId > 0 && ban.bannedByUserId >= 0 && len(ban.bannedAt) <= 64
 }
 
-// Kicks, bans and unbans one session may ask for in a minute, so that nobody floods the log with
-// them; the server refuses the rest of the minute's with the message.
+// Kicks, video stops (protocol 58), bans and unbans one session may ask for in a minute, so that
+// nobody floods the log with them; the server refuses the rest of the minute's with the message.
 ADMIN_REMOVALS_PER_MINUTE :: 30
-ADMIN_REMOVALS_LIMIT_MESSAGE :: "Too many kicks and bans at once; wait a minute"
+ADMIN_REMOVALS_LIMIT_MESSAGE :: "Too many kicks, bans and video stops at once; wait a minute"
 
 // ── Reasons ──────────────────────────────────────────────────────────────────────────────
 
-// A kick's, ban's or unban's reason: 0..ADMIN_REASON_MAX_BYTES bytes of valid UTF-8 without a
-// control character (C0, DEL or C1), so that it fits one line of a log and a dialog. The server
-// keeps what reasonNormalized leaves of it.
+// A kick's, video stop's, ban's or unban's reason: 0..ADMIN_REASON_MAX_BYTES bytes of valid UTF-8
+// without a control character (C0, DEL or C1), so that it fits one line of a log and a dialog. The
+// server keeps what reasonNormalized leaves of it.
 adminReasonIsValid :: proc(reason: string) -> bool {
 	if len(reason) > ADMIN_REASON_MAX_BYTES || !utf8.valid_string(reason) {
 		return false

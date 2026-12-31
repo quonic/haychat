@@ -28,6 +28,7 @@ HEADLESS_MODERATION_ACTION_NAMES := [common.ModerationAction]string {
 	.MoveRole    = "move-role",
 	.SetRoles    = "set-roles",
 	.InviteRoles = "invite-roles",
+	.StopVideo   = "stop-video",
 }
 
 // One entry; actorID 0 for an operator (SQL). What an action does not have is 0, "", false or

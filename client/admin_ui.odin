@@ -27,13 +27,15 @@ import "core:strings"
 // needs unless an admin makes it) open an inline confirmation under the member in the Admin
 // section. A menu cannot hold a text field, so its Rename…, Kick… and Ban… open Server settings
 // → Admin with that confirmation already open (State_openAdminConfirm). Make admin, Remove
-// admin and Unban act at once.
+// admin and Unban act at once. Stop video… (protocol 58, #230) opens such a confirmation too, but
+// only from the menu of a video tile: it is about what somebody shows just then.
 
 AdminConfirmKind :: enum u8 {
 	None,
 	Rename,
 	Kick,
 	Ban,
+	StopVideo,
 }
 
 // The confirmation open under one member in the Admin section. text is edited in place by its
@@ -41,7 +43,7 @@ AdminConfirmKind :: enum u8 {
 AdminConfirm :: struct {
 	kind:     AdminConfirmKind,
 	userID:   int,
-	// Rename: the new name (empty changes only the lock). Kick and Ban: the reason.
+	// Rename: the new name (empty changes only the lock). Kick, Ban and StopVideo: the reason.
 	text:     [dynamic]u8,
 	// Rename: lock the name so the account's own sign-ins cannot change it (D3). On by
 	// default; off with an empty name unlocks the current name.
@@ -195,10 +197,27 @@ adminUserControls :: proc(
 	return
 }
 
+// "Stop video…" in the menu of a video tile, by the rules of the kick: hidden, usable or greyed
+// with it. A menu has no tooltip, so a greyed one says why in its label.
+adminStopVideoControl :: proc(controls: AdminUserControls) -> AdminControl {
+	control := controls.kick
+	switch {
+	case control.enabled:
+		control.label = "Stop video…"
+	case controls.isSelf:
+		control.label = "Stop video (this is yours)"
+	case control.reason == ADMIN_REASON_ADMIN_KICK:
+		control.label = "Stop video (remove their admin role first)"
+	case:
+		control.label = "Stop video (they do not rank below you)"
+	}
+	return control
+}
+
 // The permission behind a confirmation.
 adminConfirmPermission :: proc(kind: AdminConfirmKind) -> common.ServerPermission {
 	switch kind {
-	case .Kick:
+	case .Kick, .StopVideo:
 		return .KickMembers
 	case .Ban:
 		return .BanMembers
@@ -214,6 +233,8 @@ adminConfirmAction :: proc(kind: AdminConfirmKind) -> common.AdminAction {
 		return .Kick
 	case .Ban:
 		return .Ban
+	case .StopVideo:
+		return .StopVideo
 	case .Rename, .None:
 	}
 	return .Rename
@@ -225,7 +246,7 @@ adminConfirmAllowed :: proc(controls: AdminUserControls, kind: AdminConfirmKind)
 	switch kind {
 	case .Rename:
 		return controls.rename.enabled
-	case .Kick:
+	case .Kick, .StopVideo:
 		return controls.kick.enabled
 	case .Ban:
 		return controls.ban.enabled && controls.banning
@@ -316,6 +337,8 @@ State_submitAdminConfirm :: proc(state: ^State) -> bool {
 		errorMessage = State_sendAdminKickUser(state, serverID, userID, text)
 	case .Ban:
 		errorMessage = State_sendAdminBanUser(state, serverID, userID, true, text)
+	case .StopVideo:
+		errorMessage = State_sendAdminStopVideo(state, serverID, userID, text)
 	case .None:
 	}
 	if len(errorMessage) > 0 {
@@ -436,7 +459,7 @@ AdminStatusTone :: enum u8 {
 AdminConfirmView :: struct {
 	kind:         AdminConfirmKind,
 	userID:       int,
-	title:        string, // "Rename bob", "Kick bob", "Ban bob"
+	title:        string, // "Rename bob", "Kick bob", "Ban bob", "Stop the video of bob"
 	fieldLabel:   string,
 	placeholder:  string,
 	note:         string,
@@ -797,6 +820,19 @@ buildAdminConfirmView :: proc(
 		view.note =
 			"Ends every session of the account and refuses its sign-in until you unban it. " +
 			"Sign-up is open, so they can still join with a new key as a new account."
+	case .StopVideo:
+		view.title = fmt.aprintf("Stop the video of %s", name, allocator = allocator)
+		view.fieldLabel = "Reason (optional)"
+		view.placeholder = "Shown to them"
+		view.maxBytes = common.ADMIN_REASON_MAX_BYTES
+		view.confirmLabel = "Stop video"
+		view.danger = true
+		view.note = fmt.aprintf(
+			"Ends their camera and screen share. They cannot share either for %d minutes, in any " +
+			"room. Voice and chat go on. You cannot take this back early.",
+			common.VIDEO_STOP_BLOCK_MINUTES,
+			allocator = allocator,
+		)
 	case .None:
 	}
 	if confirm.unverifiedReport {

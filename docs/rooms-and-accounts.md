@@ -266,6 +266,12 @@ their holders may do, and to whom, is in [Rank](#rank).
 - **Kick:** ends every session of an account. Its client tells the user, with the reason, and does
   not reconnect by itself until the user presses **Retry now**. Admins cannot kick themselves or
   another admin (revoke the role first).
+- **Stop video** (protocol 58, #230): ends an account's camera and screen share and keeps it from
+  sharing either for ten minutes, in every room and from every device; voice and chat go on. The
+  rules are those of a kick, and whoever may kick someone may do it. The person is told that a
+  moderator did it, the reason if there is one, and when they can share again. It also works on
+  someone who shares nothing at that moment. Another stop starts the ten minutes again, and nobody
+  can end them early. The server keeps them in memory: a restart forgets them.
 - **Ban and unban:** a ban ends every session of the account and refuses its sign-in ("This
   account is banned from this server", with the reason); its client does not retry. The same
   rules as for a kick apply. An admin may leave the reason out; a holder of **Ban people** must
@@ -331,7 +337,7 @@ The permissions are fixed in code; there are no custom ones.
 | **Create invites** | Create invite codes (see [Registration](#registration)) | Any role |
 | **Approve sign-ups** | Accept or decline sign-up requests, and see every account | Any role |
 | **Manage roles** | Create, edit, order and delete the roles below one's own, and give them to people who rank below (protocol 47, see [Rank](#rank)) | Any role |
-| **Kick people** | End the sessions of people who rank below (protocol 47) | Any role |
+| **Kick people** | End the sessions of people who rank below (protocol 47), and stop their video for ten minutes (protocol 58) | Any role |
 | **Ban people** | Ban and unban people who rank below, always with a reason for a ban, and see why accounts are banned (protocol 47). A ban also takes the person out of every encrypted room, and an unban does not bring them back | Any role |
 | **Rename people** | Rename people who rank below, and lock the name (protocol 47) | Any role |
 | **Manage messages** | Delete the messages of people who rank below, in every room the account is in (protocol 45, see [Deleting other people's messages](#deleting-other-peoples-messages)), and handle reports on those (protocol 48, see [Reported messages](#reported-messages)) | Any role |
@@ -360,12 +366,12 @@ top of the list ranks highest; `admin` is always first, alone, and cannot be mov
 share a place. An account ranks by its **highest** role, and an account without roles ranks below
 every role.
 
-**Acting on people.** Kick, ban, unban, rename, giving and taking roles, and deleting someone's
+**Acting on people.** Kick, stop video, ban, unban, rename, giving and taking roles, and deleting someone's
 messages need the permission **and** a rank above the other account's:
 
 - Someone of the same rank is out of reach, and so is an admin. So are you yourself.
-- Admins are not bound by this. They keep the rules above: no kick or ban of another admin, and
-  the server always has an admin.
+- Admins are not bound by this. They keep the rules above: no kick, video stop or ban of another
+  admin, and the server always has an admin.
 - A holder of Ban people may also lift a ban that an admin or somebody above them made, as long as
   the banned person ranks below them, and may ban such a person again with another reason. A ban
   carries no rank of its own; the moderation log keeps both.
@@ -373,8 +379,9 @@ messages need the permission **and** a rank above the other account's:
   if they did not exist.
 - A ban also stops what the account had asked for just before, if the server has not done it yet:
   such a request counts as one from somebody without permissions, without a rank and in no room.
-- One session can kick, ban and unban 30 times a minute in all; the rest is refused ("Too many
-  kicks and bans at once; wait a minute"), so that nobody floods the moderation log.
+- One session can kick, ban, unban and stop video 30 times a minute in all; the rest is refused
+  ("Too many kicks, bans and video stops at once; wait a minute"), so that nobody floods the
+  moderation log.
 
 **Managing roles** without being an admin (**Manage roles**):
 
@@ -401,12 +408,13 @@ earlier, when they had no effect, are cleared.
 ### Moderation Log
 
 Every action on an account or a role is kept: who did it, to whom, when, the reason, and what
-changed. That covers making and removing admins, renames, kicks, bans, unbans, restrictions, and
-creating, editing, moving, deleting and giving roles, by admins and by everyone else.
+changed. That covers making and removing admins, renames, kicks, video stops, bans, unbans,
+restrictions, and creating, editing, moving, deleting and giving roles, by admins and by everyone
+else.
 
 - An entry is written in the same statement as the change, so nothing happens without its entry and
   nothing is logged that did not happen. A refused request leaves none, and neither does one that
-  changes nothing, except a kick or a ban.
+  changes nothing, except a kick, a video stop or a ban.
 - Names are kept as they were at the time, also when the account is renamed or the role is deleted
   later. The entries hold no message text, invite codes or keys.
 - Admins read it in Server settings → **Moderation log**, newest first, all of it or one person's

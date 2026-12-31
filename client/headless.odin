@@ -692,6 +692,7 @@ HEADLESS_ADMIN_ACTION_NAMES := [common.AdminAction]string {
 	.TruncateRoomLog = "room-log-truncate",
 	.SetVideoSettings = "video-settings",
 	.MoveRole = "role-move",
+	.StopVideo = "stop-video",
 }
 
 // The words room-create and room-edit take for a room type, and what room_created,
@@ -2054,9 +2055,9 @@ HeadlessRoomMemberRequestJSON :: struct {
 	userID:   int,
 }
 
-// The result of admin-role, admin-rename, admin-kick, admin-ban, and admin-unban: the request
-// went out. The answer arrives as admin_result (with user_updated, account_updated, or the
-// target's session_ended) or as a protocol_error naming the refusal.
+// The result of admin-role, admin-rename, admin-kick, admin-stop-video, admin-ban and
+// admin-unban: the request went out. The answer arrives as admin_result (with user_updated,
+// account_updated, or the target's session_ended) or as a protocol_error naming the refusal.
 HeadlessAdminRequestJSON :: struct {
 	ok:       bool,
 	cmd:      string,
@@ -2238,6 +2239,9 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		headlessCommandAdminRename},
 	{"admin-kick", 1, 0, .Optional, "admin-kick USER_ID [REASON...]",
 		"kick-members: ends every session of an account", headlessCommandAdminKick},
+	{"admin-stop-video", 1, 0, .Optional, "admin-stop-video USER_ID [REASON...]",
+		"kick-members: ends an account's camera and screen share, and keeps it from sharing for " +
+		"10 minutes", headlessCommandAdminStopVideo},
 	{"admin-ban", 1, 0, .Optional, "admin-ban USER_ID [REASON...]",
 		"ban-members: bans an account and ends its sessions (REASON is required for everyone " +
 		"but admins)", headlessCommandAdminBan},
@@ -4200,6 +4204,20 @@ headlessCommandAdminKick :: proc(harness: ^HeadlessHarness, command: ^HeadlessPa
 	reason := command.argCount > 1 ? command.args[1] : ""
 	state := &harness.state
 	errorMessage := State_sendAdminKickUser(state, state.selected_server_id, userID, reason)
+	headlessWriteAdminRequest(harness, command, errorMessage, userID)
+}
+
+headlessCommandAdminStopVideo :: proc(
+	harness: ^HeadlessHarness,
+	command: ^HeadlessParsedCommand,
+) {
+	userID := headlessAdminTarget(harness, command)
+	if userID == 0 {
+		return
+	}
+	reason := command.argCount > 1 ? command.args[1] : ""
+	state := &harness.state
+	errorMessage := State_sendAdminStopVideo(state, state.selected_server_id, userID, reason)
 	headlessWriteAdminRequest(harness, command, errorMessage, userID)
 }
 

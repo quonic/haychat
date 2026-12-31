@@ -452,6 +452,11 @@ testAdminRequestsGoThroughTheBridgeAndTrackTheAnswer :: proc(t: ^testing.T) {
 		"The reason must be at most 256 bytes long, without control characters.",
 		"the long reason error",
 	)
+	testing.expect(
+		t,
+		len(State_sendAdminStopVideo(&state, server.id, 9, "two\nlines")) > 0,
+		"expected a video stop's reason checked like a kick's",
+	)
 	testExpectString(
 		t,
 		State_sendAdminKickUser(&state, server.id, 9, "two\nlines"),
@@ -476,6 +481,12 @@ testAdminRequestsGoThroughTheBridgeAndTrackTheAnswer :: proc(t: ^testing.T) {
 				return State_sendAdminKickUser(state, serverID, 9, " cool off ")
 			},
 			{action = .Kick, userID = 9, reason = "cool off"},
+		},
+		{
+			proc(state: ^State, serverID: int) -> string {
+				return State_sendAdminStopVideo(state, serverID, 9, " not here ")
+			},
+			{action = .StopVideo, userID = 9, reason = "not here"},
 		},
 		{
 			proc(state: ^State, serverID: int) -> string {
@@ -588,6 +599,7 @@ testAdminTransportBuildsEachRequest :: proc(t: ^testing.T) {
 		{{action = .SetRole, userID = 9, flag = true}, .ClientAdminSetRole},
 		{{action = .Rename, userID = 9, nickname = "robert", flag = true}, .ClientAdminRenameUser},
 		{{action = .Kick, userID = 9, reason = "cool off"}, .ClientAdminKickUser},
+		{{action = .StopVideo, userID = 9, reason = "not here"}, .ClientAdminStopVideo},
 		{{action = .Ban, userID = 9, flag = true, reason = "spam"}, .ClientAdminBanUser},
 		{{action = .MoveRole, roleID = 4, belowRoleID = 2}, .ClientAdminMoveRole},
 	}
@@ -605,6 +617,8 @@ testAdminTransportBuildsEachRequest :: proc(t: ^testing.T) {
 			}
 		case .Kick:
 			payload = common.ClientAdminKickUserPayload{userId = 9, reason = "cool off"}
+		case .StopVideo:
+			payload = common.ClientAdminStopVideoPayload{userId = 9, reason = "not here"}
 		case .Ban:
 			payload = common.ClientAdminBanUserPayload{userId = 9, banned = true, reason = "spam"}
 		case .MoveRole:
@@ -688,6 +702,11 @@ testHeadlessAdminCommandsAndEvents :: proc(t: ^testing.T) {
 			"admin-kick 9 cool off",
 			`{"ok":true,"cmd":"admin-kick","serverID":955,"userID":9}`,
 			{action = .Kick, userID = 9, reason = "cool off"},
+		},
+		{
+			"admin-stop-video 9 not here",
+			`{"ok":true,"cmd":"admin-stop-video","serverID":955,"userID":9}`,
+			{action = .StopVideo, userID = 9, reason = "not here"},
 		},
 		{
 			"admin-ban 9 spam",

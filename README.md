@@ -19,8 +19,9 @@ a server you run yourself, with a lightweight native client for Windows and Linu
 - **Several servers** in one client, each with its own display name and settings, which a
   [settings file](docs/user-guide.md#exporting-and-importing-settings) carries to another computer.
 - **Administration from the client:** create, edit and delete rooms (text, voice, or both),
-  grant the admin role, rename, kick, ban and unban accounts, and give roles with delegated
-  permissions (room management, invite codes, approving sign-ups) and per-room permissions.
+  grant the admin role, rename, kick, ban and unban accounts, stop someone's video, and give roles
+  with delegated permissions (room management, invite codes, approving sign-ups) and per-room
+  permissions.
 - **Open or invite-only sign-up:** anyone may join, or only with an invite code (optionally
   approved by a person), with invite links, codes that give roles or a single room, and
   accounts restricted to that room.

@@ -179,9 +179,12 @@ ServerVideoStreamsPayload_deinit :: proc(payload: ^ServerVideoStreamsPayload) {
 	payload.streams = nil
 }
 
+// For how long ClientAdminStopVideo (protocol.odin, protocol 58) keeps an account from sharing.
+VIDEO_STOP_BLOCK_MINUTES :: 10
+
 // ServerVideoStreamEnded: the server ended the sender's stream of kind (a lost permission, the
-// kind turned off, a text-only room edit, ...), to the sender only; a stop it asked for is not
-// reported. reason is owned.
+// kind turned off, a text-only room edit, a moderator's stop, ...), to the sender only; a stop it
+// asked for is not reported. reason is owned.
 ServerVideoStreamEndedPayload :: struct {
 	roomId: int,
 	kind:   VideoStreamKind,

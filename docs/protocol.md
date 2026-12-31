@@ -305,6 +305,7 @@ version below therefore needs clients and servers rebuilt together.
 | 55 | [Rooms and voice with several devices](#rooms-and-voice-with-several-devices-protocol-55) (#86): member log entries of format 2, which a device signs, and the server's `SetDevices`; `lists` in `ServerRoomLog`; `logHash`, `deviceKey`, `signer` and `leafHashes` in `ClientRoomKeyEnvelope`, `logHash`, `signer` and `leafHashes` in `ClientVoiceKey`, the first three or two of them in what the server passes on; `ServerRoomKeyRequest.deviceKey`; `ClientEnvelopeWraps` (275) for large key envelopes; up to 500 wraps (schema migration 35). Stored entries and envelopes stay as they are |
 | 56 | [A sign-in that names nobody](#the-handshake-protocol-56) (#290 step 2, transport v6): `ClientAuthRequest` is only `sealedIdentity`, 528 bytes, with `ClientIdentityPayload{nickname, clientDeviceKey, claims}` and the device's signature inside; `ClientHello` lost `nickname` and `clientDeviceKey`; `ServerAuthChallenge` (16) is retired; new labels and layouts for both signatures and all keys; answers to a sign-in are padded to 2048 bytes or a doubling of it. No schema migration |
 | 57 | An account can have several devices (#86, [below](#several-devices-per-account-protocol-50)): the server takes device lists and second devices, and `ServerAccountDevices` (276) tells an account's own devices which of them are online and when each was last here. `ClientJoinVoice` lost `deviceId`: a re-join is of the same device when its session signed in with the same key. No schema migration |
+| 58 | Stopping someone's video (#230, [below](#stopping-someones-video-protocol-58)): `ClientAdminStopVideo{userId, reason}` (277) ends the camera and screen share of an account and keeps it from sharing for ten minutes, by the rules of a kick; `AdminAction.StopVideo` 15 and `ModerationAction.StopVideo` 15. No schema migration |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -1138,6 +1139,8 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   permission to kick people" (likewise "ban or unban", "rename"), "Unknown user" (also for a target
   that the requester may not see), "You cannot kick yourself" and so on, "You can only kick people
   who rank below you", and "A ban needs a reason" for a ban without one by someone who is no admin.
+  `ClientAdminStopVideo` (protocol 58) is checked like a kick, by the same statement:
+  [Stopping someone's video](#stopping-someones-video-protocol-58).
 - **Reasons** are at most 256 bytes without control characters (`common.adminReasonIsValid`); the
   server cleans them as below, and one of only spaces and invisible characters is empty. An unban
   carries one too; it is only logged.
@@ -1155,8 +1158,9 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   database may hold older ones. A name in a sentence of the server's
   (`ServerAdminActionResult.message`) stands between U+2068 and U+2069 when it has a letter from
   right to left or an old name's U+200E or U+200F (#333).
-- **Limits.** Kicks, bans and unbans count together, `common.ADMIN_REMOVALS_PER_MINUTE` (30) a
-  minute per session; the rest is refused with "Too many kicks and bans at once; wait a minute".
+- **Limits.** Kicks, bans, unbans and (protocol 58) video stops count together,
+  `common.ADMIN_REMOVALS_PER_MINUTE` (30) a minute per session; the rest is refused with "Too many
+  kicks, bans and video stops at once; wait a minute".
   A requester who is banned while a request waits in the server's queue holds no permission and no
   rank and is in no room for the statement that carries it out, which refuses the change like one
   from an account that never had them. Requests that need no permission are refused as well: a
@@ -1198,11 +1202,12 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   that still listed the account, and a field that the action has no use for is empty.
   `ModerationAction` is pinned: GrantAdmin 1,
   RevokeAdmin 2, Rename 3, Kick 4, Ban 5, Unban 6, Restrict 7, Unrestrict 8, CreateRole 9, EditRole
-  10, DeleteRole 11, MoveRole 12, SetRoles 13, InviteRoles 14; a client shows a newer value
-  neutrally. InviteRoles (protocol 51) is written when a new account gets roles from its invite
-  code, at the sign-up or, with approval, when the approved account is made: the account is the
-  target, whoever made the code the actor (0 for a code made in SQL), with `rolesAdded` and the
-  permissions before and after. The entry names neither the code nor who approved the request.
+  10, DeleteRole 11, MoveRole 12, SetRoles 13, InviteRoles 14, StopVideo 15; a client shows a newer
+  value neutrally. StopVideo (protocol 58) has the target and the reason, as Kick does. InviteRoles
+  (protocol 51) is written when a new account gets roles from its invite code, at the sign-up or,
+  with approval, when the approved account is made: the account is the target, whoever made the code
+  the actor (0 for a code made in SQL), with `rolesAdded` and the permissions before and after. The
+  entry names neither the code nor who approved the request.
 - **Bans.** `ClientAdminListBans{beforeId}` (BanMembers) is answered by
   `ServerAdminBans{beforeId, bans, hasMore}`, at most 500 bans of accounts the requester may see:
   `AdminBan{userId, reason, bannedAt, bannedByUserId, bannedByName}`, the last two 0 and empty for
@@ -2668,7 +2673,9 @@ camera and one screen stream.
   in that room's voice ("Join this room's voice to share video"); the room allows voice ("Voice is
   disabled in this room"); `HAYCHAT_VIDEO_ENABLED` ("Video is disabled on this server"); the kind
   is on (above); the sender holds ShareCamera or ShareScreen in the room ("You may not share your
-  camera in this room", "... your screen ..."); fewer than `maxStreamsPerRoom` streams in the room
+  camera in this room", "... your screen ..."); no moderator stopped the account's video in the last
+  ten minutes ([below](#stopping-someones-video-protocol-58)); fewer than `maxStreamsPerRoom` streams
+  in the room
   ("This room has as many video streams as it allows") and `maxStreamsPerServer` on the server
   ("This server has as many video streams as it allows"); and, with a budget, the floors of every
   watched stream plus the new stream's floor times the room's other voice participants within
@@ -2685,8 +2692,9 @@ camera and one screen stream.
   leaves voice ("You left voice", also on `ClientLeaveVoice` or a switch to another room), is
   removed from the room or the room is deleted or made text-only (the voice reason), joins voice
   on another device ("joined voice on another device"), loses the kind's room bit ("You may no
-  longer share your camera in this room", "... your screen ...") or the kind is turned off. A
-  disconnect ends it with no message. Every end sends the room's voice sessions the list again.
+  longer share your camera in this room", "... your screen ..."), a moderator stops the account's
+  video ([below](#stopping-someones-video-protocol-58)) or the kind is turned off. A disconnect ends
+  it with no message. Every end sends the room's voice sessions the list again.
 - **Watching.** Every other session in the room's voice is a viewer of each stream: cameras start
   at Low, screens at Off. `ClientVideoSubscribe{quality}` changes this session's quality of one
   stream (its own and missing streams are ignored; an unknown quality is a protocol error); Off
@@ -2836,6 +2844,29 @@ camera and one screen stream.
   Cameras are left at the server's Low unless `video_receive_cameras` is off (then Off); screens
   stay Off until the user watches; while the main pane shows another room every subscription is
   sent as Paused (V11), and a placement layer's wish waits 500 ms before it is sent.
+
+### Stopping someone's video (protocol 58)
+
+`ClientAdminStopVideo{userId, reason}` (277, #230) ends every stream the account sends, camera and
+screen, and lets it start none for ten minutes (`common.VIDEO_STOP_BLOCK_MINUTES`), in every room and
+from every device. Voice and chat go on.
+
+- **Who may** is who may kick the account: an admin, or a holder of KickMembers who ranks above it.
+  The checks, the reason (at most 256 bytes, cleaned the same way) and the count per minute are the
+  kick's. The refusals: "You do not have permission to stop people's video", "You cannot stop your own
+  video this way", "Remove the admin role before stopping an admin's video", "You can only stop the
+  video of people who rank below you" and "Unknown user".
+- **The answer** is `ServerAdminActionResult{StopVideo, userId}` ("bob cannot share video for 10
+  minutes"). It is the same when the account shares nothing or is offline, and the ten minutes start
+  then too. Every stop is in the moderation log (StopVideo 15).
+- **The account's session** that was sharing gets `ServerVideoStreamEnded` for each stream: "A
+  moderator stopped your video. You can share again in 10 minutes. Reason: …", without the last
+  sentence when no reason was given. A start meanwhile is refused with `ServerVideoStartRejected`: "A
+  moderator stopped your video. You can share again in 4 minutes.", rounded up. Neither says who it
+  was. An account that shared nothing learns of the stop only from such a refusal.
+- **The ten minutes** belong to the account: a voice re-join, another room or device, a new
+  connection and a kick do not end them. Another stop starts them again; there is no way to end them
+  early. They are kept in the server's memory only, so a restart of the server forgets them.
 
 ## End-to-end encryption primitives
 

@@ -1874,6 +1874,18 @@ ClientServerTransport_adminKickUser :: proc(
 	)
 }
 
+ClientServerTransport_adminStopVideo :: proc(
+	transport: ^ClientServerTransport,
+	userID: int,
+	reason: string,
+) -> bool {
+	return ClientServerTransport_sendEncryptedRuntimeMessage(
+		transport,
+		.ClientAdminStopVideo,
+		common.ClientAdminStopVideoPayload{userId = userID, reason = reason},
+	)
+}
+
 ClientServerTransport_adminBanUser :: proc(
 	transport: ^ClientServerTransport,
 	userID: int,
