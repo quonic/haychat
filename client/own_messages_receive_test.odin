@@ -175,8 +175,8 @@ testAPinIsNeverReplacedByAnotherComputer :: proc(t: ^testing.T) {
 	)
 	changed := OwnTestComputer_pin(&net, desktop, .A, 20)
 	assert(changed.keyChanged, "expected the change noted")
-	contact, ok := KeyPin_ownContact(changed^, net.serverKeys[.A])
-	assert(ok && .KeyChanged in contact.flags, "expected the others told that it was a change")
+	contact := KeyPin_ownContact(changed^, net.serverKeys[.A])
+	assert(.KeyChanged in contact.flags, "expected the others told that it was a change")
 	laptop.online = {.A}
 	hand(&net, laptop, OwnTestNet_say(&net, desktop, .A, {ownTestContactItem(contact)}))
 	assert(
@@ -266,9 +266,8 @@ testAPinRemembersWhoseWordItIs :: proc(t: ^testing.T) {
 		KeyPin_verifiedBy(pin).deviceKey == laptop.key,
 		"expected the one that compared the numbers itself to be named",
 	)
-	told, ok := KeyPin_ownContact(pin, {})
+	told := KeyPin_ownContact(pin, {})
 	assert(
-		ok &&
 		told.flags == {.Verified} &&
 		told.viaCount == 1 &&
 		told.via[0] == laptop.key,
@@ -284,9 +283,9 @@ testAPinRemembersWhoseWordItIs :: proc(t: ^testing.T) {
 	)
 	// Compared here: what the others said stays noted, and does not count.
 	pin.verified = true
-	told, ok = KeyPin_ownContact(pin, {})
+	told = KeyPin_ownContact(pin, {})
 	assert(
-		ok && KeyPin_verifiedBy(pin) == nil && told.viaCount == 0 && .Verified in told.flags,
+		KeyPin_verifiedBy(pin) == nil && told.viaCount == 0 && .Verified in told.flags,
 		"expected this computer's own word",
 	)
 
@@ -327,18 +326,89 @@ testAPinRemembersWhoseWordItIs :: proc(t: ^testing.T) {
 		"expected it confirmed",
 	)
 
-	// As many devices as can be named, and one more.
+	// As many devices as can be named, and one more: the key is told, and nothing that could not be
+	// taken back.
 	far := KeyPin_init(OWN_TEST_BOB, key, 100)
 	defer KeyPin_deinit(&far)
-	long := contact
+	long := via(contact, {.Verified})
 	long.viaCount = common.OWN_CONTACT_VIA_MAX
 	for &device in long.via {
 		device = testDevice().key
 	}
 	KeyPin_hear(&far, long, desktop.key, here.key, 1, 1_000, isNew = true)
-	_, ok = KeyPin_ownContact(far, {})
-	assert(!ok, "expected it not to be passed on without naming everybody")
+	told = KeyPin_ownContact(far, {})
+	assert(
+		told.accountKey == key && told.flags == {.NotConfirmed} && told.viaCount == 0,
+		fmt.tprintf("expected the key alone, and not as this computer's word, got %v", told),
+	)
+	KeyPin_hear(&far, via(contact, {}, phone), laptop.key, here.key, 1, 1_000)
+	told = KeyPin_ownContact(far, {})
+	assert(
+		told.flags == {} && told.viaCount == 2 && told.via[0] == laptop.key,
+		fmt.tprintf("expected the key by those who can be named, got %v", told),
+	)
+	KeyPin_hear(&pin, long, desktop.key, here.key, 1, 1_000)
+	pin.verified = false
+	told = KeyPin_ownContact(pin, {})
+	assert(
+		told.flags == {.Verified} && told.viaCount == 1,
+		fmt.tprintf("expected the mark by those who can be named, got %v", told),
+	)
+	known := KeyPin_init(OWN_TEST_BOB, key, 100)
+	defer KeyPin_deinit(&known)
+	KeyPin_hear(&known, long, desktop.key, here.key, 1, 1_000)
+	told = KeyPin_ownContact(known, {})
+	assert(
+		told.flags == {} && told.viaCount == 0 && KeyPin_isVerified(known),
+		fmt.tprintf("expected the key as this computer's own word, without the mark, got %v", told),
+	)
 	free_all(context.temp_allocator)
+}
+
+// A stolen laptop says that bob is verified and that it has this from eight others. Computers that
+// the account never had are not believed. With eight that it had once, the mark is taken and goes no
+// further, and the others still hear what matters more: the device that bob removed.
+@(test)
+testNamesOfEightDoNotSilenceAContact :: proc(t: ^testing.T) {
+	net: OwnTestNet
+	OwnTestNet_begin(t, &net)
+	defer OwnTestNet_end(&net)
+	desktop := OwnTestNet_add(&net, "desktop")
+	before: [common.OWN_CONTACT_VIA_MAX]common.DevicePublicKeyBytes
+	for &deviceKey in before {
+		net.listed += 1
+		old := TestDeviceAccount_add(&net.account, net.listed)
+		TestDeviceAccount_remove(&net.account, old, net.listed)
+		deviceKey = old.key
+	}
+	laptop := OwnTestNet_add(&net, "laptop")
+	phone := OwnTestNet_add(&net, "phone")
+	bob := ownTestContact(OWN_TEST_BOB)
+	OwnTestComputer_meet(&net, desktop, .A, bob, TestDeviceAccount_list(bob, 1_000))
+	OwnTestNet_run(&net, 60_000)
+	assert(pinBob(&net, phone) != nil, "expected bob told")
+
+	for wrong in ([?]common.DevicePublicKeyBytes{testDevice().key, before[0], laptop.device.key}) {
+		via := before
+		via[7] = wrong
+		contact := contactOf(&net, bob, {.Verified}, ..via[:])
+		hand(&net, desktop, OwnTestNet_say(&net, laptop, .A, {ownTestContactItem(contact)}))
+		assert(!KeyPin_isVerified(pinBob(&net, desktop)^), "expected names that cannot be refused")
+	}
+	contact := contactOf(&net, bob, {.Verified}, ..before[:])
+	hand(&net, desktop, OwnTestNet_say(&net, laptop, .A, {ownTestContactItem(contact)}))
+	assert(KeyPin_isVerified(pinBob(&net, desktop)^), "expected the mark")
+
+	bobsLaptop := TestDeviceAccount_add(&bob, 2_000)
+	TestDeviceAccount_remove(&bob, bobsLaptop, 3_000)
+	OwnTestComputer_meet(&net, desktop, .A, bob, TestDeviceAccount_list(bob, 3_000))
+	OwnTestNet_run(&net, 60_000)
+	isKnown := false
+	for device in pinBob(&net, phone).known.devices {
+		isKnown ||= device.deviceKey == bobsLaptop.key && device.removedAt != 0
+	}
+	testing.expect(t, isKnown, "expected the phone to hear of the device that bob removed")
+	testing.expect(t, !KeyPin_isVerified(pinBob(&net, phone)^), "expected the mark to go no further")
 }
 
 // The dialog that compares keys says which computer compared them and when this one heard of it,

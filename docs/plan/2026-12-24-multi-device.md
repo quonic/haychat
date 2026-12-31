@@ -2255,7 +2255,11 @@ It is the reason for 6B.
   at the pin that it came from a change (`key_changed`). Pins from before format 11 do not have it, so a
   change that was accepted before the update is told like any other pin, to computers that have none.
 - **"The dialog names the marks" (11.4)** needs the names of all that a mark passed through. It keeps up
-  to eight. A mark that came through more is not passed on.
+  to eight. A mark that came through more is not passed on, because nobody could take it back. The key
+  and the newest lists of such a contact are told all the same, as "not yet confirmed" if they too came
+  that way. Otherwise a stolen computer could silence a contact, and the news of its removed devices,
+  by saying "verified" with eight names. What an unchanged client cannot have said is ignored: a name
+  that is on none of the account's lists, one that is there twice, or the sender's own.
 - **A pin in a backup is not marked as told.** What was verified on the computer that wrote the file
   counts as verified here, as since #84. If that computer is stolen later, 6C cannot tell such a mark
   from one that was made here.

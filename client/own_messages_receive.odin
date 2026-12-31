@@ -360,6 +360,32 @@ OwnMessages_readPart :: proc(
 	}
 }
 
+// Whether an unchanged client can have said it. What it has from others it has from devices of this
+// account, each one named once and never itself, and it had their list when it signed the message. So
+// the list is here too.
+@(private = "file")
+State_ownContactIsPossible :: proc(
+	state: ^State,
+	from: OwnItemFrom,
+	contact: common.OwnContact,
+) -> bool {
+	contact := contact
+	via := contact.via[:contact.viaCount]
+	known, _ := State_accountDevices(
+		state,
+		from.serverID,
+		State_selfUserID(state, from.serverID),
+	).?
+	for deviceKey, index in via {
+		if deviceKey == from.deviceKey ||
+		   slice.contains(via[:index], deviceKey) ||
+		   !deviceIsListed(known.devices[:], deviceKey) {
+			return false
+		}
+	}
+	return true
+}
+
 // A contact on any server that this computer is on, not only the one that the message came through.
 @(private = "file")
 State_receiveOwnContact :: proc(
@@ -371,6 +397,10 @@ State_receiveOwnContact :: proc(
 	e2ee := State_e2eeOfServerKey(state, contact.serverIdentityPublicKey)
 	accountKey, _ := common.identityPublicKeyFromHex(state.config.public_key)
 	if e2ee == nil || contact.accountKey == accountKey || contact.accountKey == {} {
+		return
+	}
+	if !State_ownContactIsPossible(state, from, contact) {
+		fmt.println("[Warning] What another computer of this account said of a contact cannot be so")
 		return
 	}
 	lists := make([dynamic][]u8, 0, contact.listCount, context.temp_allocator)

@@ -54,14 +54,13 @@ KeyPin_isVouched :: proc(pin: KeyPin) -> bool {
 	return keyPinBestSource(pin.sources[:], ofMark = false) != nil
 }
 
-// What this computer tells the others of the pin, without its lists. False when it had it from
-// more devices than can be named.
+// What this computer tells the others of the pin, without its lists. The account key always, or a
+// computer could keep the news of a contact from the others by naming as many devices as fit.
 KeyPin_ownContact :: proc(
 	pin: KeyPin,
 	serverKey: common.IdentityPublicKeyBytes,
 ) -> (
 	contact: common.OwnContact,
-	ok: bool,
 ) {
 	contact = {
 		serverIdentityPublicKey = serverKey,
@@ -74,23 +73,24 @@ KeyPin_ownContact :: proc(
 	if pin.keyChanged {
 		contact.flags += {.KeyChanged}
 	}
-	if KeyPin_isVerified(pin) {
-		contact.flags += {.Verified}
-	}
 	if pin.verified {
-		return contact, true // whoever compared the numbers knows the key too
+		contact.flags += {.Verified}
+		return contact // whoever compared the numbers knows the key too
 	}
-	source := keyPinBestSource(pin.sources[:], ofMark = .Verified in contact.flags)
-	if source == nil {
-		return contact, true
-	}
-	if source.viaCount >= common.OWN_CONTACT_VIA_MAX {
-		return {}, false
+	// The word of too many devices to name them all is not passed on: nobody could take it back.
+	source := keyPinBestSource(pin.sources[:], ofMark = true)
+	if source != nil && source.viaCount < common.OWN_CONTACT_VIA_MAX {
+		contact.flags += {.Verified}
+	} else if source = keyPinBestSource(pin.sources[:], ofMark = false); source == nil {
+		return contact
+	} else if source.viaCount >= common.OWN_CONTACT_VIA_MAX {
+		contact.flags += {.NotConfirmed}
+		return contact
 	}
 	contact.via[0] = source.deviceKey
 	copy(contact.via[1:], source.via[:source.viaCount])
 	contact.viaCount = 1 + source.viaCount
-	return contact, true
+	return contact
 }
 
 // Takes in what the device from, not this one (ownDevice), said at saidAt (Unix milliseconds) of

@@ -109,10 +109,7 @@ ownTellContact :: proc(
 	pin: KeyPin,
 	serverKey: common.IdentityPublicKeyBytes,
 ) {
-	contact, ok := KeyPin_ownContact(pin, serverKey)
-	if !ok {
-		return
-	}
+	contact := KeyPin_ownContact(pin, serverKey)
 	newest := make([dynamic]common.KnownDeviceList, 0, 4, context.temp_allocator)
 	for list in pin.known.lists {
 		if list.isNewest {
