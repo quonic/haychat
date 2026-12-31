@@ -21,6 +21,7 @@ use today is envelope version 3: [F0](#f0-envelope-v3).
 | `client.testKeyBackupMessagesBench` | The same messages in a key backup (#85, F1b): export, opening, restoring, "Only add the messages this computer lacks", and the memory for them | As above with `-define:ODIN_TEST_NAMES=client.testKeyBackupMessagesBench` |
 | `dev/message-cache-measure.sh` | Live: starting the client and showing a room's first page with 0, 60 and 100,000 cached messages (#85) | The same command as `dev/e2ee-measure.sh`; alone: `HAYCHAT_E2EE_MEASURE_ONLY=message-cache ./dev.sh live --e2ee-measure` |
 | `dev/message-sync-measure.sh` | Live: the first sync of 10,000 room messages and 2000 direct ones, the bytes of a sign-in with nothing new, and of a page of a direct conversation, each beside a client that does not sync (#85) | The same command as `dev/e2ee-measure.sh`; alone: `HAYCHAT_E2EE_MEASURE_ONLY=message-sync ./dev.sh live --e2ee-measure` |
+| `dev/key-forwards-measure.sh` | Live: joining an encrypted Full history room with 200 and 1000 sender chains, and a second device of an account (#79) | `HAYCHAT_E2EE_MEASURE_ONLY=key-forwards ./dev.sh live --e2ee-measure`; it does not run without that |
 
 The bench tests print Markdown table rows prefixed `[crypto-bench]` or `[keystore-bench]`; they
 warn when they were not built with `-o:speed`. Both are table-driven: a later package adds its
@@ -1100,3 +1101,81 @@ server in memory before it says who it is went down, because the hello's keys ar
 | ServerAuthChallenge packet | 96 | gone |
 | ClientAuthRequest packet | 209 | 572 |
 | Client sends, both packets | 1581 | 1874 |
+
+## Joining a room with many sender chains (#79)
+
+`main` at ee65946f (protocol 55, migration 36), 2026-12-30, the machine of the baseline, Odin
+dev-2026-12-nightly:0cb00f8, `-o:speed`, everything in one pod with PostgreSQL 17 on a tmpfs. Other
+builds used the machine (load average 30 to 85, for 5000 chains 9 to 26, on 48 threads), so the times
+are upper limits. `dev/key-forwards-measure.sh`; every chain has one message.
+
+**What is real:** every chain was started, sealed, stored and used by a client the normal way. The
+writers only dropped the chain before each message instead of starting the program anew, and four
+members wrote all of them, in one epoch. The second device needs `HAYCHAT_TEST_DEVICE_LISTS`.
+
+### As it is
+
+A adds somebody. "Online": they are signed in, and the time starts with the Add. "Offline": they sign
+in when the server has all forwards, and the time starts there. "Device": A's own second device signs
+in for the first time and asks for each chain. 50 members for 200 and 1000 chains, 10 for 5000. Online
+is three runs for 200 and 1000 chains, everything else one.
+
+| | 200 online | 200 offline | 200 device | 1000 online | 1000 offline | 1000 device | 5000 online | 5000 offline |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Envelopes for the newcomer | 200 | 200 | 200 | 1000 | 1000 | 1000 | 5000 | 5000 |
+| Newest page readable, ms | 672 to 732 | 232 | 282 | 3275 to 3623 | 908 | 310 | 22,052 | 19,193 |
+| Everything readable, ms | 730 to 826 | 312 | 531 | 5929 to 6013 | 2545 | 3829 | 52,283 | 28,844 |
+| Newcomer's CPU, ms | 570 to 700 | 290 | 470 | 5210 to 5430 | 2320 | 3220 | 50,970 | 29,480 |
+| Newcomer's UI thread busy, ms | 579 to 680 | 265 | 430 | 5480 to 5640 | 2345 | 3516 | 50,953 | 28,345 |
+| Its longest step, ms | 137 to 157 | 61 | 109 | 189 to 202 | 229 | 124 | 553 | 799 |
+| A's CPU, ms | 80 to 100 | 80 | 80 | 290 to 370 | 360 | 420 | 1520 | 1520 |
+| A's longest step, ms | 79 to 103 | 83 | 11 | 262 to 401 | 451 | 29 | 1350 | 1386 |
+| Server's CPU without PostgreSQL, ms | 80 to 90 | 70 | 80 | 280 to 320 | 260 | 310 | 1260 | 1140 |
+| A sent, MB | 0.39 | 0.39 | 0.40 | 1.97 | 1.97 | 1.98 | 9.77 | 9.77 |
+| Newcomer received, MB (messages, log and keys too) | 1.09 | 0.70 | 0.74 | 4.89 | 2.89 | 3.06 | 14.4 | 13.6 |
+| Requests for keys, pages (computed) or one for each chain | 0 | 7 | 200 | 0 | 32 | 1000 | 79 | 157 |
+
+- **An envelope is 1649 bytes in the database** (core, leaf hash and wrap), and the two tables grow by
+  2.2 kB for each with indexes: 2.2 MB for a newcomer at 1000 chains, 11 MB at 5000. On the wire it is
+  just under 2 kB.
+- **The server had all forwards about 0.5, 1.6 and 6.4 s after the Add.** They go through its one
+  database connection one after the other. A disk with `fsync` makes that longer; not measured.
+- **Four more members who are signed in made no clear difference** when the newcomer is online (200 and
+  1000 chains, once each): the forwards come before anything is asked for. When something is asked for, every member who
+  is there seals an answer, and the server keeps the first.
+
+### Where the newcomer's time goes
+
+An instrumented build, 10 members, 1000 chains, online: two runs. Opening the envelopes is the small part.
+
+| What | ms |
+| --- | --- |
+| Opening 1000 envelopes | 181, 217 |
+| Encoding the key store 1000 times, once for each chain that a message proves (`State_roomChainsKeepChecked`) | 1106, 1877 |
+| Looking at the waiting messages again after every envelope (`State_roomChainsReopenPending`), with the saves in it | 3632, 4403 |
+| UI thread in all | 5347, 7112 |
+
+- The key store holds every chain, so saving it for each of them grows with the square: 29 s of the 51 s
+  at 5000 chains.
+- A waiting message's signature is checked before its chain is looked for, so each live envelope
+  verifies the whole newest page again, about 4 ms.
+- The forwards go out oldest first, so the newest page, which somebody looks at, opens last.
+
+### The same with three small changes in the client
+
+A prototype, not in the product: the key store is saved once per frame, waiting messages are looked at
+once per frame, and the forwards go out newest first. No change of the protocol.
+
+| 10 members | Newest page, ms | Everything, ms | UI thread busy, ms | Longest step, ms |
+| --- | --- | --- | --- | --- |
+| 1000 online, as it is (two runs) | 4297, 5268 | 5655, 7469 | 5347, 7112 | 165, 190 |
+| 1000 online, first and third change (two runs) | 120, 188 | 1688, 2025 | 822, 1283 | 58, 118 |
+| 1000 offline, as it is | 2258 | 2824 | 2632 | 320 |
+| 1000 offline, first and third change | 63 | 683 | 405 | 28 |
+| 5000 online, as it is | 22,052 | 52,283 | 50,953 | 553 |
+| 5000 online, all three | 101 | 8208 | 3589 | 20 |
+| 5000 offline, as it is | 19,193 | 28,844 | 28,345 | 799 |
+| 5000 offline, all three | 92 | 4598 | 3160 | 31 |
+
+What is left at 5000 online is mostly the server storing the forwards one by one (about 7 s), and A's
+one step of 1.3 s, which sealing a few in each frame would take apart.

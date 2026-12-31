@@ -1624,6 +1624,9 @@ print one result line like every command; events keep printing while they run.
 | `line-times on\|off` | `on` adds `"atMS"` (Unix time in milliseconds, three decimals) to every line printed after it, events and results alike, so a script can line up events from several processes on one host. |
 | `reconnect-latency COUNT [PAUSE_MS]` | Reconnects COUNT times (at most 1000) and times each from the request to its `connected` event (ENet's connect, the transport handshake and the sign-in), waiting PAUSE_MS (default 200) after each for the sign-in's follow-up traffic: `{"ok":true,"cmd":"reconnect-latency","serverID":1,"count":50,"connected":50,"summary":{"p50MS","p95MS","maxMS","meanMS"}}`. The `connected` events it causes are printed but taken off `wait`'s count. A reconnect that takes more than 20 s ends the run. |
 | `dm-history-time USER_ID [MAX_PAGES]` | Loads the direct conversation with USER_ID page by page from the newest, until the server has no older page (or MAX_PAGES, default 1000), and times each page from its request until the client applied it, envelopes opened: `pages`, `messages`, `opened` (encrypted messages that opened), `totalMS`, `firstPageMS` and `page` (`p50MS`, `p95MS`, `maxMS`, `meanMS`). Each page also prints as its `direct_history` event. |
+| `room-chains-seed ROOM_ID COUNT` | Test only (#79): sends COUNT messages to an encrypted room, each on a sender chain of its own, as COUNT runs of the client would, and waits until the server stored each. |
+| `room-join-time ROOM_ID MESSAGES [TIMEOUT_MS]` | Opens an encrypted room as soon as its member log is verified, also when this account is not in it yet, and waits (default 60 s) until all of its MESSAGES messages are opened: Unix times in ms `joinedAtMS` (the log), `pageAtMS` (the newest page came), `newestAtMS` (all of it was readable) and `allAtMS`, and `page`, `items`, `chains` (held) and `requested` (chains it asked the members for). `ok` is false when the time ran out. |
+| `ui-work [reset]` | How long the thread that is the window's UI thread was busy without a pause: `steps`, `totalMS`, `maxMS`, `over16MS` and `over100MS`, since the start or the last `reset`. One step is what the window does in a frame besides drawing. The lines that the harness prints are in it. |
 
 `chat-latency` (see [Attachments](#attachments)) times a message from send to its echo, and
 `voice-stats` reports `firstDecodeMS` (see [Voice Stats](#voice-stats)).
@@ -1662,6 +1665,12 @@ for 10,000 room messages and 2000 direct ones (`HAYCHAT_SYNC_MEASURE_ROOM`,
 `HAYCHAT_SYNC_MEASURE_DIRECT`), its next sign-in with nothing new, with 100 more direct
 conversations (`HAYCHAT_SYNC_MEASURE_PEERS`), and a page of a direct conversation, beside a profile
 that does not sync. `HAYCHAT_E2EE_MEASURE_ONLY=message-sync` runs this part alone.
+
+`dev/key-forwards-measure.sh` (#79) runs only with `HAYCHAT_E2EE_MEASURE_ONLY=key-forwards`, on a
+server that takes device lists: somebody joins an encrypted Full history room with 50 members and
+200 and then 1000 sender chains, signed in or not, and a second device of an account does.
+`HAYCHAT_FORWARDS_MEASURE_CHAINS` ("200 1000"), `_MEMBERS` (50), `_WRITERS` (4), `_ROUNDS` (3),
+`_SCENARIOS` ("others online offline device") and `_TIMEOUT` (60) change what it does.
 
 ## Example: Two Agents Chatting
 
