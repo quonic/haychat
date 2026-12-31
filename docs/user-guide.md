@@ -788,9 +788,9 @@ after noise suppression. RNNoise adds 10 ms of delay and costs about 0.6 % of on
 WebRTC's suppressor adds none, and removes less noise than RNNoise (about 18 dB of steady
 noise, against RNNoise's 60 dB or more), which the speech gate makes up for between words. Both
 are made for speech: WebRTC's suppressor takes a steady sound such as a held note for noise and
-makes it much quieter, so turn noise suppression off to play music to the others. It
-changes nothing in what is sent over the network: it works the same in encrypted and
-unencrypted rooms, and listeners need nothing.
+makes it much quieter, so turn noise suppression off to play music to the others. Noise
+suppression changes nothing in what is sent over the network: it works the same in encrypted
+and unencrypted rooms, and listeners need nothing.
 
 - RNNoise 0.2 removes loud typing less well than older versions did; key clicks can still get
   through.

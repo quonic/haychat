@@ -510,10 +510,17 @@ espeak-ng sentences, eight recorded voices from alsa-utils):
 | 0.5 s | 0.1, 0.2 dB | 0.8, 1.4 dB |
 | 2 s | 0.0, 0.0 dB | 0.1, 0.3 dB |
 
-So a user who joins and then speaks is not quieter. The microphone is open from the join on, also
-while muted or with push-to-talk, so the suppressor knows the background long before most first words.
-Only somebody who is already talking in the first tenths of a second is, for about half a second:
-while voice comes back after a reconnect, on another device, or when echo cancellation is turned on.
+"None" is not the second row of the live runs: there the suppressor had heard digital silence since
+the join, here it has heard nothing at all.
+
+So a user who joins and then speaks is not quieter (under 1.5 dB even over −40 dBFS noise). The
+microphone is open from the join on, also while muted or with push-to-talk, so the suppressor knows
+the background long before most first words. Two cases are quieter, for about half a second:
+
+- somebody who is already talking in the first tenths of a second, while voice comes back after a
+  reconnect, on another device, or when echo cancellation is turned on;
+- by 1.4 dB, somebody whose microphone gives digital silence until they speak, such as one with a
+  mute switch of its own.
 
 Tried against that, and left out:
 
@@ -522,12 +529,15 @@ Tried against that, and left out:
   when that second was digital silence. RNNoise behind AEC3 also takes speech away in double talk.
 - **Half a second of −60 dBFS white noise through the suppressor after each reset:** no loss at all
   (0.0 dB at −60 dBFS), and double talk 1 dB better in its first two seconds. But an echo that is
-  there from the first frame is learned as background today, and is not any more with it. With speech
-  as the echo and no noise at the microphone, −65 dBFS was left of it from the first to the second
-  second instead of −75, with −60 dBFS of noise −67 instead of −69. In
+  there from the first frame is then no longer learned as background. With speech as the echo and no
+  noise at the microphone, −65 dBFS of it was left in the second second instead of −75, with −60 dBFS
+  of noise −67 instead of −69. In
   `testVoiceCaptureStageCancelsADelayedEcho`, where the echo is noise, 27 dB of it were removed
   instead of 45, no more than by AEC3 alone. What is left is hard to hear, but the gain is half a
   second in a rare case, and the echo must not get worse for that.
+
+Not tried: keeping what the suppressor learned when echo cancellation is turned off and on again.
+It does not run in between, so it would start from the background of before the pause.
 
 ## Listening Yourself
 
