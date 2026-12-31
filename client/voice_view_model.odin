@@ -272,7 +272,7 @@ VoiceBarView :: struct {
 	// Protocol 24: the room grants this account no SpeakInVoice (VOICE_SPEAK_NOT_PERMITTED_NOTE
 	// in note); it listens only.
 	speakDenied:  bool,
-	// #208: the Camera and Share screen toggles (joined only), and why the last video start
+	// #208: the Camera and Screen toggles (joined only), and why the last video start
 	// failed or a stream ended (state.video.lastError, borrowed).
 	showVideo:    bool,
 	videoError:   string,

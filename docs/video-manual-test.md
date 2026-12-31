@@ -255,7 +255,7 @@ source code; nobody has tried COSMIC, gamescope or niri.
 
 `screen:dxgi[:INDEX][@FPS]` (`client/video_screen_dxgi.odin`) duplicates a whole monitor with
 DXGI Desktop Duplication. INDEX is the `index` of `--screen-check --list`, the order the
-**Share screen** picker lists: SDL puts the primary display first (index 0), then the others
+**Screen** picker lists: SDL puts the primary display first (index 0), then the others
 in Windows' enumeration order. Without an index it shares the primary display, which is what
 the client shares by default on Windows.
 
@@ -369,7 +369,7 @@ resolution timer now (`client/video_pace_windows.odin`).
   own), `X11` on X11 and `DXGI` on Windows (show `videoScreenMonitors()`' list, on the main
   thread; its `index` is the spec's INDEX), `None` elsewhere.
 - `videoScreenPortalAvailable()`, `videoScreenX11Available()` and `videoScreenDXGIAvailable()`
-  give the reason to show on a greyed **Share screen** button; call them once, not every
+  give the reason to show on a greyed **Screen** button; call them once, not every
   frame. The first one asks the session bus, up to 10 s for each question when it does not
   answer, and cannot be cancelled: only `client --screen-check` calls it, never the UI thread.
 - `videoOpenScreenPortal(options, &result)` blocks while the picker is open: run it off the UI

@@ -2125,7 +2125,7 @@ Timeouts default to 5000 ms and may be at most 600000.
 | `save-path PATH` | Answers the next **Save…** (a file card's button or its menu entry) with PATH instead of opening the save dialog. The file is written as `PATH.part` and renamed once checked. It also answers the next **Export…** in Settings → Keys and **Export settings…** in Settings → General. |
 | `drop-file PATH` | Pushes an `SDL_EVENT_DROP_FILE` for PATH, as when a file is dragged onto the window: it goes to the composer on screen. |
 | `hold-keys on\|off` | Keeps the server's answers to encryption key fetches back while on, and applies them in order when turned off, so a direct conversation with someone new stays at "Setting up encryption…" and its messages stay queued (#136). Test only: it changes what the window does with an answer, never what is sent. |
-| `video-source camera\|screen SPEC` | The source the window's next camera or screen start opens, as the harness's `video-source` (for example `pattern:640x360@15`): the voice bar's **Camera** then sends a test pattern and no real camera is opened, and **Share screen** skips the monitor picker. Settings → Video's preview uses the camera spec too. See [Video](#video-1). |
+| `video-source camera\|screen SPEC` | The source the window's next camera or screen start opens, as the harness's `video-source` (for example `pattern:640x360@15`): the voice bar's **Camera** then sends a test pattern and no real camera is opened, and **Screen** skips the monitor picker. Settings → Video's preview uses the camera spec too. See [Video](#video-1). |
 | `wait-id TIMEOUT_MS NAME [INT...]` | Waits until the widget `ui.idOf(NAME, INT...)` is drawn in view (the timeout comes first, since the IDs are integers), e.g. `wait-id 30000 video-tile 1 1 7 0` for user 7's camera tile. |
 | `quit` | Ends the script and closes the window. Reaching the end of the file does the same. |
 
@@ -2429,7 +2429,7 @@ a click on it, Escape or **Back to grid** in its menu returns to the grid; Watch
 screen it watches. A tile's right-click menu is `menu-item` with the `ContextMenuAction` value
 (`VideoFocus`, `VideoUnfocus`, `VideoWatch`, `VideoStopWatching`, then `MuteForMe` and the
 volume slider). The voice bar's toggles are `voice-camera` and `voice-screen` ("Camera", "Camera
-on", "Share screen", "Sharing"); on X11 and Windows **Share screen** opens a monitor picker
+on", "Screen", "Sharing"); on X11 and Windows **Screen** opens a monitor picker
 (`video-monitor INDEX`, `video-monitor-cancel`), which a `video-source screen` spec skips.
 Settings → Video is `settings-tab 2`, and Server settings → Admin → Video's controls are
 `admin-video-camera`, `admin-video-screen`, `admin-video-field SERVER FIELD` (the
