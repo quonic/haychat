@@ -399,6 +399,8 @@ deviceNoticeButtons :: proc(
 	case .Protect:
 		append(&buttons, DeviceNoticeButton{.Protect, "Set a passphrase…"})
 		append(&buttons, DeviceNoticeButton{.NotNow, "Not now"})
+	case .Changed:
+		append(&buttons, DeviceNoticeButton{.NotNow, "OK"})
 	case .KeyMissing:
 		append(&buttons, DeviceNoticeButton{.Protect, "Choose a key backup…"})
 		append(&buttons, DeviceNoticeButton{.NotNow, "Not now"})

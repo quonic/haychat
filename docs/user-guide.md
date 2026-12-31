@@ -1371,6 +1371,11 @@ you [remove](#your-computers) stays out.
 - **"The key that is still on this computer without one is deleted as soon as HayChat has signed in to
   a server."** The computer has just got a key of its own, and a server has to know that before
   the account's key can go. Connect to one of your servers.
+- **"Your account has a new passphrase."** It was set on another of your computers, on the day that
+  HayChat names, and the one before does not count any more. If you set one on two computers at
+  nearly the same time, only one of them counts, and the notice comes on the other computer. If it
+  was not you, somebody else has your account's key, and another passphrase does not take it from
+  them: make a new account and tell your contacts.
 - **"No passphrase can be set on this computer."** Your account has had 64 computers, counting the
   ones that you removed, and that is as many as it can have. Setting the passphrase would need one
   place more. Make a new account and tell your contacts.

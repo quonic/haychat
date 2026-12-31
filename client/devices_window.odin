@@ -223,6 +223,7 @@ OwnDeviceNoticeKind :: enum u8 {
 	BecameDevice, // This computer did, by itself
 	Added, // Another one was, and nobody said so here
 	NewKey, // Another one got a key of its own in the place of the account's (MD6)
+	Changed, // Another one has set another passphrase
 	PlaceFree, // This copy waited for one of the five places, and there is one now
 	Join, // Nothing can be signed before the account key joins the lists
 	Gone, // A computer that the user said is gone cannot be removed without the passphrase
@@ -282,6 +283,20 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 		notice.text =
 			"It can no longer sign in. The messages that are on it stay here. To use it again, " +
 			"make a file with Add a computer… on one of your other computers, and restore it here."
+		return
+	}
+	if State_passphraseWasChanged(state) {
+		// Before everything that asks for the passphrase.
+		lockedAt := LockedAccountKey_lockedAt(state.config.lockedKey)
+		day := messageDeviceDate(lockedAt)
+		notice.kind = .Changed
+		notice.title = "Your account has a new passphrase."
+		notice.text = fmt.tprintf(
+			"It was set on another of your computers%s%s. Use that one from now on, also if you " +
+			"have set one here.",
+			len(day) > 0 ? " on " : "",
+			day,
+		)
 		return
 	}
 	if State_devicesAsksWhich(state) {
@@ -395,7 +410,7 @@ OwnDeviceAnswer :: enum u8 {
 	RemoveIt,
 	EnterPassphrase,
 	Protect,
-	NotNow,
+	NotNow, // Also Later, and OK for what the user only has to know
 	ShowFiles,
 	Try,
 }

@@ -2137,6 +2137,20 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
   sends the copy that lost is told as one with an older passphrase, and gets the other one.
   `testPassphrasesOfTheSameSecondEndAsOne` has four computers and lets the copies arrive in 60 random
   orders.
+- **The user hears of a passphrase that was set on another computer:** "Your account has a new
+  passphrase. It was set on another of your computers on 2027-01-03. Use that one from now on, also
+  if you have set one here." Otherwise whoever set one here at nearly the same time, or on a computer
+  with a clock that is behind, would type the wrong one for ever.
+- **It is said when a copy from another computer takes the place of one that was here** (kept in
+  `passphrase_changed_at` until **OK**). Not on a computer that gets its first copy: nobody knows a
+  passphrase from there, and the reminder that they had until then is over. Not of a passphrase
+  that was set here, nor of one that a key backup brought, because the user has just typed it. A
+  copy with the same passphrase, made after a key backup brought back a lost `account.dat`, is said
+  as a new one too, because no computer can tell.
+- **It does not name the computer.** A copy also comes from one that only passes it on, and it does
+  not say where it was made. Naming the wrong one would send the user to look in the wrong place.
+- **The mark is written before `account.dat`** and counts only once that has the copy. A client that
+  ends in between gets the copy again (`testAPassphraseFromElsewhereIsSaid`).
 
 **What is in which file**
 
@@ -2308,6 +2322,8 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
 
 **When the user is asked**
 
+- **"Your account has a new passphrase" comes before everything that asks for it,** also before the
+  question which of five computers goes. Only a computer that was removed does not say it.
 - **The order of the notices goes on after the ones of 12.1:** a place is free for this copy, lists
   have to be joined, a computer that is gone is still on the account, another computer has a new key,
   then the reminder to set a passphrase or that the key is missing here, computers without the

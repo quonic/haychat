@@ -117,6 +117,7 @@ version has started on a profile, no older one does, so raising it is a breaking
 | `private_key`, `public_key` | The client's Ed25519 identity in hex (64 characters each), generated on first start. A new one is made only when both are missing; one that is not valid is [an error](#a-config-that-cannot-be-read). In an account with a passphrase `private_key` is not there: see `account_key_locked` |
 | `account_key_locked` | `true`: the account has a [passphrase](user-guide.md#the-accounts-passphrase) (#86). `private_key` is not in this file any more but, locked with the passphrase, in [`account.dat`](#accountdat), and this computer signs in with `device_private_key`. Written by HayChat; do not add, change or delete it by hand |
 | `locked_key_devices[]` | What the account's other computers have of the locked key: `device_key`, `sent_at` (which copy this computer sent it last) and `confirmed_at` (which copy came from it). A copy goes by the time in it, in Unix seconds. HayChat says from this which computers have no passphrase yet |
+| `passphrase_changed_at` | The time in the locked key that came from another of the account's computers and took the place of another one here, while the user has not said **OK** to "Your account has a new passphrase." It counts only as long as that copy is the one in `account.dat`. Default 0 |
 | `passphrase_ask_after`, `passphrase_files_after`, `passphrase_try_after` | Until these times (Unix seconds) HayChat does not say again that the account or one of its computers has no passphrase, that there are key backups with an older one, and does not ask whether you still know yours. **Not now** and **Later** set them 30 days ahead; the question comes a year after the passphrase was last typed. Default 0 |
 | `servers[]` | Configured servers: `id`, `name`, `short_name` (rail label), `host`, `port` |
 | `servers[].pinned_server_public_key`, `servers[].pinned_server_fingerprint` | The server identity pinned on first connect. Cleared when the server's address changes or by **Forget key** in Server settings; replaced by **Trust the new key** |
@@ -284,8 +285,9 @@ table above under the same names, and has nothing that is not a preference:
   its default too.
 - **Left out on purpose:** every key, signature and seed (the account belongs in a key backup),
   the account's computers (`device_lists[]`, `own_devices[]`, `key_backups[]`) and its passphrase
-  (`account_key_locked`, `locked_key_devices[]`, `passphrase_ask_after`, `passphrase_files_after`,
-  `passphrase_try_after`), `restored_key_stores`, `servers[].use_invite_code`,
+  (`account_key_locked`, `locked_key_devices[]`, `passphrase_changed_at`, `passphrase_ask_after`,
+  `passphrase_files_after`, `passphrase_try_after`), `restored_key_stores`,
+  `servers[].use_invite_code`,
   `servers[].video_screen_restore_token`, the server's `id` and fingerprint; and what belongs to
   one computer: `voice_input_device`, `voice_listen_only`, `voice_output_device`,
   `video_camera_device` and `register_url_handler`; and what protects you, so that no file can weaken

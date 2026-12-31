@@ -130,8 +130,13 @@ LockedKeyTaken :: enum u8 {
 
 // Takes a locked key in the place of the one that is here, if there is one: it is written, and the
 // old one is gone with that. The clear key in config.json goes by the steps of
-// State_accountLockTick, which begin at once.
-State_takeLockedKey :: proc(state: ^State, locked: LockedAccountKey) -> LockedKeyTaken {
+// State_accountLockTick, which begin at once. isFromElsewhere: another computer sent it, so the
+// user hears of a passphrase that is not the one of before.
+State_takeLockedKey :: proc(
+	state: ^State,
+	locked: LockedAccountKey,
+	isFromElsewhere := false,
+) -> LockedKeyTaken {
 	accountKey, ok := common.identityPublicKeyFromHex(state.config.public_key)
 	if !ok || !lockedAccountKeyIsValid(locked, accountKey) {
 		return .Refused
@@ -141,16 +146,20 @@ State_takeLockedKey :: proc(state: ^State, locked: LockedAccountKey) -> LockedKe
 	}
 	next := Config_clone(state.config)
 	defer Config_deinit(&next)
+	lockedAt := LockedAccountKey_lockedAt(locked)
+	isAnother := isFromElsewhere && state.config.lockedKey != {}
+	if isAnother {
+		next.passphrase_changed_at = lockedAt
+	}
+	marksChange := lockedAt == LockedAccountKey_lockedAt(state.config.lockedKey)
 	Config_setLockedKey(&next, locked)
 	if State_keepsProfile(state) {
 		directory := getConfigDir()
 		defer delete(directory)
-		// The marks in config.json first when they change, or a client that ends in between would
-		// think that the others have this copy.
-		marksChange :=
-			LockedAccountKey_lockedAt(locked) ==
-			LockedAccountKey_lockedAt(state.config.lockedKey)
-		if marksChange && !saveConfig(next) {
+		// What config.json says about this copy goes first. If the client ends in between, the
+		// copy comes again. The other way round nobody would tell the user of the passphrase, and
+		// this computer would think that the others have this copy.
+		if (isAnother || marksChange) && !saveConfig(next) {
 			return .NotSaved
 		}
 		if !accountFileSave(directory, next) {
@@ -158,6 +167,7 @@ State_takeLockedKey :: proc(state: ^State, locked: LockedAccountKey) -> LockedKe
 		}
 	}
 	Config_setLockedKey(&state.config, locked)
+	state.config.passphrase_changed_at = next.passphrase_changed_at
 	// What was put off was about another passphrase, and whoever set this one knows it.
 	state.config.passphrase_ask_after = 0
 	state.config.passphrase_files_after = 0
@@ -326,7 +336,7 @@ State_receivedLockedKey :: proc(
 	}
 	locked: LockedAccountKey
 	copy(locked[:], data)
-	switch State_takeLockedKey(state, locked) {
+	switch State_takeLockedKey(state, locked, isFromElsewhere = true) {
 	case .NotSaved:
 		return false
 	case .Refused:

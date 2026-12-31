@@ -361,10 +361,20 @@ accountKeyDoneText :: proc(use: AccountKeyUse) -> string {
 
 // ── Notices ──────────────────────────────────────────────────────
 
-// Not now, or Later: the notice comes back.
+// Whether the copy of the locked key that is here came from another computer and took the place of
+// another one, and the user has not said OK to that yet: whoever types the old passphrase now, or
+// the one that they set here in the same moment, would be told that it is wrong.
+State_passphraseWasChanged :: proc(state: ^State) -> bool {
+	changedAt := state.config.passphrase_changed_at
+	return changedAt != 0 && changedAt == LockedAccountKey_lockedAt(state.config.lockedKey)
+}
+
+// Not now, or Later: the notice comes back. OK: it does not.
 State_passphrasePutOff :: proc(state: ^State, kind: OwnDeviceNoticeKind) {
 	until := e2eeNowUnix() + ACCOUNT_PASSPHRASE_PAUSE_SECONDS
 	#partial switch kind {
+	case .Changed:
+		state.config.passphrase_changed_at = 0
 	case .Protect, .KeyMissing, .Elsewhere:
 		state.config.passphrase_ask_after = until
 	case .OldFiles:

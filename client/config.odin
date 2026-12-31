@@ -121,6 +121,9 @@ Config :: struct {
 	// account.dat has the account key, locked. What the account's other computers have of it.
 	account_key_locked:        bool `json:"account_key_locked,omitempty"`,
 	locked_key_devices:        [dynamic]ConfigLockedKeyDevice `json:"locked_key_devices,omitempty"`,
+	// The time in the locked key that came from another computer with another passphrase, until the
+	// user has heard of it (State_passphraseWasChanged).
+	passphrase_changed_at:     u64 `json:"passphrase_changed_at,omitempty"`,
 	// Not before then (Unix seconds) HayChat says again: that the account, or one of its computers,
 	// has no passphrase; that there are key backups with an older one; and asks whether the user
 	// still knows it.
@@ -1048,6 +1051,7 @@ Config_clone :: proc(config: Config) -> Config {
 		encryption_key_created_at = config.encryption_key_created_at,
 		encryption_kem_seed = strings.clone(config.encryption_kem_seed),
 		unknown = strings.clone(config.unknown),
+		passphrase_changed_at = config.passphrase_changed_at,
 		passphrase_ask_after = config.passphrase_ask_after,
 		passphrase_try_after = config.passphrase_try_after,
 		passphrase_files_after = config.passphrase_files_after,

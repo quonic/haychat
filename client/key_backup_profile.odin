@@ -553,6 +553,7 @@ keyBackupMakeConfig :: proc(
 	} else {
 		common.wipeAndDeleteString(&next.unknown)
 		Config_deinitDevices(&next)
+		next.passphrase_changed_at = 0
 		next.passphrase_ask_after = 0
 		next.passphrase_files_after = 0
 		next.passphrase_try_after = 0

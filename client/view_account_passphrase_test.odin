@@ -590,3 +590,25 @@ testAFullAccountIsRefusedAPassphrase :: proc(t: ^testing.T) {
 	said = DevicesViewTest_shows(&test, "its key stays on this computer without one")
 	testing.expect(t, said, "expected the truth about this computer")
 }
+
+// A passphrase that was changed on another computer is said before the passphrase is asked for.
+@(test)
+testAChangedPassphraseIsSaidFirst :: proc(t: ^testing.T) {
+	test: DevicesViewTest
+	laptop: TestDevice
+	initTest(&test, &laptop)
+	defer DevicesViewTest_destroy(&test)
+	state := &test.state
+	lock(&test, 60)
+	Config_setDeviceGone(&state.config, laptop.key)
+	expectNotice(t, &test, .Gone)
+	locked := accountTestLock(state.config, u64(e2eeNowUnix()))
+	assert(State_receivedLockedKey(state, laptop.key, locked[:]), "expected it taken")
+	expectNotice(t, &test, .Changed)
+	DevicesViewTest_settle(&test)
+	title := "Your account has a new passphrase."
+	testing.expect(t, DevicesViewTest_shows(&test, title), "expected it said")
+	testing.expect(t, !hasWidget(&test, button(.EnterPassphrase)), "expected one thing at a time")
+	DevicesViewTest_click(t, &test, button(.NotNow))
+	expectNotice(t, &test, .Gone)
+}
