@@ -1114,7 +1114,7 @@ writers only dropped the chain before each message instead of starting the progr
 members wrote all of them. The first 200 of the 1000 chains are of one epoch and the other 800 of a
 later one, because everybody added between the sizes raises it; the 5000 are of one.
 
-### As it is
+### Before the change
 
 A adds somebody. "Online": they are signed in, and the time starts with the Add. "Offline": they sign
 in when the server has all forwards. "Device": A's own second device signs in for the first time and
@@ -1146,7 +1146,7 @@ for 5000. Online is three runs for 200 and 1000 chains, everything else one.
   against 2.89 at 1000. As soon as a message waits for a key the client fetches the room's envelopes
   from the first one (`State_roomChainsFollowUp`), while the live ones are still coming.
 - **Sometimes the newcomer asks the members for chains that the server has:** 79 of 5000 here, 50 of 110
-  online and 18 of 50 and 11 of 110 offline in runs of the review. The reason was not looked for here.
+  online and 18 of 50 and 11 of 110 offline in runs of the review. The reason is below.
 - **Four more members who are signed in made no clear difference** when the newcomer is online (200 and
   1000 chains, once each); nothing was asked for in those two runs. When something is asked for, every
   member who is there seals an answer, and the server keeps the first.
@@ -1154,7 +1154,7 @@ for 5000. Online is three runs for 200 and 1000 chains, everything else one.
   window at most 32 for each frame: at 60 Hz it cannot take 1000 live envelopes in less than 0.5 s, or
   5000 in less than 2.6 s.
 
-### Where the newcomer's time goes
+### Where the newcomer's time went
 
 A build with timers around the three procedures below, which is not in the repository; 10 members, 1000
 chains, online, two runs. Opening the envelopes is the small part.
@@ -1173,23 +1173,47 @@ chains, online, two runs. Opening the envelopes is the small part.
   somebody looks at, has the newest chains of every sender, so it opens late.
 - Nearly all forwards come twice when the newcomer is online (above).
 
-### The same with three small changes in the client
+### With the changes in the client
 
-A prototype, which is not in the repository either, so these numbers cannot be made again from here: the
-key store is saved once per frame, waiting messages are looked at once per frame, and the forwards go
-out in the reverse order of the key store. No change of the protocol. The change itself brings its own
-numbers, in place of this table.
+`main` at d11e0801 (protocol 56, migration 37) and the same with the change, 2026-12-30, on the same
+machine with other work on it (load average 28 to 97), 10 members, `dev/key-forwards-measure.sh`.
+The change has no part in the protocol or in the files:
 
-| 10 members | Newest page, ms | Everything, ms | UI thread busy, ms | Longest step, ms |
+- The key store is saved, and waiting messages are looked at, once per frame.
+- A seals the newest chains first, at most 16 in a frame.
+- While older chains come live, the newcomer neither fetches the room's envelopes nor asks the members,
+  until no new one came for half a second, and in one session for 30 s at most. Nobody is asked for a
+  chain that is here: the message sync looks at its waiting items a few at a time, and the client asked
+  for the others.
+
+| 1000 chains | Online before (three runs) | Online after (four runs) | Offline before | Offline after | Device before | Device after |
+| --- | --- | --- | --- | --- | --- | --- |
+| Newest page readable, ms | 3598 to 3760 | 84 to 150 | 834 | 48 | 312 | 132 |
+| Everything readable, ms | 5651 to 6027 | 1478 to 1989 | 2306 | 631 | 3305 | 1612 |
+| Newcomer's UI thread busy, ms | 5316 to 5671 | 593 to 992 | 2027 | 372 | 2973 | 837 |
+| Its longest step, ms | 171 to 230 | 12 to 56 | 132 | 21 | 143 | 12 |
+| A's longest step, ms | 407 to 423 | 7 to 17 | 415 | 7 | 29 | 11 |
+| Newcomer received, MB | 4.77 | 2.93 to 2.99 | 2.78 | 2.78 | 2.97 | 2.97 |
+| Chains asked for | 0 | 0 | 0 | 0 | 1000 | 1000 |
+
+| 5000 chains | Online before | Online after (two runs) | Offline before | Offline after |
 | --- | --- | --- | --- | --- |
-| 1000 online, as it is (two runs) | 4297, 5268 | 5655, 7469 | 5347, 7112 | 165, 190 |
-| 1000 online, first and third change (two runs) | 120, 188 | 1688, 2025 | 822, 1283 | 58, 118 |
-| 1000 offline, as it is | 2258 | 2824 | 2632 | 320 |
-| 1000 offline, first and third change | 63 | 683 | 405 | 28 |
-| 5000 online, as it is | 22,052 | 52,283 | 50,953 | 553 |
-| 5000 online, all three | 101 | 8208 | 3589 | 20 |
-| 5000 offline, as it is | 19,193 | 28,844 | 28,345 | 799 |
-| 5000 offline, all three | 92 | 4598 | 3160 | 31 |
+| Newest page readable, ms | 25,643 | 102, 139 | 3541 | 47 |
+| Everything readable, ms | 57,970 | 9081, 10,680 | 38,833 | 3581 |
+| Newcomer's UI thread busy, ms | 56,572 | 4368, 5926 | 37,640 | 2286 |
+| Its longest step, ms | 686 | 31, 75 | 857 | 21 |
+| A's longest step, ms | 1621 | 19, 30 | 1332 | 20 |
+| Newcomer received, MB | 14.4 | 14.4 | 13.6 | 13.6 |
+| Chains asked for | 137 | 0 | 0 | 0 |
 
-What is left at 5000 online is mostly the server storing the forwards one by one (about 7 s), and A's
-one step of 1.3 s, which sealing a few in each frame would take apart.
+The "after" runs for 1000 chains, and those for 5000 in the table, ran after the "before" ones and with
+less load (35 to 50). Runs at the same time gave 143 to 164 ms and 2025 to 2178 ms for 1000 online, and
+206 ms and 10,479 ms for 5000 online, with a limit of 10 s instead of 30: it ran out while the chains
+still came, and the newcomer asked for 100 that were on their way.
+
+What is left online is the server storing the forwards one by one, 500 to 700 in a second. That is about
+10 for each frame at 60 Hz, so a window's limit of 32 events does not hold it up.
+
+**What one envelope for many chains would still save** (computed, not built): about 90 % of the forwards'
+bytes, 0.15 MB instead of 2 MB for a newcomer at 1000 chains, the same on A's side and in the database,
+and most of the time that the server takes to store them, about 1.5 s at 1000 and 7 s at 5000.

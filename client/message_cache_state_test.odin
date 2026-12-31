@@ -73,6 +73,7 @@ cacheTestPump :: proc(state: ^State) {
 	for _ in 0 ..< 3 {
 		MessageCacheWorker_pump(state.messageCache.worker, true)
 		State_pollMessageCache(state)
+		roomChainTestEndFrame(state)
 	}
 }
 

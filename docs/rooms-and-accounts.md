@@ -224,7 +224,10 @@ an encrypted room:
 - **Full history in encrypted rooms** (protocol 20): the member who adds someone hands them
   every older room key it holds, and any member online answers the newcomer's requests for the
   rest, so the newcomer reads the room's earlier messages as members' clients come online. A
-  message whose key no online member holds waits until one connects. The server stores these
+  message whose key no online member holds waits until one connects. The keys go out newest first,
+  some in each frame (#79), so with thousands of them the client that added somebody should stay
+  online for some seconds: what it had not sent when it is closed, the newcomer asks others for.
+  The server stores these
   forwarded keys only for Full history rooms, and the clients check every one against the
   member list; forwarded keys give access, but every message is still verified against its
   real sender. From join encrypted rooms never forward anything.

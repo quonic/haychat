@@ -119,7 +119,7 @@ State_messageCacheStop :: proc(state: ^State) {
 		MessageCacheWorker_finish(cache.worker)
 		State_pollMessageCache(state)
 		// What the last reports changed in the key stores.
-		MessageCacheWorker_waitForKeyStores(cache.worker)
+		State_waitForKeyStores(state)
 		MessageCacheWorker_free(cache.worker)
 		cache.worker = nil
 	}
@@ -155,6 +155,7 @@ messageCacheUsageFree :: proc(cache: ^ClientMessageCache) {
 
 // Waits until the key stores the worker was given are on the disk, for whoever reads them there.
 State_waitForKeyStores :: proc(state: ^State) {
+	State_e2eeSaveDueStores(state)
 	if state.messageCache.worker != nil {
 		MessageCacheWorker_waitForKeyStores(state.messageCache.worker)
 	}
@@ -1368,7 +1369,7 @@ State_messageCacheApply :: proc(state: ^State, key: MessageCacheKey, isNew: bool
 	for serverID in serverIDs {
 		if key.kind == .Room {
 			State_roomChainsCompareWithCache(state, serverID, key.id, isNew)
-			State_roomChainsReopenPending(state, serverID, key.id)
+			State_roomChainsReopenLater(state, serverID, key.id)
 		} else {
 			State_directCompareWithCache(state, serverID, key.id, isNew)
 			State_directReopenPending(state, serverID)
