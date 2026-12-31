@@ -921,4 +921,19 @@ testAPassphraseFromElsewhereIsSaid :: proc(t: ^testing.T) {
 	testing.expect_value(t, State_ownDeviceNotice(state).kind, OwnDeviceNoticeKind.Changed)
 	// A file with the one that lost opens with a passphrase that does not count any more.
 	testing.expect_value(t, len(State_olderKeyBackups(state)), 1)
+
+	// And the other way round: the desktop's arrives while the key is being made here, and the one
+	// from here counts.
+	here, there = accountTestLock(state.config, at + 1), accountTestLock(state.config, at + 1)
+	if lockedKeyCountsMore(there, here) {
+		here, there = there, here
+	}
+	assert(receive(state, desktop, there), "expected it taken")
+	testing.expect(t, State_passphraseWasChanged(state), "expected it said")
+	taken = State_takeLockedKey(state, here)
+	testing.expect_value(t, taken, LockedKeyTaken.Taken)
+	testing.expect(t, !State_passphraseWasChanged(state), "expected nothing said of the user's own")
+	restart(&test)
+	testing.expect(t, state.config.lockedKey == here, "expected the user's own")
+	testing.expect(t, !State_passphraseWasChanged(state), "expected nothing said of the user's own")
 }
