@@ -2778,7 +2778,8 @@ wrong one. So every page says before the click what happens at once and what can
 - **Nothing outside the profile is touched.** Each step goes from an open directory to a name in it and
   follows no link: of one that has a name of HayChat's only the link goes. The profile's own path may be a link: then
   HayChat's files behind it go. Only names that HayChat gives are deleted. The page names what stays,
-  and the key backups that were made here, which HayChat does not delete.
+  says that key backups do, also the one this computer was added with, and names those that were made
+  here.
 - **Reading needs no server.** The reader takes the message cache, so it has the encrypted rooms and
   direct messages, without files. Rooms without encryption were never kept.
 - **The names of rooms and people are in the key store since then** (`names`, format 14). Before, the

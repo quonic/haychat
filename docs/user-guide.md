@@ -1459,9 +1459,11 @@ your messages.
 - **Delete everything on this computer…** deletes what HayChat has there: your messages, the keys and the
   settings. That cannot be undone. **If you did not remove this computer yourself, delete nothing:** then
   somebody else has your account's key, and what is on it may be all that you have left.
-  - Files that you saved from messages stay, and so do key backups, and files in HayChat's folder that
-    HayChat did not make. It names those that it knows of. A key backup still opens your account, so
-    delete it yourself if the computer goes to somebody else.
+  - Files that you saved from messages stay, and so do files in HayChat's folder that HayChat did not
+    make.
+  - Key backup files stay too, also the one that this computer was added with. HayChat names only those
+    that were made on it. A key backup still opens your account, so look for them and delete them
+    yourself.
   - If a file cannot be deleted, HayChat says which one and why, and **Try again** goes on. It also goes on
     by itself at the next start.
   - The disk can still have parts of what was deleted. Before the computer goes to somebody else, erase

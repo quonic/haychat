@@ -119,6 +119,7 @@ testARemovedComputerDeletesEverything :: proc(t: ^testing.T) {
 			DELETE_EVERYTHING_WARNING,
 			DELETE_EVERYTHING_TEXT,
 			"Your account stays on Desk.",
+			DELETE_EVERYTHING_BACKUPS_TEXT,
 			DELETE_EVERYTHING_FILES_TEXT,
 			"alice.hckeys",
 		}) {
@@ -139,7 +140,12 @@ testARemovedComputerDeletesEverything :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, !state.everything.deletion.failed, "got %v", state.everything.deletion)
 	DevicesViewTest_settle(&test.view)
-	for text in ([]string{"is deleted", DELETE_EVERYTHING_FILES_TEXT, "alice.hckeys"}) {
+	for text in ([]string {
+			"is deleted",
+			DELETE_EVERYTHING_BACKUPS_TEXT,
+			DELETE_EVERYTHING_FILES_TEXT,
+			"alice.hckeys",
+		}) {
 		testing.expectf(t, DevicesViewTest_shows(&test.view, text), "expected %q", text)
 	}
 	testing.expect(t, !os.exists(test.dir), "expected the profile gone")
@@ -193,16 +199,25 @@ testTheWindowNamesWhatCannotBeDeleted :: proc(t: ^testing.T) {
 	notes := keyBackupTestJoin(test.dir, "notes.txt")
 	assert(os.write_entire_file(notes, "mine") == nil, "expected the file")
 	state.everything.unthreaded = true
+	// This computer was added with a file and never made one: it says all the same that they stay.
+	for backup in state.config.key_backups {
+		delete(backup.path)
+	}
+	clear(&state.config.key_backups)
 	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
 		return step == .Delete && strings.has_suffix(path, ".hcmsgs")
 	}
 	State_askDeleteEverything(state)
+	DevicesViewTest_settle(&test.view)
+	testing.expect(t, DevicesViewTest_shows(&test.view, DELETE_EVERYTHING_BACKUPS_TEXT))
+	testing.expect(t, !DevicesViewTest_shows(&test.view, DELETE_EVERYTHING_FILES_TEXT))
 	DevicesViewTest_click(t, &test.view, ui.idOf("delete-everything"))
 	State_pollDeleteEverything(state)
 	DevicesViewTest_settle(&test.view)
 	for text in ([]string {
 			"Some files are still there.",
 			DELETE_EVERYTHING_FAILED_TEXT,
+			DELETE_EVERYTHING_BACKUPS_TEXT,
 			".hcmsgs",
 			"notes.txt",
 		}) {

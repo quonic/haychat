@@ -458,8 +458,9 @@ directory and has a name that HayChat gives.
 - **What stays.** Every file with another name, also in `keys` and `cache`, and with it its folder.
   Of a link that has one of HayChat's names only the link goes, and not what it leads to. When the profile directory is itself a link, what
   HayChat has in the folder behind it is deleted. HayChat lists what stays, up to 20 of them.
-- **What it does not look for:** key backups and other files outside the directory. It names the key
-  backups that were made on this computer (`key_backups[]`), and on Linux the config of a very old
+- **What it does not look for:** key backups and other files outside the directory. It says that they
+  stay, and names those that were made on this computer (`key_backups[]`), but not the one that this
+  computer was added with, which is not noted anywhere. It also names, on Linux, the config of a very old
   client (above), which a client without a `config.json` would start with again.
 - **Nothing is overwritten first.** SSDs and many file systems put new bytes somewhere else, so HayChat
   could not promise that the old ones are gone. Only erasing the whole disk does that.

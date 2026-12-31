@@ -19,9 +19,11 @@ DELETE_EVERYTHING_WARNING ::
 DELETE_EVERYTHING_REST_TEXT ::
 	"Files that you saved from messages stay. The disk may also still have parts of what was " +
 	"deleted, so before this computer goes to somebody else, erase the whole disk."
-DELETE_EVERYTHING_FILES_TEXT ::
-	"You saved your account's key in these files, and HayChat does not touch them. Delete them " +
-	"yourself:"
+// Also when HayChat knows of none: a computer does not note the file that it was added with.
+DELETE_EVERYTHING_BACKUPS_TEXT ::
+	"Key backup files stay too, also the one that this computer was added with. They have your " +
+	"account's key in them, so delete them yourself."
+DELETE_EVERYTHING_FILES_TEXT :: "HayChat knows where these are:"
 DELETE_EVERYTHING_OLD_CONFIG_TEXT ::
 	"The settings of a very old HayChat are still there. HayChat would start with them again. " +
 	"Delete them yourself:"
@@ -96,6 +98,8 @@ deleteEverythingAccountText :: proc(state: ^State) -> string {
 @(private = "file")
 viewFilesWithKey :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) {
 	everything := &state.everything
+	serverSettingsWrapped(ctx, column, DELETE_EVERYTHING_BACKUPS_TEXT, ctx.theme.warning)
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
 	if len(everything.files) > 0 {
 		viewPaths(ctx, column, DELETE_EVERYTHING_FILES_TEXT, everything.files[:])
 	}
