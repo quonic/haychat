@@ -153,7 +153,8 @@ set -euo pipefail
 #      first computer says that one was added, shows bob's in their conversation and in the dialog
 #      that compares keys, and removes the restored one with her passphrase. That one says so at its
 #      next start. Another copy of alice's profile, from before the passphrase, is started last and
-#      says that it is a device of its own.
+#      says that it is a device of its own. It gets the locked key from her other computers, and no
+#      profile of hers has the account's key without the passphrase then.
 #  18. a second start on a profile (#168): a plain window (no script) runs on a fresh profile;
 #      starting the client on it again exits at once with code 0, and the first window says it
 #      was asked to come to the front. With a headless client on the profile nobody answers:
@@ -1608,9 +1609,14 @@ screenshot $screenshot_dir/81b-devices-copied-list.bmp
 click-id rail-settings
 wait-gone "This computer is now a device of its own." 5000
 wait-text "# general" 15000
-# It does not have the passphrase yet, and there are other computers.
 wait 1000
 screenshot $screenshot_dir/81c-devices-copied-next.bmp
+# Her other computers give it the locked key, and then it deletes the one that it came with.
+click-id rail-settings
+click-id settings-tab 6
+wait-text "Change it…" 15000
+wait-gone "The key that is still on this computer without one" 15000
+screenshot $screenshot_dir/81e-devices-copied-locked.bmp
 quit
 EOF
 
@@ -2150,12 +2156,15 @@ computer_window removed "$removed_script" restored
 echo "==> [ui] a copy of alice's profile from before her passphrase becomes a device (#86)"
 computer_window late "$late_script" alicelate
 [[ $(alice_devices "removed_at = 0") == 3 ]] || fail "[devices] the old copy is no device"
-if grep -rqiF -- "$alice_account_key" "$work_dir"/profile-{alice,restored}; then
-	fail "[devices] alice's account key is in a profile that has it locked"
-fi
-[[ -s "$work_dir/profile-alice/haychat/account.dat" &&
-	-s "$work_dir/profile-restored/haychat/account.dat" ]] ||
-	fail "[devices] a profile of alice's has no locked account key"
+# The passphrase was set in alice's window. The others got the locked key from there: her other
+# session, which is the account's first computer and has a key of its own since, and this copy.
+for name in alice restored alicewatch alicelate; do
+	if grep -rqiF -- "$alice_account_key" "$work_dir/profile-$name"; then
+		fail "[devices] alice's account key is in the profile $name, which has it locked"
+	fi
+	[[ -s "$work_dir/profile-$name/haychat/account.dat" ]] ||
+		fail "[devices] the profile $name of alice's has no locked account key"
+done
 
 echo "==> [ui] alice made her room text-only in the room form, bob lists it as text-only"
 expect_ok bob rooms
@@ -2175,13 +2184,15 @@ expect_ok bob rooms
 echo "==> [ui] alice verified bob in the Verify encryption… dialog"
 key_stores=("$work_dir"/profile-alice/haychat/keys/*.json)
 [[ -f "${key_stores[0]}" ]] || fail "[e2ee] alice has no key store file"
-# Her window became a device of its own after that (81-devices-copied). So the mark is the word of
-# the computer that has the key which was hers until then, and that is her account key.
-alice_key=$(profile_key alice)
+# Her window became a device of its own after that, because her other session signed in with the same
+# key. So the mark is that one's word, by the key that it has since the account has a passphrase.
+first_key=$(tr -d ' \n' <"$work_dir/profile-alice/haychat/config.json" |
+	grep -oE '"account_key_successor":"[0-9a-f]{64}"') ||
+	fail "[devices] alice's window does not know the first computer's new key"
 bobs_pin=$(tr -d ' \t\n' <"${key_stores[0]}" | sed 's/{"user_id":/\n&/g' |
 	grep "^{\"user_id\":$user_bob,") || fail "[e2ee] alice's key store does not hold bob"
-verified_pattern="\"verified\":false,.*\"told_by\":\\[\{\"device_key\":\"${alice_key:14:64}\","
-verified_pattern+="\"verified_at\":[1-9]"
+verified_pattern="\"verified\":false,.*\"told_by\":\\[\{\"device_key\":\"${first_key:25:64}\","
+verified_pattern+="(\"vouched_at\":[0-9]+,)?\"verified_at\":[1-9]"
 [[ "$bobs_pin" =~ $verified_pattern ]] ||
 	fail "[e2ee] alice's key store does not hold bob verified"
 
