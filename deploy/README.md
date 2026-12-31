@@ -1019,9 +1019,7 @@ Leave out `--windows` (and the variables) for the server and Linux client only.
 build tools and the Windows SDK; see [docs/building.md](../docs/building.md#windows). Its
 `rnnoise.dll`, `haychat-webrtc-apm.dll` and `haychat-video.dll` come from the HayChat release
 pinned in `dev/toolchain.env`, not from source, so changes to the wrappers since that release are
-missing in them (see [docs/building.md](../docs/building.md#windows) for what that means now). Its
-picture decoder has no libwebp, and
-`build\windows\` holds no licences. To
+missing in them. Its picture decoder has no libwebp, and `build\windows\` holds no licences. To
 ship such a build, add everything the release zip carries besides the binaries: `LICENSE`,
 `THIRD_PARTY_NOTICES.md`, `deploy/client-README-windows.txt` (it holds the FreeType credit), and
 the licence files that `WINDOWS_CLIENT_LICENCES` in `deploy/release-artifacts.sh` lists, from
