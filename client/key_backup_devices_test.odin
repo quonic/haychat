@@ -171,6 +171,16 @@ testAnOlderBackupBecomesADeviceToo :: proc(t: ^testing.T) {
 		slice.contains(held[:], Config_encryptionKeyID(desktop.config)),
 		"expected its key",
 	)
+
+	// Such a file does not say which computer wrote it, so nobody's word is made of its marks.
+	state := State_initFromConfig(laptop.config)
+	defer State_deinit(&state)
+	delete(state.keyStoreDir)
+	state.keyStoreDir = keyStoreDirForProfile(laptop.dir, laptop.config)
+	e2ee, ok := State_e2eeEnsureStore(&state, laptop.config.servers[0].id)
+	assert(ok && len(e2ee.store.pins) == 1, "expected the contact")
+	pin := e2ee.store.pins[0]
+	testing.expect(t, pin.verified && len(pin.sources) == 0, "expected the mark as it was")
 }
 
 // Five computers are the most there can be. The one that wrote the file goes at once if it is not
@@ -373,7 +383,16 @@ testKeyBackupDatesThePins :: proc(t: ^testing.T) {
 	assert(ok && len(e2ee.store.pins) == 1, "expected the contact")
 	pin := &e2ee.store.pins[0]
 	testing.expect_value(t, pin.restoredFrom, NOW)
-	testing.expect(t, pin.verified, "expected the mark kept")
+	testing.expect(
+		t,
+		!pin.verified && KeyPin_isVerified(pin^) && len(pin.sources) == 1,
+		"expected the mark kept, and not as made here",
+	)
+	testing.expect_value(
+		t,
+		pin.sources[0],
+		KeyPinSource{deviceKey = contents.device, verifiedAt = NOW},
+	)
 	State_contactHeard(&state, serverID, pin.userID, "2023-11-14 22:13:20.000000")
 	testing.expect_value(t, pin.restoredFrom, NOW)
 	State_contactHeard(&state, serverID, pin.userID, "2023-11-14 22:13:21.000000")

@@ -11,7 +11,9 @@ import "core:slice"
 //   still so, and pass on that the user compared the numbers. Which device said it, whose word it
 //   had itself, and when it arrived stay with the pin. So it can all be taken back once one of
 //   these devices turns out to have been stolen (part 6C).
-// - What was compared on this computer is KeyPin.verified and no other device's to take.
+// - What was compared on this computer is KeyPin.verified and no other device's to take. What came
+//   with a copy of a profile or a key backup was not compared here: it is the word of the device
+//   that it came from (KeyStore_marksCameFrom).
 // - Nothing that is said later takes anything back. So it does no harm when the server hands
 //   messages out twice, late, or in another order.
 
@@ -160,10 +162,63 @@ KeyPin_source :: proc(pin: ^KeyPin, deviceKey: common.DevicePublicKeyBytes) -> ^
 // What the devices said that another pin of the same account key has and this one lacks.
 KeyPin_takeSources :: proc(pin: ^KeyPin, other: KeyPin) {
 	for source in other.sources {
-		if KeyPin_source(pin, source.deviceKey) == nil {
+		known := KeyPin_source(pin, source.deviceKey)
+		if known == nil {
 			append(&pin.sources, source)
+		} else if known.verifiedAt == 0 && source.verifiedAt != 0 {
+			known.verifiedAt = source.verifiedAt
+			known.via, known.viaCount = source.via, source.viaCount
 		}
 	}
+}
+
+// The store came from the device from, as a copy or in a key backup of the time at (Unix seconds).
+// What the user compared there is that one's word from now on, and counts as before. If the device
+// turns out to have been stolen, these marks can be told from those that were made here.
+KeyStore_marksCameFrom :: proc(
+	store: ^KeyStore,
+	from: common.DevicePublicKeyBytes,
+	at: i64,
+) -> (
+	changed: bool,
+) {
+	for &pin in store.pins {
+		if !pin.verified {
+			continue
+		}
+		source := KeyPin_source(&pin, from)
+		if source == nil {
+			append(&pin.sources, KeyPinSource{deviceKey = from})
+			source = &pin.sources[len(pin.sources) - 1]
+		}
+		if source.verifiedAt == 0 {
+			source.verifiedAt = max(at, 1)
+		}
+		source.via, source.viaCount = {}, 0
+		pin.verified = false
+		changed = true
+	}
+	return changed
+}
+
+// What the device ownDevice itself is said to have compared was compared here. That is left when
+// this computer was to get a key of its own and did not (State_becomeDevice).
+KeyStore_marksAreOwn :: proc(
+	store: ^KeyStore,
+	ownDevice: common.DevicePublicKeyBytes,
+) -> (
+	changed: bool,
+) {
+	for &pin in store.pins {
+		#reverse for source, index in pin.sources {
+			if source.deviceKey == ownDevice {
+				pin.verified ||= source.verifiedAt != 0
+				ordered_remove(&pin.sources, index)
+				changed = true
+			}
+		}
+	}
+	return changed
 }
 
 // ── In the key store ─────────────────────────────────────────────

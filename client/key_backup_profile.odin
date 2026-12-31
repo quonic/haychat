@@ -262,6 +262,7 @@ keyBackupCollectInto :: proc(
 @(private = "file")
 keyBackupCollectDevices :: proc(contents: ^KeyBackupContents, config: Config) -> bool {
 	contents.device = Config_deviceKey(config) or_return
+	contents.namesDevice = true
 	contents.olderKeys = make([dynamic]KeyBackupOlderKey, 0, len(config.older_encryption_keys))
 	for key in config.older_encryption_keys {
 		append(&contents.olderKeys, KeyBackupOlderKey{createdAt = key.created_at})
@@ -748,6 +749,9 @@ keyBackupSettleCacheFiles :: proc(
 	accountKey, _ := common.identityPublicKeyFromHex(next.public_key)
 	for &store in contents.stores {
 		keyBackupDatePins(&store, accountKey, contents.createdAt)
+		if contents.namesDevice {
+			KeyStore_marksCameFrom(&store, contents.device, contents.createdAt)
+		}
 		fingerprint := common.fingerprintToHex(
 			common.fingerprintIdentityPublicKey(store.serverPublicKey),
 		)
@@ -848,7 +852,8 @@ keyBackupKeepLearned :: proc(restored, own: ^KeyStore, madeAt: i64) {
 // does not have, and one that was answered only where the backup comes from is asked here as well.
 //
 // With the same account key the pin also learns what the backup knows of the contact's devices, and
-// keeps the mark "verified" that the backup has. But a pin from after the backup may come from a
+// keeps the mark "verified" that the backup has, as the word of the computer that wrote it. But a
+// pin from after the backup may come from a
 // change: the contact had another key meanwhile and is back at this one. That takes the mark away,
 // like any change (State_e2eeTrustNewKey), so the backup does not bring it back.
 @(private = "file")

@@ -213,6 +213,17 @@ keyBackupTestStoredPin :: proc(
 	return keyBackupTestPinIn(t, keyBackupTestJoin(dir, KEY_STORE_DIR_NAME), server, loc)
 }
 
+// Makes a restored pin what it was in the backup: that it came with one, and whose word its mark
+// is, is what testKeyBackupDatesThePins is about.
+@(private = "file")
+keyBackupTestForgetOrigin :: proc(pin: ^KeyPin) {
+	pin.restoredFrom = 0
+	if len(pin.sources) > 0 {
+		pin.verified = true
+		clear(&pin.sources)
+	}
+}
+
 // The same for a key store directory.
 keyBackupTestPinIn :: proc(
 	t: ^testing.T,
@@ -231,8 +242,7 @@ keyBackupTestPinIn :: proc(
 	if !testing.expect_value(t, len(store.pins), 1, loc) {
 		return
 	}
-	// That it came with a backup is what testKeyBackupDatesThePins is about.
-	store.pins[0].restoredFrom = 0
+	keyBackupTestForgetOrigin(&store.pins[0])
 	return testKeyPinText(&store.pins[0]), len(store.roomChains)
 }
 
@@ -1668,7 +1678,9 @@ testKeyBackupKeepsPinnedContacts :: proc(t: ^testing.T) {
 					(pin.restoredFrom != 0) == isFromBackup,
 					fmt.tprintf("%s: got a pin from %d", contact.what, pin.restoredFrom),
 				)
-				pin.restoredFrom = 0
+				if overAnother || contact.from == .Backup {
+					keyBackupTestForgetOrigin(pin)
+				}
 			}
 			if overAnother {
 				assert(
@@ -1682,7 +1694,7 @@ testKeyBackupKeepsPinnedContacts :: proc(t: ^testing.T) {
 			firstSeen := contact.newHere ? KEY_BACKUP_TEST_AFTER : KEY_BACKUP_TEST_BEFORE
 			assert(
 				pin.known.accountKey == keys[index][contact.from] &&
-				pin.verified == contact.mark &&
+				KeyPin_isVerified(pin^) == contact.mark &&
 				pin.firstSeen == i64(firstSeen) &&
 				len(pin.bundles) == 1,
 				fmt.tprintf(
@@ -1830,7 +1842,7 @@ testKeyBackupKeepsLaterKeysOfContacts :: proc(t: ^testing.T) {
 		expected := another ? older : newer
 		assert(
 			isPinned &&
-			pin.verified &&
+			KeyPin_isVerified(pin^) &&
 			len(pin.bundles) == 1 &&
 			pin.bundles[0].encryptionPublicKey == expected.encryptionPublicKey &&
 			pin.bundles[0].createdAt == expected.createdAt,
@@ -1895,17 +1907,18 @@ testKeyBackupKeepsAContactUnderAnotherID :: proc(t: ^testing.T) {
 		old, _ := KeyStore_pin(&restored, BOB)
 		new, _ := KeyStore_pin(&restored, NEW_BOB)
 		assert(
-			!new.verified && KeyPin_deviceIsKnownRemoved(new^, phone.key),
+			!KeyPin_isVerified(new^) && KeyPin_deviceIsKnownRemoved(new^, phone.key),
 			fmt.tprintf("%s: expected the removal under the new ID, got %v", what, new^),
 		)
 		if here {
 			assert(
-				old.verified && KeyPin_deviceIsKnownRemoved(old^, phone.key),
+				KeyPin_isVerified(old^) && KeyPin_deviceIsKnownRemoved(old^, phone.key),
 				fmt.tprintf("%s: expected the removal under the old ID, got %v", what, old^),
 			)
 		} else {
 			assert(
-				old.known.accountKey == TestDeviceAccount_key(carol) && !old.verified,
+				old.known.accountKey == TestDeviceAccount_key(carol) &&
+				!KeyPin_isVerified(old^),
 				fmt.tprintf("%s: expected carol under the old ID, got %v", what, old^),
 			)
 		}

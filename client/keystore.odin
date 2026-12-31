@@ -103,7 +103,9 @@ import "core:strings"
 //
 // told_by (#86, sections 11.4 and 12.2) is what this account's other devices said of the pinned
 // account key: which device, when it arrived, and which other ones that had it from
-// (keystore_pin_sources.odin). verified says only that the numbers were compared on this computer.
+// (keystore_pin_sources.odin). verified says only that the numbers were compared on this computer:
+// a mark from a key backup or from a copied profile is in told_by, unless the file does not name
+// its computer.
 // key_changed is there when the user accepted this account key here in place of another one. A
 // user with told_by may have nothing else: the server has not been asked for the keys yet.
 //

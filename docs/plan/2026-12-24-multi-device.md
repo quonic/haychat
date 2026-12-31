@@ -2264,9 +2264,15 @@ It is the reason for 6B.
   that way. Otherwise a stolen computer could silence a contact, and the news of its removed devices,
   by saying "verified" with eight names. What an unchanged client cannot have said is ignored: a name
   that is on none of the account's lists, one that is there twice, or the sender's own.
-- **A pin in a backup is not marked as told.** What was verified on the computer that wrote the file
-  counts as verified here, as since #84. If that computer is stolen later, 6C cannot tell such a mark
-  from one that was made here.
+- **A mark in a backup or a copy is the word of the computer it came from.** It counts as before (#84),
+  but it is not made here: `told_by` names that computer, with the day of the file, or for a copy the
+  day on which it became a device of its own. The mark itself is as old as that or older, which is
+  what the dialog says ("on 2026-12-31 or earlier"). Marks that already had another computer's name
+  keep it. The key stores are written before the config with the new key. If that fails the copy does
+  not become a device yet, and says so. If the client ends in between, the marks go back to being its
+  own, because it still has the first computer's key. **Two kinds stay as they are:** marks from a
+  backup of version 1 or 2, which does not name its computer, and those that this computer had itself
+  before it was restored over the same account.
 
 **For 6B and 6C**
 
@@ -2278,6 +2284,14 @@ It is the reason for 6B.
   Drop the names in `told_device_names[]` with that `told_by`. Then see that what the *others* still
   say does not bring it back: their word comes with the lost computer in `via`, and has to be refused
   for that.
+- 6C and marks that came with a backup or a copy: they are such entries too, with `verified_at` and
+  without `vouched_at`, so the same rule takes them back. A file that the lost computer wrote before
+  that day holds only marks from before it, and they stay. One from a later day loses all of them, the
+  good ones too, and the user compares again. The same goes for a copy that became a device after that
+  day. The pin itself has no such note, only the mark does. A pin from a backup counts as "not yet
+  confirmed" (`restored_from`) until somebody confirms it, and one from a copied folder is as good as
+  the folder was when it was copied. Marks whose computer is not known look as if they were made here,
+  so 6C cannot take them back.
 
 ## 13. How this fits forward secrecy (#85, PR #279)
 

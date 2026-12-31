@@ -1315,7 +1315,9 @@ added: somebody who has one of your computers can call that one what they like.
   These messages are encrypted, and your servers only store them until your other computers have
   fetched them, for up to 30 days. A computer that was off for longer asks the others for everything
   again. In **Verify encryption…** the others say where it comes from: "You compared the numbers on
-  Work laptop, which told this computer on 2026-12-31." You can still compare them there yourself.
+  Work laptop, on 2026-12-31 or earlier." The same is said of contacts that you had verified before
+  you restored a key backup or copied the HayChat folder: they name the computer that the backup or
+  the copy came from. You can still compare the numbers there yourself.
 - **What does not go to the other computers.** If you accept a contact's *changed* key on one, each of
   the others asks you as well. Settings stay where they are
   ([settings file](#exporting-and-importing-settings)). What you have read is the same everywhere,

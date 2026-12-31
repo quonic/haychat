@@ -1221,3 +1221,96 @@ testAComputerThatIsGoneIsRemovedAfterTheSync :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(sends), 0)
 	testing.expect(t, !State_ownDevicesTick(&state), "expected nothing more")
 }
+
+// What was compared on the first computer is that one's word on a copy of its profile that becomes
+// a device of its own. It counts as before. The key stores are written before the config: if that
+// does not work, or the client ends in between, the copy has its old key, and the marks are its
+// own.
+@(test)
+testMarksOfACopyAreTheFirstComputers :: proc(t: ^testing.T) {
+	bridgesBegin(t)
+	defer free_all(context.temp_allocator)
+	dir := configTestCreateTempDir("haychat_device_marks")
+	defer configTestRemovePathIfExists(dir)
+	defer fileWriteTestHook = nil
+	start :: proc(config: Config, dir: string) -> State {
+		state := State_initFromConfig(config)
+		delete(state.keyStoreDir)
+		state.keyStoreDir = strings.clone(dir)
+		state.e2eeNowOverrideMS = 1_000_000
+		return state
+	}
+	marks :: proc(state: ^State, serverID: int) -> (pin: KeyPin, isHere: bool) {
+		e2ee, ok := State_e2eeEnsureStore(state, serverID)
+		assert(ok && len(e2ee.store.pins) == 1, "expected the contact")
+		pin = e2ee.store.pins[0]
+		assert(KeyPin_isVerified(pin), "expected the mark to count")
+		return pin, pin.verified && len(pin.sources) == 0
+	}
+	fresh := listedState()
+	defer State_deinit(&fresh)
+	state := start(fresh.config, dir)
+	defer State_deinit(&state)
+	first, _ := Config_deviceKey(state.config)
+	for serverID in ([]int{SERVER_A, SERVER_B}) {
+		e2ee, _ := State_e2eeEnsureStore(&state, serverID)
+		bob := testDeviceAccount(9)
+		bundle := testBundleOf(bob, bob.first, e2ee.store.serverPublicKey, 1_600)
+		keyBackupTestPin(&e2ee.store, bob, {bundle}, verified = true)
+		State_e2eeSaveStore(&state, e2ee)
+	}
+
+	// The second store cannot be written.
+	@(thread_local)
+	created: int
+	created = 0
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		created += int(step == .Create)
+		return step == .Create && created == 2
+	}
+	testing.expect_value(t, State_becomeDevice(&state), DeviceChange.NotSaved)
+	fileWriteTestHook = nil
+	stays, _ := Config_deviceKey(state.config)
+	testing.expect(t, stays == first, "expected the old key kept")
+	for serverID in ([]int{SERVER_A, SERVER_B}) {
+		_, isHere := marks(&state, serverID)
+		testing.expect(t, isHere, "expected the mark back as made here")
+	}
+
+	// The program ends after the stores and before the config.
+	again := start(state.config, dir)
+	before := Config_clone(state.config)
+	defer Config_deinit(&before)
+	testing.expect_value(t, State_becomeDevice(&again), DeviceChange.Done)
+	State_deinit(&again)
+	ended := start(before, dir)
+	_, isHere := marks(&ended, SERVER_B)
+	testing.expect(t, isHere, "expected the mark as made here with the old key")
+	State_deinit(&ended)
+
+	// The stores of servers that nobody has used yet in this run are changed too.
+	last := start(before, dir)
+	from := e2eeNowUnix()
+	testing.expect_value(t, State_becomeDevice(&last), DeviceChange.Done)
+	config := Config_clone(last.config)
+	defer Config_deinit(&config)
+	State_deinit(&last)
+	copied := start(config, dir)
+	defer State_deinit(&copied)
+	for serverID in ([]int{SERVER_A, SERVER_B}) {
+		pin, _ := marks(&copied, serverID)
+		testing.expect(t, !pin.verified, "expected it no longer as made here")
+		if testing.expect_value(t, len(pin.sources), 1) {
+			source := pin.sources[0]
+			testing.expect_value(t, source.deviceKey, first)
+			testing.expect(t, source.verifiedAt >= from, "expected the day of the change")
+			testing.expect_value(t, source.vouchedAt, 0)
+		}
+		told := KeyPin_ownContact(pin, {})
+		testing.expect(
+			t,
+			told.flags == {.Verified} && told.viaCount == 1 && told.via[0] == first,
+			"expected the others told whose word it is",
+		)
+	}
+}

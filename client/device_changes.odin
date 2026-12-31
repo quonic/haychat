@@ -41,7 +41,7 @@ DEVICE_CHANGE_RETRY_MS :: 60_000
 // How a change of the devices went.
 DeviceChange :: enum u8 {
 	Done,
-	NotSaved, // config.json could not be written: nothing changed
+	NotSaved, // config.json or a key store could not be written: nothing changed
 	TooManyActive, // There are five, and the user has to say which one is not used any more
 	TooManyEver, // The account has had 64
 	LastDevice,
@@ -264,6 +264,40 @@ State_shareOwnChange :: proc(state: ^State) {
 
 // ── Adding and removing ──────────────────────────────────────────
 
+// Notes in all key stores that what was compared so far was compared under this computer's old key,
+// before the config has the new one. If the client ends in between, the next start finds marks by
+// the key that it still has, and they count as made here again (State_e2eeEnsureStore). False when
+// a store could not be written. One that this build only reads stays as it is.
+@(private = "file")
+State_marksCameFrom :: proc(state: ^State, from: common.DevicePublicKeyBytes) -> bool {
+	State_e2eeLoadStores(state)
+	State_waitForKeyStores(state)
+	for &e2ee in state.e2ee {
+		store := &e2ee.store
+		if !store.loaded ||
+		   !store.writable ||
+		   !KeyStore_marksCameFrom(store, from, e2eeNowUnix()) {
+			continue
+		}
+		if ok, reason := KeyStore_save(store, {.Flush}); !ok {
+			fmt.println("[Warning] The marks of this computer's old key are not stored:", reason)
+			return false
+		}
+	}
+	return true
+}
+
+// This computer keeps its key after all.
+@(private = "file")
+State_marksAreOwn :: proc(state: ^State) {
+	deviceKey, _ := Config_deviceKey(state.config)
+	for &e2ee in state.e2ee {
+		if KeyStore_marksAreOwn(&e2ee.store, deviceKey) {
+			State_e2eeSaveStore(state, &e2ee)
+		}
+	}
+}
+
 // Makes this computer a device of its own (sections 10.2 and 10.4). removed are devices that the
 // user does not use any more; they make room for it. byItself: the user did not ask for it, so this
 // computer is missing from own_devices, and that is how they are told.
@@ -278,13 +312,15 @@ State_becomeDevice :: proc(
 		fmt.println("[Warning] This computer cannot become a device of its own:", err)
 		return deviceChangeOf(err)
 	}
-	if before, ok := Config_deviceKey(state.config); ok {
+	before, hadKey := Config_deviceKey(state.config)
+	if hadKey {
 		Config_namesCameFrom(&next, before, ownNowMS())
 	}
 	if !byItself {
 		Config_knowDevice(&next, next.device.publicKey)
 	}
-	if !State_changeDevices(state, &next) {
+	if hadKey && !State_marksCameFrom(state, before) || !State_changeDevices(state, &next) {
+		State_marksAreOwn(state)
 		return .NotSaved
 	}
 	fmt.println("[Info] This computer is a device of its own now")

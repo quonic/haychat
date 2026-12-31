@@ -312,6 +312,19 @@ testAPinRemembersWhoseWordItIs :: proc(t: ^testing.T) {
 		"expected nothing from another account key",
 	)
 
+	// A key backup of the desktop has the mark that the desktop had not told: it goes with the rest
+	// of its word.
+	merged := KeyPin_init(OWN_TEST_BOB, key, 100)
+	defer KeyPin_deinit(&merged)
+	append(&merged.sources, KeyPinSource{deviceKey = desktop.key, verifiedAt = 5})
+	KeyPin_takeSources(&fresh, merged)
+	assert(
+		len(fresh.sources) == 2 &&
+		fresh.sources[1].vouchedAt == 2_000 &&
+		KeyPin_verifiedBy(fresh).deviceKey == desktop.key,
+		fmt.tprintf("expected the mark added to the desktop's word, got %v", fresh.sources),
+	)
+
 	// From a key backup: confirmed by what is said after the restore, not by an older message.
 	restored := KeyPin_init(OWN_TEST_BOB, key, 100)
 	defer KeyPin_deinit(&restored)
@@ -439,8 +452,8 @@ testTheDialogNamesTheComputerThatCompared :: proc(t: ^testing.T) {
 	assert(
 		view.stateText ==
 			fmt.tprintf(
-				"You compared the numbers on a computer without a name, as a computer without a " +
-				"name told this computer on %s.",
+				"You compared the numbers on a computer without a name, on %s or earlier. This " +
+				"computer has that from a computer without a name.",
 				day,
 			) &&
 		view.markEnabled &&
@@ -452,7 +465,7 @@ testTheDialogNamesTheComputerThatCompared :: proc(t: ^testing.T) {
 	view = buildVerifyDialogView(state)
 	assert(
 		view.stateText ==
-		fmt.tprintf("You compared the numbers on Phone, which told this computer on %s.", day),
+		fmt.tprintf("You compared the numbers on Phone, on %s or earlier.", day),
 		fmt.tprintf("expected the phone named, got %q", view.stateText),
 	)
 	assert(State_verifyDialogMarkVerified(state), "expected it marked here too")

@@ -108,9 +108,11 @@ contactRestoredNote :: proc(
 	)
 }
 
-// "You compared the numbers on Work laptop, which told this computer on 2026-12-31", or "" when they
-// were compared here, or not at all. The computer is named that compared them, and if this one has
-// it from a third, that one too: it may be the third's word alone.
+// "You compared the numbers on Work laptop, on 2026-12-31 or earlier", or "" when they were compared
+// here, or not at all. The day is when this computer heard of it, that of the key backup which said
+// so, or when a copy of the profile became a computer of its own. The computer is named that
+// compared them, and if this one has it from a third, that one too: it may be the third's word
+// alone.
 contactVerifiedElsewhere :: proc(
 	state: ^State,
 	serverID, userID: int,
@@ -125,17 +127,17 @@ contactVerifiedElsewhere :: proc(
 	day := messageDeviceDate(u64(source.verifiedAt))
 	if source.viaCount == 0 {
 		return fmt.aprintf(
-			"You compared the numbers on %s, which told this computer on %s",
+			"You compared the numbers on %s, on %s or earlier",
 			deviceTitleInText(teller),
 			day,
 			allocator = allocator,
 		)
 	}
 	return fmt.aprintf(
-		"You compared the numbers on %s, as %s told this computer on %s",
+		"You compared the numbers on %s, on %s or earlier. This computer has that from %s",
 		deviceTitleInText(State_deviceTitle(state, source.via[source.viaCount - 1])),
-		deviceTitleInText(teller),
 		day,
+		deviceTitleInText(teller),
 		allocator = allocator,
 	)
 }
