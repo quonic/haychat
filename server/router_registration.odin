@@ -20,7 +20,7 @@ import "core:time"
 // The invite code therefore never travels in plaintext.
 //
 // Limits (D13): common.REGISTER_ATTEMPTS_MAX answered ClientRegisters and
-// common.REGISTER_SESSION_SECONDS per session (MainRouterState_expireRegisteringSessions, run
+// HAYCHAT_SIGN_UP_SECONDS per session (MainRouterState_expireRegisteringSessions, run
 // by the main loop and on every registering packet), one ClientRegister in flight at a time,
 // and at most common.REGISTERING_SESSIONS_MAX registering sessions at once (more are refused
 // with ServerAuthFailure REGISTRATION_BUSY_MESSAGE, which clients retry later). #105 adds
@@ -329,13 +329,14 @@ MainRouterState_identityPendingRequest :: proc(session: RouterPeerSession) -> Pe
 	}
 }
 
-// Whether the session that asked for an identity statement is still the one at its peer ID.
+// Whether the session that asked for an identity statement is still the one at its peer ID, and was
+// not refused meanwhile (#419: MainRouterState_expireSignIns).
 MainRouterState_identityRequestIsLive :: proc(
 	state: ^MainRouterState,
 	request: PendingDBRequest,
 ) -> bool {
-	_, live := MainRouterState_askingSession(state, request.peerID, request.sessionID)
-	return live
+	session, live := MainRouterState_askingSession(state, request.peerID, request.sessionID)
+	return live && session.transport.phase != .Failed
 }
 
 // #165: the identity statement declined the key's approved request because its room went away
@@ -690,8 +691,8 @@ MainRouterState_endRegistration :: proc(
 	MainRouterState_disconnectPeer(pm, peerID)
 }
 
-// Ends registering sessions older than REGISTER_SESSION_SECONDS (D13). now is a parameter so
-// tests need no clock.
+// Ends registering sessions older than HAYCHAT_SIGN_UP_SECONDS (D13). now is a parameter so tests
+// need no clock.
 MainRouterState_expireRegisteringSessions :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -701,8 +702,7 @@ MainRouterState_expireRegisteringSessions :: proc(
 	defer delete(expired)
 	for peerID, session in state.peerSessions {
 		if session.isRegistering &&
-		   time.tick_diff(session.registeringSince, now) >=
-			   common.REGISTER_SESSION_SECONDS * time.Second {
+		   time.tick_diff(session.registeringSince, now) >= pm.config.signUpLimit {
 			append(&expired, peerID)
 		}
 	}

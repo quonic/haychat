@@ -782,7 +782,6 @@ testRegistrationAnswerIgnoresTheSameKeyOnAReusedPeerID :: proc(t: ^testing.T) {
 
 // Opens and drops every queued network message (the fan-outs a test does not look at), each
 // with its peer's transport so later messages still open in order.
-@(private = "file")
 routerRegistrationTestDrainNetwork :: proc(h: ^RouterTestHarness, peers: []RouterTestPeer) {
 	for {
 		msg, err := IPC_Client_poll(h.networkEndpoint)

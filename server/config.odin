@@ -99,6 +99,13 @@ ServerConfig :: struct {
 	// loadHandshakeLimitConfig). 0 in either turns it off.
 	handshakeIPBurst:                int, // handshake bucket size
 	handshakeIPPerMinute:            int, // handshake bucket refill
+
+	// Connections that are not signed in (#419, network_places.odin and
+	// MainRouterState_expireSignIns; loadSignInLimitConfig). 0 or 100 turns a share off.
+	signInLimit:                     time.Duration, // from the connection to the sign-in
+	signUpLimit:                     time.Duration, // from the sign-up form to the account
+	signInIPPercent:                 int, // one address, of the places without a member
+	signInPercent:                   int, // all of them together
 }
 
 ServerIdentityFile :: struct {
@@ -211,6 +218,22 @@ HANDSHAKE_IP_BURST_MAX :: 10000
 DEFAULT_HANDSHAKE_IP_PER_MINUTE :: 120
 HANDSHAKE_IP_PER_MINUTE_MAX :: 10000
 
+// Limits for connections that are not signed in (#419) and the ranges loadSignInLimitConfig clamps
+// to. HayChat's client gives a sign-in 10 s (HANDSHAKE_TIMEOUT), so the default never cuts one
+// short that the client still waits for. A form is filled in by a person.
+SIGN_IN_SECONDS_KEY :: "HAYCHAT_SIGN_IN_SECONDS"
+DEFAULT_SIGN_IN_SECONDS :: 15
+SIGN_IN_SECONDS_MIN :: 5
+SIGN_IN_SECONDS_MAX :: 600
+SIGN_UP_SECONDS_KEY :: "HAYCHAT_SIGN_UP_SECONDS"
+DEFAULT_SIGN_UP_SECONDS :: common.REGISTER_SESSION_SECONDS
+SIGN_UP_SECONDS_MIN :: 10
+SIGN_UP_SECONDS_MAX :: 3600
+SIGN_IN_IP_PERCENT_KEY :: "HAYCHAT_SIGN_IN_IP_PERCENT"
+DEFAULT_SIGN_IN_IP_PERCENT :: 50
+SIGN_IN_PERCENT_KEY :: "HAYCHAT_SIGN_IN_PERCENT"
+DEFAULT_SIGN_IN_PERCENT :: 75
+
 loadConfig :: proc() -> (ServerConfig, string) {
 	logDir := getEnvOr("HAYCHAT_LOG_DIR", DEFAULT_LOG_PATH)
 
@@ -253,6 +276,7 @@ loadConfig :: proc() -> (ServerConfig, string) {
 	loadAttachmentConfig(&config)
 	loadRegistrationLimitConfig(&config)
 	loadHandshakeLimitConfig(&config)
+	loadSignInLimitConfig(&config)
 
 	validateAndNormalizeConfig(&config)
 	if preflightErr := startupPreflightError(config); len(preflightErr) > 0 {
@@ -518,6 +542,28 @@ validateHandshakeLimitConfig :: proc(config: ^ServerConfig) {
 		config.handshakeIPPerMinute,
 		0,
 		HANDSHAKE_IP_PER_MINUTE_MAX,
+	)
+}
+
+// Reads the HAYCHAT_SIGN_IN_* keys and HAYCHAT_SIGN_UP_SECONDS and clamps them to their ranges. A
+// value that does not parse falls back to the default. 0 seconds does not turn a time off: without
+// one a peer that says nothing keeps its place for good.
+loadSignInLimitConfig :: proc(config: ^ServerConfig) {
+	signIn := parseOr(SIGN_IN_SECONDS_KEY, int(DEFAULT_SIGN_IN_SECONDS))
+	signUp := parseOr(SIGN_UP_SECONDS_KEY, int(DEFAULT_SIGN_UP_SECONDS))
+	config.signInLimit =
+		time.Duration(clamp(signIn, SIGN_IN_SECONDS_MIN, SIGN_IN_SECONDS_MAX)) * time.Second
+	config.signUpLimit =
+		time.Duration(clamp(signUp, SIGN_UP_SECONDS_MIN, SIGN_UP_SECONDS_MAX)) * time.Second
+	config.signInIPPercent = clamp(
+		parseOr(SIGN_IN_IP_PERCENT_KEY, int(DEFAULT_SIGN_IN_IP_PERCENT)),
+		0,
+		100,
+	)
+	config.signInPercent = clamp(
+		parseOr(SIGN_IN_PERCENT_KEY, int(DEFAULT_SIGN_IN_PERCENT)),
+		0,
+		100,
 	)
 }
 
