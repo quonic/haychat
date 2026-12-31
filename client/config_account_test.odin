@@ -64,7 +64,7 @@ testAComputerLeavesTheAccountKey :: proc(t: ^testing.T) {
 	known, _ := Config_deviceLists(config)
 	defer common.KnownDeviceLists_deinit(&known)
 	testing.expect_value(t, len(config.device_lists), 1)
-	after, _, found := common.deviceAfterAccountKey(known.accountKey, known.devices[:])
+	after, _, found := common.KnownDeviceLists_deviceAfterAccountKey(&known)
 	testing.expect(t, found && after.deviceKey == own, "expected it to be told as the same one")
 
 	// Once is enough.
@@ -96,9 +96,9 @@ testACopyLeavesTheAccountKey :: proc(t: ^testing.T) {
 	known, _ := Config_deviceLists(config)
 	defer common.KnownDeviceLists_deinit(&known)
 	other, _ := Config_deviceKey(original)
-	after, _, found := common.deviceAfterAccountKey(known.accountKey, known.devices[:])
+	after, _, found := common.KnownDeviceLists_deviceAfterAccountKey(&known)
 	testing.expect(t, found && after.deviceKey == other, "expected the other computer")
-	testing.expect_value(t, common.deviceKnownSince(known.accountKey, known.devices[:], own),
+	testing.expect_value(t, common.KnownDeviceLists_deviceKnownSince(&known, own),
 		deviceIn(config, own).addedAt)
 }
 

@@ -2197,6 +2197,21 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
   second in which the account key was removed, it is the same computer
   (`common.deviceAfterAccountKey`): contacts get no grey line, and the computer keeps its name and
   its date. With two it is not clear which one, and both are shown as added.
+- **Which one it is has to be stored.** Lists join, and of two removals the earlier one counts. So
+  somebody who has the clear key from before the passphrase can sign a list that dates the removal
+  back and adds a device in that second, and in the joined lists that device then looks like the
+  user's computer. The rule therefore counts once: the first list that says that the account key was
+  removed decides (`common.KnownDeviceLists.successor`), and a device that was known before is never
+  the answer. A device that comes later in that way is "A device was added to your account", without
+  a name and with its own date, and contacts get the line. The answer is in `config.json` for the
+  own account (`account_key_successor`) and in the pin for a contact (key store format 12; 11 is
+  part 6A's). `none` is an answer too: the user removed the computer with the account key.
+  `testADeviceThatIsDatedBackIsNotTheUsersOwn`, `testContactsSeeADeviceThatIsDatedBack`.
+- **What that cannot help against.** A computer or a contact who hears of the passphrase and of the
+  list that is dated back at the same time, in one joined list, cannot tell them apart and takes the
+  earlier one. The user's other computers still say that the user's own computer was added. A key
+  backup whose lists name a device that the user does not know restores without an answer
+  (`none`), so nothing is taken for the user's computer that is not.
 - **A list from before this rule,** where a copy took the account key's place with the wish of the
   user, can look the same. Then the line "added a device" is missing at the contacts, and nothing
   else follows from it.

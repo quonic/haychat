@@ -431,7 +431,7 @@ State_goneDevice :: proc(
 ) -> common.DevicePublicKeyBytes {
 	known := State_ownDeviceLists(state)
 	if deviceKey == common.DevicePublicKeyBytes(known.accountKey) {
-		if device, _, found := common.deviceAfterAccountKey(known.accountKey, known.devices[:]);
+		if device, _, found := common.KnownDeviceLists_deviceAfterAccountKey(known);
 		   found && device.removedAt == 0 {
 			return device.deviceKey
 		}
@@ -704,13 +704,16 @@ State_deviceRefused :: proc(state: ^State, event: ^ClientTransportRuntimeEvent) 
 // The account's lists in this profile, checked. Borrowed, until the config's lists change.
 State_ownDeviceLists :: proc(state: ^State) -> ^common.KnownDeviceLists {
 	own := &state.ownDevices
-	if own.isLoaded && slice.equal(own.source[:], state.config.device_lists[:]) {
+	if own.isLoaded &&
+	   own.successor == state.config.account_key_successor &&
+	   slice.equal(own.source[:], state.config.device_lists[:]) {
 		return &own.known
 	}
 	OwnDevices_forgetLists(own)
 	for list in state.config.device_lists {
 		append(&own.source, strings.clone(list))
 	}
+	own.successor = strings.clone(state.config.account_key_successor)
 	own.known, _ = Config_deviceLists(state.config)
 	own.isLoaded = true
 	return &own.known
@@ -721,6 +724,7 @@ OwnDevices :: struct {
 	// The config's lists, checked, and the texts they were made from (State_ownDeviceLists).
 	known:        common.KnownDeviceLists,
 	source:       [dynamic]string,
+	successor:    string,
 	isLoaded:     bool,
 	// Is HayChat also running on another computer with a copy of this profile? About a sign-in to
 	// this server, 0 without a question; and the number that No confirms, if that is why.
@@ -740,6 +744,8 @@ OwnDevices_forgetLists :: proc(own: ^OwnDevices) {
 	}
 	delete(own.source)
 	own.source = nil
+	delete(own.successor)
+	own.successor = ""
 	own.isLoaded = false
 }
 

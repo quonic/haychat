@@ -69,6 +69,7 @@ testFullConfig :: proc() -> (config: Config) {
 	assert(ensureEncryptionKey(&config), "expected the profile's keys")
 	assert(Config_becomeDevice(&config, 1_800_000_000) == .None, "expected a device of its own")
 	Config_lockedKeyDevice(&config, common.DevicePublicKeyBytes{0 = 1}).sent_at = 1_800_000_000
+	config.account_key_successor = strings.clone(ACCOUNT_KEY_SUCCESSOR_NONE)
 	home := &config.servers[0]
 	testPin(home, "home key")
 	home.display_name = strings.clone("Alice at home")

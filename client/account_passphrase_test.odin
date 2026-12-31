@@ -227,7 +227,7 @@ testLockingStopsAnywhere :: proc(t: ^testing.T) {
 		PassphraseTest_connect(&test)
 		expectLocked(t, &test, key, what)
 		known, _ := Config_deviceLists(config^)
-		device, _, found := common.deviceAfterAccountKey(known.accountKey, known.devices[:])
+		device, _, found := common.KnownDeviceLists_deviceAfterAccountKey(&known)
 		own, _ := Config_deviceKey(config^)
 		isOne := len(known.devices) == 2 && found && device.deviceKey == own
 		testing.expectf(t, isOne && own != accountDevice, "%s: got %v", what, known.devices)
@@ -598,7 +598,7 @@ testAnOldCopyComesBack :: proc(t: ^testing.T) {
 	testing.expect(t, len(state.config.private_key) > 0, "expected the account key still here")
 	testing.expect(t, !State_accountKeyWasLeft(state), "expected it once")
 	known := State_ownDeviceLists(state)
-	device, _, found := common.deviceAfterAccountKey(known.accountKey, known.devices[:])
+	device, _, found := common.KnownDeviceLists_deviceAfterAccountKey(known)
 	testing.expect(t, found && device.deviceKey == original, "expected the other to stay the first")
 
 	testing.expect(t, State_receivedLockedKey(state, original, locked[:]), "expected it taken")

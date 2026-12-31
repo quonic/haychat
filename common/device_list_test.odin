@@ -1119,24 +1119,17 @@ testTheDeviceAfterTheAccountKey :: proc(t: ^testing.T) {
 	addDevice(&devices, first, 100)
 	addDevice(&devices, phone, 200)
 	expect(t, accountKey, devices[:], nil)
-	testing.expect_value(t, deviceKnownSince(accountKey, devices[:], phone), 200)
-	testing.expect_value(t, deviceKnownSince(accountKey, devices[:], next), 0)
 
 	addDevice(&devices, next, 500)
 	expect(t, accountKey, devices[:], nil)
 	removeDevice(&devices, first, 500)
 	expect(t, accountKey, devices[:], next)
-	testing.expect_value(t, deviceKnownSince(accountKey, devices[:], next), 100)
-	testing.expect_value(t, deviceKnownSince(accountKey, devices[:], phone), 200)
-	testing.expect_value(t, deviceKnownSince(accountKey, devices[:], first), 100)
-
 	testing.expect(t, accountKeyWasReplaced(accountKey, devices[:]), "expected it replaced")
 
 	// Somebody with the account key adds one of their own in the same second: neither is told as
 	// the user's computer, so contacts and the user see both.
 	addDevice(&devices, DevicePublicKeyBytes{0 = 1}, 500)
 	expect(t, accountKey, devices[:], nil)
-	testing.expect_value(t, deviceKnownSince(accountKey, devices[:], next), 500)
 	testing.expect(t, accountKeyWasReplaced(accountKey, devices[:]), "expected it replaced")
 	ordered_remove(&devices, 0)
 
@@ -1157,4 +1150,97 @@ testTheDeviceAfterTheAccountKey :: proc(t: ^testing.T) {
 	removeDevice(&devices, first, deviceRemovalTime(accountKey, devices[:], first, 500))
 	expect(t, accountKey, devices[:], nil)
 	testing.expect(t, !accountKeyWasReplaced(accountKey, devices[:]), "expected a removal")
+}
+
+// Which device goes on in the account key's place is what the first list with the removal says. A
+// thief who has the account key can date the removal back, to a second in which it adds a device of
+// its own, and can sign all of that in one list. Whoever knew better goes on knowing it.
+@(test)
+testTheDeviceAfterTheAccountKeyIsDecidedOnce :: proc(t: ^testing.T) {
+	alice := deviceTestKey("alice")
+	desktop, phone, stranger :=
+		deviceTestFakeKey(1), deviceTestFakeKey(2), deviceTestFakeKey(3)
+	expect :: proc(
+		t: ^testing.T,
+		known: ^KnownDeviceLists,
+		expected: DevicePublicKeyBytes,
+		what: string,
+		loc := #caller_location,
+	) {
+		device, account, found := KnownDeviceLists_deviceAfterAccountKey(known)
+		testing.expectf(t, found == (expected != {}), "%s: found is %v", what, found, loc = loc)
+		testing.expectf(t, device.deviceKey == expected, "%s: another device", what, loc = loc)
+		testing.expectf(t, found == (account.removedAt != 0), "%s: account", what, loc = loc)
+		// A restart, and a copy.
+		copied := KnownDeviceLists_clone(known^)
+		defer KnownDeviceLists_deinit(&copied)
+		testing.expectf(t, copied.successor == known.successor, "%s: the copy", what, loc = loc)
+	}
+
+	first := deviceTestList(alice, 100, {alice.device, 100, 0}, {phone, 200, 0})
+	passphrase := deviceTestList(
+		alice,
+		500,
+		{alice.device, 100, 500},
+		{phone, 200, 0},
+		{desktop, 500, 0},
+	)
+	forged := deviceTestList(alice, 600, {alice.device, 100, 300}, {stranger, 300, 0})
+	joined := deviceTestList(
+		alice,
+		700,
+		{alice.device, 100, 300},
+		{phone, 200, 0},
+		{desktop, 500, 0},
+		{stranger, 300, 0},
+	)
+
+	known := KnownDeviceLists_init(alice.public)
+	defer KnownDeviceLists_deinit(&known)
+	expect(t, &known, {}, "nothing")
+	deviceTestLearn(&known, first)
+	expect(t, &known, {}, "two computers")
+	testing.expect_value(t, KnownDeviceLists_deviceKnownSince(&known, desktop), 0)
+	deviceTestLearn(&known, passphrase)
+	expect(t, &known, desktop, "the passphrase")
+	deviceTestLearn(&known, forged)
+	expect(t, &known, desktop, "a list that is dated back")
+	deviceTestLearn(&known, joined)
+	expect(t, &known, desktop, "one that joins them")
+	testing.expect_value(t, KnownDeviceLists_deviceKnownSince(&known, desktop), 100)
+	testing.expect_value(t, KnownDeviceLists_deviceKnownSince(&known, phone), 200)
+	testing.expect_value(t, KnownDeviceLists_deviceKnownSince(&known, stranger), 300)
+
+	// Another reader who hears of the removal by what this one has gets the same, and one who knew
+	// something else keeps that.
+	other := KnownDeviceLists_init(alice.public)
+	defer KnownDeviceLists_deinit(&other)
+	knew := KnownDeviceLists_accountKeyIsRemoved(&other)
+	deviceTestLearn(&other, joined)
+	expect(t, &other, stranger, "the joined list alone")
+	KnownDeviceLists_followSuccessor(&other, knew, &known)
+	expect(t, &other, desktop, "with what the first one knows")
+	other.successor = {}
+	KnownDeviceLists_followSuccessor(&other, true, &known)
+	expect(t, &other, {}, "somebody who knew of none")
+
+	// The user removed the computer that had the account key. Nothing takes its place later.
+	removed := KnownDeviceLists_init(alice.public)
+	defer KnownDeviceLists_deinit(&removed)
+	gone := deviceTestList(alice, 600, {alice.device, 100, 600}, {phone, 200, 0})
+	deviceTestLearn(&removed, gone)
+	expect(t, &removed, {}, "a removal")
+	late := deviceTestList(alice, 700, {alice.device, 100, 600}, {stranger, 600, 0})
+	deviceTestLearn(&removed, late)
+	expect(t, &removed, {}, "a device of that second, later")
+
+	// A computer that was there before is not the one with a new key.
+	dated := KnownDeviceLists_init(alice.public)
+	defer KnownDeviceLists_deinit(&dated)
+	deviceTestLearn(&dated, first)
+	deviceTestLearn(
+		&dated,
+		deviceTestList(alice, 600, {alice.device, 100, 200}, {phone, 200, 0}),
+	)
+	expect(t, &dated, {}, "a computer that was known")
 }

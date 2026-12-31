@@ -65,7 +65,7 @@ State_deviceTitle :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes)
 	}
 	// A computer that got another key with the passphrase is still the same one.
 	known := State_ownDeviceLists(state)
-	if device, account, found := common.deviceAfterAccountKey(known.accountKey, known.devices[:]);
+	if device, account, found := common.KnownDeviceLists_deviceAfterAccountKey(known);
 	   found && device.deviceKey == deviceKey {
 		if index := Config_ownDeviceIndex(state.config, account.deviceKey); index >= 0 {
 			if name := state.config.own_devices[index].name; len(name) > 0 {
@@ -80,7 +80,8 @@ State_deviceTitle :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes)
 }
 
 // The account's computers in the order they are listed: this one, then by when they were added,
-// which is what their addedAt says (common.deviceKnownSince). In the front of buffer.
+// which is what their addedAt says (common.KnownDeviceLists_deviceKnownSince). In the front of
+// buffer.
 State_activeDevices :: proc(
 	state: ^State,
 	buffer: ^[common.DEVICES_ACTIVE_MAX]common.DeviceEntry,
@@ -89,7 +90,7 @@ State_activeDevices :: proc(
 	accountKey, _ := common.identityPublicKeyFromHex(state.config.public_key)
 	devices := common.activeDevices(accountKey, known.devices[:], buffer)
 	for &device in devices {
-		device.addedAt = common.deviceKnownSince(accountKey, known.devices[:], device.deviceKey)
+		device.addedAt = common.KnownDeviceLists_deviceKnownSince(known, device.deviceKey)
 	}
 	slice.sort_by(devices, proc(a, b: common.DeviceEntry) -> bool {
 		return a.addedAt < b.addedAt
@@ -336,7 +337,7 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 		   Config_ownDeviceIndex(state.config, device.deviceKey) >= 0 {
 			continue
 		}
-		if after, _, found := common.deviceAfterAccountKey(known.accountKey, known.devices[:]);
+		if after, _, found := common.KnownDeviceLists_deviceAfterAccountKey(known);
 		   found && after.deviceKey == device.deviceKey {
 			notice.kind = .NewKey
 			notice.device = device.deviceKey

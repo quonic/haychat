@@ -74,6 +74,7 @@ Config_swapDevices :: proc(config, next: ^Config) {
 	swap(&config.device, &next.device)
 	swap(&config.device_lists, &next.device_lists)
 	swap(&config.own_devices, &next.own_devices)
+	swap(&config.account_key_successor, &next.account_key_successor)
 	swap(&config.older_encryption_keys, &next.older_encryption_keys)
 	swap(&config.openingKeys, &next.openingKeys)
 	swap(&config.encryption_private_key, &next.encryption_private_key)
@@ -96,6 +97,7 @@ Config_cloneDevices :: proc(clone: ^Config, config: Config) {
 	for list in config.device_lists {
 		append(&clone.device_lists, strings.clone(list))
 	}
+	clone.account_key_successor = strings.clone(config.account_key_successor)
 	clone.own_devices = make([dynamic]ConfigOwnDevice, 0, len(config.own_devices))
 	for device in config.own_devices {
 		append(
@@ -165,6 +167,8 @@ Config_deinitDevices :: proc(config: ^Config) {
 	}
 	delete(config.own_devices)
 	config.own_devices = nil
+	delete(config.account_key_successor)
+	config.account_key_successor = ""
 	config.account_key_locked = false
 	config.lockedKey = {}
 	crypto.zero_explicit(&config.openedKey, size_of(config.openedKey))
@@ -343,6 +347,8 @@ Config_deviceLists :: proc(
 			ok = false
 		}
 	}
+	// Which device goes on in the account key's place was decided when the first of them came.
+	readAccountKeySuccessor(&known, config.account_key_successor)
 	return known, ok
 }
 
@@ -427,6 +433,10 @@ Config_setDeviceLists :: proc(
 	}
 	delete(config.device_lists)
 	config.device_lists = lists
+	successor := accountKeySuccessorText(known)
+	changed ||= successor != config.account_key_successor
+	delete(config.account_key_successor)
+	config.account_key_successor = successor
 	return changed, .None
 }
 

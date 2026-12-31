@@ -121,10 +121,60 @@ Config_leaveAccountKey :: proc(config: ^Config, now: u64) -> common.DeviceListEr
 	// added: by that the new device is told as the same computer (common.deviceAfterAccountKey).
 	at := max(now, addedAt)
 	at = common.deviceRemovalTime(known.accountKey, known.devices[:], accountDevice, at)
+	known.successor = deviceKey
 	Config_listDevice(config, &known, deviceKey, {accountDevice}, at, at) or_return
 	Config_setDeviceKey(config, privateKey, deviceKey)
 	Config_followAccountKey(config, accountDevice, deviceKey)
 	return .None
+}
+
+// ── The device in the account key's place ────────────────────────
+
+// Nothing goes on in the account key's place: the user removed the computer that went by it, or it
+// cannot be told which one it is.
+ACCOUNT_KEY_SUCCESSOR_NONE :: "none"
+
+// Which device goes on in the account key's place (common.KnownDeviceLists.successor), as
+// config.json has it for this account and the key store for everybody else. It has to be kept,
+// because the lists do not say it any more once somebody with the account key has signed another
+// one. "" while the account key is not removed, else the device key in hex or
+// ACCOUNT_KEY_SUCCESSOR_NONE. The caller owns it.
+accountKeySuccessorText :: proc(known: ^common.KnownDeviceLists) -> string {
+	switch {
+	case !common.KnownDeviceLists_accountKeyIsRemoved(known):
+		return ""
+	case known.successor == {}:
+		return strings.clone(ACCOUNT_KEY_SUCCESSOR_NONE)
+	}
+	return common.encodeBytesToHex(known.successor[:])
+}
+
+// Puts it into known, whose devices are there already. A file without it is from a client that did
+// not know of a passphrase: what the entries say now is then what counts from here on. False when
+// text is none of the three; the entries decide then too.
+readAccountKeySuccessor :: proc(known: ^common.KnownDeviceLists, text: string) -> bool {
+	known.successor = {}
+	if text == ACCOUNT_KEY_SUCCESSOR_NONE ||
+	   !common.KnownDeviceLists_accountKeyIsRemoved(known) {
+		return true
+	}
+	deviceKey: common.DevicePublicKeyBytes
+	if common.decodeHexIntoBuffer(text, deviceKey[:]) {
+		known.successor = deviceKey
+		return true
+	}
+	if after, _, found := common.deviceAfterAccountKey(known.accountKey, known.devices[:]); found {
+		known.successor = after.deviceKey
+	}
+	return len(text) == 0
+}
+
+// No device goes on in the account key's place, for all that this profile can say.
+Config_forgetAccountKeySuccessor :: proc(config: ^Config) {
+	if len(config.account_key_successor) > 0 {
+		delete(config.account_key_successor)
+		config.account_key_successor = strings.clone(ACCOUNT_KEY_SUCCESSOR_NONE)
+	}
 }
 
 // The user knows deviceKey, which goes on in the account key's place, by the same name.

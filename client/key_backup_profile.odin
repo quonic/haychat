@@ -677,9 +677,14 @@ keyBackupMakeDevice :: proc(
 		}
 	}
 	now := deviceNow()
+	knewSuccessor := len(next.account_key_successor) > 0
 	if _, ok := Config_learnDeviceLists(next, contents.deviceLists[:], now, replacesKey = true);
 	   !ok {
 		return .BadContents
+	}
+	if !knewSuccessor && !keyBackupKnowsSuccessor(contents, next^) {
+		// The file's newest lists may be from after somebody dated the account key's removal back.
+		Config_forgetAccountKeySuccessor(next)
 	}
 	for device in contents.devices {
 		index := Config_ownDeviceIndex(next^, device.deviceKey)
@@ -711,6 +716,21 @@ keyBackupMakeDevice :: proc(
 		Config_setDeviceGone(next, contents.device)
 	}
 	return .None
+}
+
+// Whether the user knows the device that goes on in the account key's place by the backup's lists.
+// The computer that wrote it noted one that it had heard of in time as the user's own
+// (Config_followAccountKey), or the user said that it is theirs.
+@(private = "file")
+keyBackupKnowsSuccessor :: proc(contents: ^KeyBackupContents, config: Config) -> bool {
+	known, _ := Config_deviceLists(config)
+	defer common.KnownDeviceLists_deinit(&known)
+	for device in contents.devices {
+		if device.deviceKey == known.successor {
+			return true
+		}
+	}
+	return false
 }
 
 // What an import does with the profile's message cache.

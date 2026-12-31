@@ -112,6 +112,8 @@ Config :: struct {
 	device_private_key:        string `json:"device_private_key,omitempty"`,
 	device_lists:              [dynamic]string `json:"device_lists,omitempty"`,
 	own_devices:               [dynamic]ConfigOwnDevice `json:"own_devices,omitempty"`,
+	// Which of them goes on in the account key's place (accountKeySuccessorText).
+	account_key_successor:     string `json:"account_key_successor,omitempty"`,
 	older_encryption_keys:     [dynamic]ConfigOlderKey `json:"older_encryption_keys,omitempty"`,
 	// The key backups that this computer wrote, oldest first: files that bring back the account.
 	key_backups:               [dynamic]ConfigKeyBackup `json:"key_backups,omitempty"`,

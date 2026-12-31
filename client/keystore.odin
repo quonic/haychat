@@ -16,16 +16,17 @@ import "core:strings"
 // atomically (writeFileAtomically). The fingerprint is the server's pinned key's, so a server
 // whose key changed and was trusted again gets a fresh store and its users are pinned again.
 //
-// Format 9, JSON (format 1 is the same without direct_conversations, rooms and room_chains
+// Format 12, JSON (format 1 is the same without direct_conversations, rooms and room_chains
 // entries, format 2 without rooms and room_chains, format 3 without room_chains, format 4
 // without ML-KEM keys, format 5 without cache_files, format 6 without devices, sign_in_number and
 // signed_in_name, format 7 without sync and what cache_files says of cursors, format 8 without the
-// device_key of room_chains, and format 9 without restored_from; an older file loads as is and is
-// written back as format 10, which an older build reads only read-only, so it never drops what it
-// does not know):
+// device_key of room_chains, format 9 without restored_from, and format 10 without
+// account_key_successor; an older file loads as is and is written back as format 12, which an older
+// build reads only read-only, so it never drops what it does not know. Format 11 is that of the
+// messages between an account's own devices, #86 part 6A):
 //
 //   {
-//     "format": 10,
+//     "format": 12,
 //     "server_public_key": "<hex identity key of the server>",
 //     "sign_in_number": 12, "signed_in_name": "alice",
 //     "users": [{"user_id": 2, "identity_public_key": "<hex>", "verified": false,
@@ -35,6 +36,7 @@ import "core:strings"
 //                             "kem_public_key_sha256": "<hex SHA-256 of the ML-KEM key>",
 //                             "device_lists": "<hex, 16 bytes for each name>"}],
 //                "devices": "<hex, 48 bytes for each device>", "device_lists": ["<hex>"],
+//                "account_key_successor": "<hex>",
 //                "older_device_lists": "<hex, 16 bytes for each name>",
 //                "awaited_device_lists": [{"name": "<hex 16>", "device_key": "<hex>"}]}],
 //     "rooms": [{"room_id": 5, "log_version": 3, "log_head_hash": "<hex SHA-256>"}],
@@ -103,7 +105,8 @@ import "core:strings"
 // never made again from the lists: that could lose a removal. device_lists are the lists kept in
 // full, the newest and those that a bundle names, older_device_lists the names of the others, and
 // awaited_device_lists the lists that a device named and that are not here yet: nothing is sealed
-// to the account until they are, also after a restart.
+// to the account until they are, also after a restart. account_key_successor is there once the
+// account key is removed: which device goes on in its place, or "none" (accountKeySuccessorText).
 //
 // sign_in_number (protocol 50, section 10.1) is this profile's last sign-in on the server, 0 for
 // none: a higher number confirmed on the server means that a copy of the profile has signed in
@@ -122,7 +125,7 @@ import "core:strings"
 //
 // The GUI and the headless harness both write it (State.keyStoreDir); tests keep it in memory.
 
-KEY_STORE_FORMAT :: 10
+KEY_STORE_FORMAT :: 12
 KEY_STORE_DIR_NAME :: "keys"
 
 // The file's shape. Strings are hex; every value is owned while it is decoded.
@@ -135,6 +138,7 @@ KeyStoreFileUser :: struct {
 	// Format 7.
 	bundles:                   [dynamic]KeyStoreFileBundle `json:"bundles,omitempty"`,
 	devices:                   string `json:"devices,omitempty"`,
+	account_key_successor:     string `json:"account_key_successor,omitempty"`, // Format 12
 	device_lists:              [dynamic]string `json:"device_lists,omitempty"`,
 	older_device_lists:        string `json:"older_device_lists,omitempty"`,
 	awaited_device_lists:      [dynamic]KeyStoreFileAwaited `json:"awaited_device_lists,omitempty"`,
@@ -334,6 +338,7 @@ KeyStoreFileUser_deinit :: proc(user: ^KeyStoreFileUser) {
 		delete(awaited.device_key)
 	}
 	delete(user.awaited_device_lists)
+	delete(user.account_key_successor)
 	delete(user.encryption_public_key)
 	delete(user.kem_public_key_sha256)
 }
@@ -923,7 +928,18 @@ keyPinListsFromFile :: proc(
 			}
 		}
 	}
-	return common.KnownDeviceLists_restore(accountKey, devices, lists[:], olderNames, held[:])
+	known = common.KnownDeviceLists_restore(
+		accountKey,
+		devices,
+		lists[:],
+		olderNames,
+		held[:],
+	) or_return
+	if !readAccountKeySuccessor(&known, user.account_key_successor) {
+		common.KnownDeviceLists_deinit(&known)
+		return known, false
+	}
+	return known, true
 }
 
 // The bytes of text in the temp allocator.
@@ -1124,6 +1140,8 @@ keyPinToFile :: proc(pin: KeyPin) -> KeyStoreFileUser {
 	if pin.restoredFrom != 0 {
 		user.restored_from = pin.restoredFrom
 	}
+	known := pin.known
+	user.account_key_successor = accountKeySuccessorText(&known)
 	for pinned in pin.bundles {
 		bundle := pinned
 		file := KeyStoreFileBundle {

@@ -19,8 +19,9 @@ ContactDeviceLine :: struct {
 
 // The changes of the peer's devices, oldest first. The account's own first entry is none of them:
 // that computer was there from the start. Nor is the key that it gets when the account is protected
-// with a passphrase: it is still the same computer (common.deviceAfterAccountKey). Without a pin
-// there are none.
+// with a passphrase: it is still the same computer, and which one that is was decided when this
+// computer first heard of it (common.KnownDeviceLists.successor). A device that says later that it
+// came then has its line. Without a pin there are none.
 contactDeviceLines :: proc(
 	state: ^State,
 	serverID, userID: int,
@@ -34,7 +35,7 @@ contactDeviceLines :: proc(
 	}
 	name := common.nameInText(name)
 	accountDevice := common.DevicePublicKeyBytes(pin.known.accountKey)
-	after, _, wasLeft := common.deviceAfterAccountKey(pin.known.accountKey, pin.known.devices[:])
+	after, _, wasLeft := common.KnownDeviceLists_deviceAfterAccountKey(&pin.known)
 	for device, index in pin.known.devices {
 		if device.deviceKey == accountDevice {
 			continue
@@ -128,11 +129,7 @@ contactDevicesText :: proc(
 	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
 	devices := common.activeDevices(pin.known.accountKey, pin.known.devices[:], &buffer)
 	for &device in devices {
-		device.addedAt = common.deviceKnownSince(
-			pin.known.accountKey,
-			pin.known.devices[:],
-			device.deviceKey,
-		)
+		device.addedAt = common.KnownDeviceLists_deviceKnownSince(&pin.known, device.deviceKey)
 	}
 	slice.sort_by(devices, proc(a, b: common.DeviceEntry) -> bool {
 		return a.addedAt < b.addedAt

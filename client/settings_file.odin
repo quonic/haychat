@@ -100,6 +100,7 @@ SETTINGS_FILE_LEFT_OUT := [?]string {
 	"device_private_key",
 	"device_lists",
 	"own_devices",
+	"account_key_successor",
 	"older_encryption_keys",
 	"key_backups",
 	"account_key_locked",

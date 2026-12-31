@@ -1012,15 +1012,16 @@ State_keyBackupConfirmDevices :: proc(state: ^State, confirmation: ^KeyBackupCon
 	contents := &confirmation.contents
 	confirmation.isActive =
 		confirmation.sameAccount && State_ownDeviceStanding(state) == .Active
-	confirmation.known = common.KnownDeviceLists_init(contents.accountKey)
+	// What this profile knows of its own account comes first: it may know better which computer
+	// has the account key's place (common.KnownDeviceLists.successor).
+	if confirmation.sameAccount {
+		confirmation.known, _ = Config_deviceLists(state.config)
+	} else {
+		confirmation.known = common.KnownDeviceLists_init(contents.accountKey)
+	}
 	known := &confirmation.known
 	for list in contents.deviceLists {
 		common.KnownDeviceLists_learn(known, list)
-	}
-	if confirmation.sameAccount {
-		for list in Config_deviceListBytes(state.config) {
-			common.KnownDeviceLists_learn(known, list)
-		}
 	}
 	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
 	active := common.activeDevices(known.accountKey, known.devices[:], &buffer)
