@@ -542,7 +542,7 @@ ClientServerTransport_serviceHandshake :: proc(
 		}
 		if result.hasRegistration {
 			// Protocol 25 (D12): registering from here on. There is no handshake deadline any
-			// more; the server allows REGISTER_SESSION_SECONDS and then ends the session.
+			// more; the server allows its own time (HAYCHAT_SIGN_UP_SECONDS) and then ends it.
 			transport.connection.status = .Registering
 			event := ClientTransportRuntimeEvent {
 				kind                      = .RegistrationRequired,

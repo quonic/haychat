@@ -103,6 +103,9 @@ ServerConnection :: struct {
 	// state from ServerRegistrationRequired.
 	signUp:                   SignUpPhase,
 	signUpMessage:            string,
+	// The form was sent off while there was no session (Submitting after Ended): it goes out when
+	// the server asks for it again.
+	signUpWaits:              bool,
 	signUpRequestStatus:      common.RegistrationRequestStatus,
 }
 
@@ -776,6 +779,12 @@ buildConnectionBanner :: proc(
 			)
 		}
 	case .Failed:
+		if connection.signUp == .Ended && connection.failureKind == .RegistrationRequired {
+			// The sign-up screen explains itself here too: the form is still there.
+			banner.tone = .Progress
+			banner.summary = strings.clone("Sign-up needed", allocator)
+			break
+		}
 		banner.tone = .Error
 		banner.summary = strings.clone("Not connected", allocator)
 		reason := describeConnectFailure(

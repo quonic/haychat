@@ -92,19 +92,11 @@ PeerManager_removePeer :: proc(pm: ^PeerManager, peerId: u32) -> bool {
 	sync.mutex_lock(&pm.mutex)
 	defer sync.mutex_unlock(&pm.mutex)
 
-	if peerId in pm.peers {
-		// Rebuild map without this key
-		oldPeers := pm.peers
-		pm.peers = make(map[u32]NetworkPeer)
-		for id, peer in oldPeers {
-			if id != peerId {
-				pm.peers[id] = peer
-			}
-		}
-		return true
+	if peerId not_in pm.peers {
+		return false
 	}
-
-	return false
+	delete_key(&pm.peers, peerId)
+	return true
 }
 
 // PeerManager_getPeer retrieves a peer by ID (returns a copy)

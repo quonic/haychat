@@ -597,6 +597,76 @@ testConfigDatabaseStatementSecondsDefaultParseAndClamp :: proc(t: ^testing.T) {
 	}
 }
 
+// #419: the times and shares of connections that are not signed in. The times have no value that
+// turns them off.
+@(test)
+testConfigSignInLimitKeysDefaultParseAndClamp :: proc(t: ^testing.T) {
+	// ServerConfig is process-lifetime and never freed, so config tests run on the temp allocator.
+	context.allocator = context.temp_allocator
+	_ = t
+	keys := [?]string {
+		SIGN_IN_SECONDS_KEY,
+		SIGN_UP_SECONDS_KEY,
+		SIGN_IN_IP_PERCENT_KEY,
+		SIGN_IN_PERCENT_KEY,
+	}
+	// Restore whatever the environment had, so the test leaves no trace.
+	saved: [len(keys)]string
+	for key, index in keys {
+		saved[index] = os.get_env(key, context.temp_allocator)
+	}
+	defer for key, index in keys {
+		if len(saved[index]) > 0 {
+			os.set_env(key, saved[index])
+		} else {
+			os.unset_env(key)
+		}
+	}
+
+	cases := []struct {
+		values:   [len(keys)]string,
+		expected: [len(keys)]int,
+	} {
+		{{"", "", "", ""}, {15, 600, 50, 75}},
+		{{"30", "1200", "25", "90"}, {30, 1200, 25, 90}},
+		{{"0", "0", "0", "0"}, {SIGN_IN_SECONDS_MIN, SIGN_UP_SECONDS_MIN, 100, 100}},
+		{{"-1", "-1", "-1", "1"}, {SIGN_IN_SECONDS_MIN, SIGN_UP_SECONDS_MIN, 100, 1}},
+		{{"9999", "9999", "101", "900"}, {SIGN_IN_SECONDS_MAX, SIGN_UP_SECONDS_MAX, 100, 100}},
+		{{"soon", "later", "half", "most"}, {15, 600, 50, 75}},
+	}
+	for c in cases {
+		for value, index in c.values {
+			if len(value) > 0 {
+				os.set_env(keys[index], value)
+			} else {
+				os.unset_env(keys[index])
+			}
+		}
+		config: ServerConfig
+		loadSignInLimitConfig(&config)
+		got := [len(keys)]int {
+			int(config.signInLimit / time.Second),
+			int(config.signUpLimit / time.Second),
+			config.signInIPPercent,
+			config.signInPercent,
+		}
+		assert(got == c.expected, fmt.tprintf("expected %v from %v, got %v", c.expected, c.values, got))
+	}
+
+	documented := [?]string {
+		#load("../docs/server-configuration.md", string),
+		#load("../.env.example", string),
+	}
+	for text, index in documented {
+		for key in keys {
+			assert(
+				strings.contains(text, key),
+				fmt.tprintf("expected document %d to name %s", index, key),
+			)
+		}
+	}
+}
+
 // #258: the per-address handshake limit defaults, parses, clamps, and is documented under the
 // names the server reads. 0 stays 0 in both keys: either turns the limit off.
 @(test)

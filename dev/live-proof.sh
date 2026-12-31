@@ -604,6 +604,9 @@ echo "==> [live] building server"
 server_build_flags=()
 # The measurements time the relay as released.
 [[ "$run_measure" == true || "$run_e2ee_measure" == true ]] && server_build_flags=(-o:speed)
+# The measurement of key forwards adds a second device (#79), which a normal server refuses.
+[[ "$run_e2ee_measure" == true && "${HAYCHAT_E2EE_MEASURE_ONLY:-}" == key-forwards ]] &&
+	server_build_flags+=(-define:HAYCHAT_TEST_DEVICE_LISTS=true)
 if [[ "$run_attachments" == true ]]; then
 	# The attachment proof runs the hourly passes in the running server (#144), which only a
 	# build with this define can do; it checks that the plain one cannot.
@@ -799,6 +802,12 @@ if [[ "$run_e2ee_measure" == true ]]; then
 	if [[ -z "$measure_only" || "$measure_only" == message-sync ]]; then
 		echo "==> [live] running dev/message-sync-measure.sh"
 		run_step 900 "dev/message-sync-measure.sh" dev/message-sync-measure.sh 127.0.0.1:12345
+	fi
+	# Only when it is asked for: it needs a server that takes device lists.
+	if [[ "$measure_only" == key-forwards ]]; then
+		echo "==> [live] running dev/key-forwards-measure.sh"
+		run_step 1800 "dev/key-forwards-measure.sh" env HAYCHAT_MEASURE_SERVER_PID="$server_pid" \
+			dev/key-forwards-measure.sh 127.0.0.1:12345
 	fi
 	# Last: its contacts stay in the user list, which every later sign-in downloads.
 	if [[ -z "$measure_only" || "$measure_only" == sign-in ]]; then

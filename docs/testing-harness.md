@@ -1299,7 +1299,7 @@ or start it with `--register` (or on a closed server, with nothing) and send `re
 
 | Command | Meaning |
 | --- | --- |
-| `register CODE\|-\|form [REASON...]` | While registering: one `ClientRegister` with the code (dashes, spaces and case do not matter; `-` for none, Open servers only; `form` for the code an invite link put in the sign-up form after `link-confirm`) and the rest of the line as the reason (sent only in Invite + approval mode). The client checks the code's shape and the reason's length first (`ok:false` without sending). One at a time: a second before the answer is refused. `ok` means it went out; the answer is `registration_result`, or `registration_result` `created` and then `connected`. |
+| `register CODE\|-\|form [REASON...]` | While registering, or after the session ended (`signUp` `ended`; it connects again first): one `ClientRegister` with the code (dashes, spaces and case do not matter; `-` for none, Open servers only; `form` for the code an invite link put in the sign-up form after `link-confirm`) and the rest of the line as the reason (sent only in Invite + approval mode). The client checks the code's shape and the reason's length first (`ok:false` without sending). One at a time: a second before the answer is refused. `ok` means it went out; the answer is `registration_result`, or `registration_result` `created` and then `connected`. |
 | `invite-create OPTIONS [NOTE...]` | Create invites: makes a code. `OPTIONS` is `-` (one day, one use) or a comma list of `expires=SECONDS` (0 never, admins only; non-admins at most 604800), `uses=N` (0 no limit, at most 1000), `roles=ID+ID`, `room=ID` (an unencrypted invite room; its accounts are restricted to it) and `skip-approval`; the last three are for admins. The answer is `invite_created`, the only time the code is shown, or a `protocol_error`. |
 | `invite-list` | Create invites: the codes from the cache (`loaded`, `invites`), and asks for them again; the answer is `invite_list` (admins see every code, others their own). |
 | `invite-revoke INVITE_ID` | Revokes a code (admins any, others their own). Answered by `admin_result` `invite-revoke` with `inviteID`. |
@@ -1643,6 +1643,9 @@ print one result line like every command; events keep printing while they run.
 | `line-times on\|off` | `on` adds `"atMS"` (Unix time in milliseconds, three decimals) to every line printed after it, events and results alike, so a script can line up events from several processes on one host. |
 | `reconnect-latency COUNT [PAUSE_MS]` | Reconnects COUNT times (at most 1000) and times each from the request to its `connected` event (ENet's connect, the transport handshake and the sign-in), waiting PAUSE_MS (default 200) after each for the sign-in's follow-up traffic: `{"ok":true,"cmd":"reconnect-latency","serverID":1,"count":50,"connected":50,"summary":{"p50MS","p95MS","maxMS","meanMS"}}`. The `connected` events it causes are printed but taken off `wait`'s count. A reconnect that takes more than 20 s ends the run. |
 | `dm-history-time USER_ID [MAX_PAGES]` | Loads the direct conversation with USER_ID page by page from the newest, until the server has no older page (or MAX_PAGES, default 1000), and times each page from its request until the client applied it, envelopes opened: `pages`, `messages`, `opened` (encrypted messages that opened), `totalMS`, `firstPageMS` and `page` (`p50MS`, `p95MS`, `maxMS`, `meanMS`). Each page also prints as its `direct_history` event. |
+| `room-chains-seed ROOM_ID COUNT` | Test only (#79): sends COUNT messages to an encrypted room, each on a sender chain of its own, as COUNT runs of the client would, and waits until the server stored each. |
+| `room-join-time ROOM_ID MESSAGES [TIMEOUT_MS]` | Opens an encrypted room as soon as its member log is verified, also when this account is not in it yet, and waits (default 60 s) until all of its MESSAGES messages are opened: Unix times in ms `joinedAtMS` (the log), `pageAtMS` (the newest page came), `newestAtMS` (all of it was readable) and `allAtMS`, and `page`, `items`, `chains` (held) and `requested` (chains it asked the members for). `ok` is false when the time ran out. |
+| `ui-work [reset]` | How long the thread that is the window's UI thread was busy without a pause: `steps`, `totalMS`, `maxMS`, `over16MS` and `over100MS`, since the start or the last `reset`. One step is what the window does in a frame besides drawing. The lines that the harness prints are in it. |
 
 `chat-latency` (see [Attachments](#attachments)) times a message from send to its echo, and
 `voice-stats` reports `firstDecodeMS` (see [Voice Stats](#voice-stats)).
@@ -1681,6 +1684,12 @@ for 10,000 room messages and 2000 direct ones (`HAYCHAT_SYNC_MEASURE_ROOM`,
 `HAYCHAT_SYNC_MEASURE_DIRECT`), its next sign-in with nothing new, with 100 more direct
 conversations (`HAYCHAT_SYNC_MEASURE_PEERS`), and a page of a direct conversation, beside a profile
 that does not sync. `HAYCHAT_E2EE_MEASURE_ONLY=message-sync` runs this part alone.
+
+`dev/key-forwards-measure.sh` (#79) runs only with `HAYCHAT_E2EE_MEASURE_ONLY=key-forwards`, on a
+server that takes device lists: somebody joins an encrypted Full history room with 50 members and
+200 and then 1000 sender chains, signed in or not, and a second device of an account does.
+`HAYCHAT_FORWARDS_MEASURE_CHAINS` ("200 1000"), `_MEMBERS` (50), `_WRITERS` (4), `_ROUNDS` (3),
+`_SCENARIOS` ("others online offline device") and `_TIMEOUT` (60) change what it does.
 
 ## Example: Two Agents Chatting
 
@@ -1881,9 +1890,21 @@ the encryption proof) with headless clients, through the [Registration](#registr
    `HAYCHAT_HANDSHAKE_IP_PER_MINUTE=6` (#258): boss connects, his `reconnect` gets
    `connect_failed` "Too many connections from your network; try again later" with
    `"retryable":true`, and `connected` follows without another command.
+10. The second server again with `HAYCHAT_SIGN_IN_SECONDS=5` (#419).
+    `dev/tools/many-peers silent 127.0.0.2 64 SERVER_IP:PORT` asks for all 64 places from one address
+    and says nothing. It gets 32, zed connects from another address, and the server's log says that
+    it left connections unanswered and that others took too long to sign in.
+11. Three more addresses join in, 64 connections each: silent, `hello` (a `ClientHello` and nothing
+    after it) and `half-open` (connections never finished). The log says that too many in all are
+    not signed in, and zed, who signed in before, `reconnect`s with his first attempt.
+12. With the default limits, `many-peers member 127.0.0.6 64` signs 64 accounts in from one address,
+    a full server. The server restarts, and all of them are back by themselves.
+13. With `HAYCHAT_SIGN_UP_SECONDS=10`, amy's code is refused and her session ends: `status` says
+    `"signUp":"ended"`. SQL gives the code another use, and `register form` alone connects again,
+    sends what the form still holds and signs her up.
 
 The proof restores the running server's registration mode when it ends, also after a failure,
-so the proofs after it find the server as it was. Steps 8 and 9 need a database role that may
+so the proofs after it find the server as it was. Steps 8 to 13 need a database role that may
 create databases, as the throwaway PostgreSQL of `./dev.sh` and CI provide. `dev/live-proof.sh`
 passes its server binary in `HAYCHAT_SERVER_BIN`; run alone, the proof builds one.
 
