@@ -67,6 +67,15 @@ OwnTestBucket_take :: proc(bucket: ^OwnTestBucket, burst, perSecond: f64, nowMS:
 	return true
 }
 
+// What a server has of a contact.
+OwnTestContact :: struct {
+	server:  OwnTestServerID,
+	account: TestDeviceAccount,
+	devices: []common.DeviceEntry, // on its list, if it has one
+	list:    []u8,
+	bundle:  common.UserKeyBundle,
+}
+
 // A message in a server's mailbox for one device.
 OwnTestMail :: struct {
 	server:   OwnTestServerID,
@@ -87,6 +96,7 @@ OwnTestNet :: struct {
 	list:       []u8, // the account's newest
 	listed:     u64, // when it was made
 	computers:  [dynamic]^OwnTestComputer,
+	contacts:   [dynamic]OwnTestContact,
 	mail:       [dynamic]OwnTestMail,
 	nextID:     int,
 	// Messages that a server got, whatever it answered.
@@ -109,7 +119,9 @@ OwnTestNet :: struct {
 	isSilent:   bool,
 	// It does not answer who asks for the account's keys.
 	hidesKeys:  bool,
-	// The key bundle that it has for this one has a wrong signature.
+	// It did so to somebody.
+	hidKeys:    bool,
+	// The key bundle that it has for this one has a wrong signature (until OwnTestNet_publish).
 	spoiled:    common.DevicePublicKeyBytes,
 	// It stores messages, and hands none out.
 	holdsBack:  bool,
@@ -129,12 +141,15 @@ OwnTestNet_begin :: proc(t: ^testing.T, net: ^OwnTestNet) {
 		ownMessageSendBridge = ClientServerTransport_sendOwnDeviceMessage
 		ownMessagesFetchBridge = ClientServerTransport_fetchOwnDeviceMessages
 		ownMessagesConfirmBridge = ClientServerTransport_confirmOwnDeviceMessages
+		e2eeStoreListsBridge = ClientServerTransport_storeDeviceLists
 	}, nil)
 	theNet = (^OwnTestNet)(rawptr(net))
 	ownMessageSendBridge = bridgeSend
 	ownMessagesFetchBridge = bridgeFetch
 	ownMessagesConfirmBridge = bridgeConfirm
 	e2eeFetchBridge = bridgeFetchKeys
+	e2eeFetchDigestsBridge = bridgeFetchDigests
+	e2eeStoreListsBridge = bridgeStoreLists
 	net.nowMS, net.stepMS = OWN_TEST_START_MS, STEP_MS
 	for server in OwnTestServerID {
 		_, net.serverKeys[server], _ = common.generateIdentityKeyPair()
@@ -157,6 +172,7 @@ OwnTestNet_end :: proc(net: ^OwnTestNet) {
 		delete(mail.envelope)
 	}
 	delete(net.computers)
+	delete(net.contacts)
 	delete(net.mail)
 	delete(net.sentBy)
 	delete(net.full)
@@ -255,9 +271,10 @@ OwnTestComputer_connect :: proc(
 	computer: ^OwnTestComputer,
 	server: OwnTestServerID,
 ) {
-	testApplyConnectedAs(&computer.state, ownTestServerIDs[server], OWN_TEST_ALICE, false)
+	// The client asks its first questions as soon as it hears that it is signed in.
 	computer.messages[server], computer.requests[server] = {}, {}
 	computer.online += {server}
+	testApplyConnectedAs(&computer.state, ownTestServerIDs[server], OWN_TEST_ALICE, false)
 	OwnTestNet_tellKeys(net, server)
 	OwnTestNet_tellOnline(net, server)
 }
@@ -304,28 +321,58 @@ OwnTestNet_keys :: proc(
 		kind     = .UserKeysReceived,
 		serverID = ownTestServerIDs[server],
 	}
-	accountKey := TestDeviceAccount_key(net.account)
 	for computer in net.computers {
-		if server not_in computer.servers ||
-		   !OwnTestNet_isActive(net, computer.device.key) {
-			continue
+		if server in computer.servers && OwnTestNet_isActive(net, computer.device.key) {
+			append(&event.userKeys, OwnTestNet_bundle(net, server, computer))
 		}
-		bundle, ok := Config_deviceKeyBundle(
-			computer.state.config,
-			net.serverKeys[server],
-			testListNames(net.list),
-		)
-		assert(ok, "expected the computer's bundle")
-		if computer.device.key == net.spoiled {
-			bundle.createdAt += 1
-		}
-		append(
-			&event.userKeys,
-			common.UserKeyBundle_fromDeviceKeyBundle(bundle, accountKey, OWN_TEST_ALICE),
-		)
 	}
 	append(&event.userDeviceLists, common.UserDeviceList{OWN_TEST_ALICE, slice.clone(net.list)})
 	return event
+}
+
+// The server's bundle of one of the account's computers.
+@(private = "file")
+OwnTestNet_bundle :: proc(
+	net: ^OwnTestNet,
+	server: OwnTestServerID,
+	computer: ^OwnTestComputer,
+) -> common.UserKeyBundle {
+	bundle, ok := Config_deviceKeyBundle(
+		computer.state.config,
+		net.serverKeys[server],
+		testListNames(net.list),
+	)
+	assert(ok, "expected the computer's bundle")
+	if computer.device.key == net.spoiled {
+		bundle.createdAt += 1
+	}
+	return common.UserKeyBundle_fromDeviceKeyBundle(
+		bundle,
+		TestDeviceAccount_key(net.account),
+		OWN_TEST_ALICE,
+	)
+}
+
+// The computer publishes its keys. As the real one does with a bundle that it did not have
+// (server/router_encryption_keys.odin), the server tells everybody (ServerUserKeyChanged).
+OwnTestNet_publish :: proc(
+	net: ^OwnTestNet,
+	server: OwnTestServerID,
+	computer: ^OwnTestComputer,
+) {
+	if net.spoiled == computer.device.key {
+		net.spoiled = {}
+	}
+	event := ClientTransportRuntimeEvent {
+		kind     = .UserKeyChanged,
+		serverID = ownTestServerIDs[server],
+		userKey  = OwnTestNet_bundle(net, server, computer),
+	}
+	for other in net.computers {
+		if server in other.online {
+			State_applyRuntimeEvent(&other.state, &event)
+		}
+	}
 }
 
 @(private = "file")
@@ -387,6 +434,14 @@ OwnTestNet_run :: proc(net: ^OwnTestNet, ms: i64) {
 				ClientTransportRuntimeEvent_deinit(&event)
 			}
 			delete(events)
+			for e2ee in computer.state.e2ee {
+				// A question without an answer holds up all later ones for keys, for a time that
+				// grows and is random in part (e2ee_retry.odin). The real server answers each one.
+				assert(
+					net.hidKeys || e2ee.keyRetry.failures == 0,
+					"expected this file to answer every question for keys",
+				)
+			}
 		}
 	}
 }
@@ -452,10 +507,121 @@ bridgeFetchKeys :: proc(transport: ^ClientServerTransport, userIDs: []int) -> bo
 		return false
 	}
 	append(&computer.fetches, ..userIDs)
-	if slice.contains(userIDs, OWN_TEST_ALICE) && !theNet.hidesKeys {
-		append(&computer.events, OwnTestNet_keys(theNet, server))
+	answer := ClientTransportRuntimeEvent {
+		kind     = .UserKeysReceived,
+		serverID = transport.serverID,
 	}
+	for userID in userIDs {
+		if userID == OWN_TEST_ALICE {
+			if !theNet.hidesKeys {
+				append(&computer.events, OwnTestNet_keys(theNet, server))
+			}
+			theNet.hidKeys ||= theNet.hidesKeys
+		} else if contact := OwnTestNet_contact(theNet, server, userID); contact == nil {
+			append(&answer.missingUserIDs, userID)
+		} else {
+			append(&answer.userKeys, contact.bundle)
+			if contact.list != nil {
+				list := common.UserDeviceList{userID, slice.clone(contact.list)}
+				append(&answer.userDeviceLists, list)
+			}
+		}
+	}
+	bridgeAnswer(computer, answer)
 	return true
+}
+
+// Every client asks for these at sign-in.
+@(private = "file")
+bridgeFetchDigests :: proc(transport: ^ClientServerTransport, userIDs: []int) -> bool {
+	net := theNet
+	computer, server, online := senderOf(transport)
+	if !online {
+		return false
+	}
+	answer := ClientTransportRuntimeEvent {
+		kind     = .UserKeyDigestsReceived,
+		serverID = transport.serverID,
+	}
+	for userID in userIDs {
+		if userID == OWN_TEST_ALICE {
+			if net.hidesKeys {
+				net.hidKeys = true
+				continue
+			}
+			bundles := make([dynamic]common.UserKeyBundle, 0, 4, context.temp_allocator)
+			for other in net.computers {
+				if server in other.servers && OwnTestNet_isActive(net, other.device.key) {
+					append(&bundles, OwnTestNet_bundle(net, server, other))
+				}
+			}
+			append(
+				&answer.userKeyDigests,
+				testAccountDigest(net.account, net.account.devices[:], ..bundles[:]),
+			)
+		} else if contact := OwnTestNet_contact(net, server, userID); contact == nil {
+			append(&answer.missingUserIDs, userID)
+		} else {
+			append(
+				&answer.userKeyDigests,
+				testAccountDigest(contact.account, contact.devices, contact.bundle),
+			)
+		}
+	}
+	bridgeAnswer(computer, answer)
+	return true
+}
+
+// ClientStoreDeviceLists: the server says that it has the lists now, and forgets them.
+@(private = "file")
+bridgeStoreLists :: proc(
+	transport: ^ClientServerTransport,
+	lists: [][]u8,
+	bundle: Maybe(common.DeviceKeyBundle),
+) -> bool {
+	computer, server, online := senderOf(transport)
+	if !online {
+		return false
+	}
+	entries: [common.DEVICES_EVER_MAX]common.DeviceEntry
+	list, err := common.decodeDeviceList(lists[0], entries[:])
+	assert(err == .None, "expected a device list")
+	userID := OWN_TEST_ALICE
+	for contact in theNet.contacts {
+		if contact.server == server && TestDeviceAccount_key(contact.account) == list.accountKey {
+			userID = contact.account.userID
+		}
+	}
+	answer := ClientTransportRuntimeEvent {
+		kind              = .DeviceListsReceived,
+		serverID          = transport.serverID,
+		peerUserID        = userID,
+		deviceListsResult = .Stored,
+	}
+	append(&computer.events, answer)
+	return true
+}
+
+// Nothing in it: the server does not answer.
+@(private = "file")
+bridgeAnswer :: proc(computer: ^OwnTestComputer, answer: ClientTransportRuntimeEvent) {
+	if len(answer.userKeys) + len(answer.userKeyDigests) + len(answer.missingUserIDs) > 0 {
+		append(&computer.events, answer)
+	}
+}
+
+@(private = "file")
+OwnTestNet_contact :: proc(
+	net: ^OwnTestNet,
+	server: OwnTestServerID,
+	userID: int,
+) -> ^OwnTestContact {
+	for &contact in net.contacts {
+		if contact.server == server && contact.account.userID == userID {
+			return &contact
+		}
+	}
+	return nil
 }
 
 @(private = "file")
@@ -663,7 +829,8 @@ ownTestContact :: proc(userID: int) -> TestDeviceAccount {
 	return testDeviceAccount(userID)
 }
 
-// The computer hears of a contact's keys from the server, and pins them.
+// The computer hears of a contact's keys from the server, and pins them. Whoever asks the server
+// for them gets them too.
 OwnTestComputer_meet :: proc(
 	net: ^OwnTestNet,
 	computer: ^OwnTestComputer,
@@ -675,10 +842,24 @@ OwnTestComputer_meet :: proc(
 		kind     = .UserKeysReceived,
 		serverID = ownTestServerIDs[server],
 	}
-	append(
-		&event.userKeys,
-		testBundleOf(contact, contact.first, net.serverKeys[server], 1_500 + net.met, ..lists),
+	entry := OwnTestNet_contact(net, server, contact.userID)
+	if entry == nil {
+		append(&net.contacts, OwnTestContact{server = server})
+		entry = &net.contacts[len(net.contacts) - 1]
+	}
+	entry.account = contact
+	entry.bundle = testBundleOf(
+		contact,
+		contact.first,
+		net.serverKeys[server],
+		1_500 + net.met,
+		..lists,
 	)
+	if len(lists) > 0 {
+		entry.devices = slice.clone(contact.devices[:], context.temp_allocator)
+		entry.list = lists[len(lists) - 1]
+	}
+	append(&event.userKeys, entry.bundle)
 	net.met += 1
 	for list in lists {
 		append(&event.userDeviceLists, common.UserDeviceList{contact.userID, slice.clone(list)})

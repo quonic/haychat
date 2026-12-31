@@ -253,8 +253,9 @@ testAComputerInTheMiddlePassesItOn :: proc(t: ^testing.T) {
 	)
 
 	// Now the phone's keys are gone from the server that the desktop is on.
-	desktop.servers, desktop.online = {.A}, {.A}
-	phone.servers, phone.online = {.B}, {.B}
+	OwnTestComputer_disconnect(&net, desktop, .B)
+	OwnTestComputer_disconnect(&net, phone, .A)
+	desktop.servers, phone.servers = {.A}, {.B}
 	OwnTestNet_tellKeys(&net, .A)
 	OwnTestNet_tellKeys(&net, .B)
 	eve := ownTestContact(11)
@@ -357,20 +358,32 @@ testOwnMessagesFollowTheKeys :: proc(t: ^testing.T) {
 	expectPinned("with the new keys", &net, laptop, .A, bob)
 }
 
-// The server has a key for one computer that fails its check, or a stolen one published it. The
-// other one hears what there is all the same, and this one once its key is good.
+// The server has a key for one computer that fails its check. The other one hears what there is all
+// the same, whichever of the two comes first when the desktop looks for whom it can tell. The one
+// without a key hears it once its key is good: at once when it publishes one, which the server
+// announces, and within a minute when the server says nothing.
 @(test)
 testAComputerWithoutAKeyHoldsNobodyUp :: proc(t: ^testing.T) {
 	net: OwnTestNet
 	OwnTestNet_begin(t, &net)
 	defer OwnTestNet_end(&net)
 	desktop := OwnTestNet_add(&net, "desktop", withFiles = true)
-	others := [2]^OwnTestComputer{OwnTestNet_add(&net, "laptop"), OwnTestNet_add(&net, "phone")}
+	laptop := OwnTestNet_add(&net, "laptop")
+	phone := OwnTestNet_add(&net, "phone")
 	OwnTestNet_run(&net, 60_000)
-	// Each of them in turn: one of the two comes first when the desktop looks for whom it can tell.
-	for bad, index in others {
-		good := others[1 - index]
-		contact := ownTestContact(300 + index)
+	inOrder: [2]^OwnTestComputer
+	buffer: [common.DEVICES_ACTIVE_MAX]^KeyPinBundle
+	pin := State_ownPin(&desktop.state, ownTestServerIDs[.A])
+	for bundle in KeyPin_sealingBundles(pin, &buffer) {
+		if bundle.deviceKey != desktop.device.key {
+			index := inOrder[0] == nil ? 0 : 1
+			inOrder[index] = bundle.deviceKey == laptop.device.key ? laptop : phone
+		}
+	}
+	for round in 0 ..< 4 {
+		bad, good := inOrder[round % 2], inOrder[1 - round % 2]
+		isAnnounced := round >= 2
+		contact := ownTestContact(300 + round)
 		// After a start the keys are not in memory.
 		net.spoiled = bad.device.key
 		OwnTestComputer_restart(&net, desktop)
@@ -380,12 +393,49 @@ testAComputerWithoutAKeyHoldsNobodyUp :: proc(t: ^testing.T) {
 		expectPinned("with a good key", &net, good, .A, contact)
 		OwnTestNet_run(&net, 5 * 60_000)
 		assert(OwnTestComputer_pin(&net, bad, .A, contact.userID) == nil, "expected no key")
-		asked := len(desktop.fetches)
+		asked := slice.count(desktop.fetches[:], OWN_TEST_ALICE)
 		testing.expectf(t, asked <= 7, "expected few questions, got %d", asked)
-		net.spoiled = {}
-		OwnTestNet_run(&net, 70_000)
+		if isAnnounced {
+			OwnTestNet_publish(&net, .A, bad)
+			OwnTestNet_run(&net, 2_000)
+		} else {
+			net.spoiled = {}
+			OwnTestNet_run(&net, OWN_MESSAGE_FAILED_PAUSE_MS + 2_000)
+		}
 		expectPinned("once its key is good", &net, bad, .A, contact)
 	}
+}
+
+// The server did not answer any question for keys for a while, so the next one is most of a minute
+// away. Then the phone publishes its new keys, and the server announces them. What is urgent goes
+// to it now and does not wait for the rest.
+@(test)
+testAnAnnouncedKeyEndsTheLongWait :: proc(t: ^testing.T) {
+	net: OwnTestNet
+	OwnTestNet_begin(t, &net)
+	defer OwnTestNet_end(&net)
+	desktop := OwnTestNet_add(&net, "desktop")
+	phone := OwnTestNet_add(&net, "phone")
+	OwnTestNet_run(&net, 60_000)
+	net.hidesKeys = true
+	testMoveEncryptionKey(&phone.state)
+	item := common.OwnItem{.RemovedDeviceAnswers, {1}}
+	assert(State_queueOwnItem(&desktop.state, item, nil), "expected it queued")
+	retry := &State_e2eeServer(&desktop.state, ownTestServerIDs[.A]).keyRetry
+	for limit := net.nowMS + 10 * 60_000; retry.dueMS - net.nowMS < 50_000; {
+		OwnTestNet_run(&net, net.stepMS)
+		assert(net.nowMS < limit, "expected the pauses to grow")
+	}
+	route := OwnMessages_route(
+		&desktop.state.ownMessages,
+		net.serverKeys[.A],
+		phone.device.key,
+	)
+	testing.expect_value(t, route.told[.Urgent], 0)
+	net.hidesKeys = false
+	OwnTestNet_publish(&net, .A, phone)
+	OwnTestNet_run(&net, 5_000)
+	testing.expect(t, route.told[.Urgent] != 0, "expected the phone told at once")
 }
 
 // A removed computer gets nothing more, and what is said to one that was added after it is not
@@ -450,6 +500,68 @@ testARemovalMakesTheOthersTellEverything :: proc(t: ^testing.T) {
 	sent := net.sentBy["desktop"]
 	OwnTestNet_run(&net, 2 * 60 * 60_000)
 	testing.expect_value(t, net.sentBy["desktop"], sent)
+}
+
+// Two computers each added a fifth one at the same time, and of the six the last does not count. It
+// is on the list and was not removed. The server hands out what it asked while it counted again and
+// again: nobody tells everything for that. Once it is removed, they do.
+@(test)
+testAComputerThatDoesNotCountMakesNobodyTellEverything :: proc(t: ^testing.T) {
+	net: OwnTestNet
+	OwnTestNet_begin(t, &net)
+	defer OwnTestNet_end(&net)
+	desktop := OwnTestNet_add(&net, "desktop")
+	laptop := OwnTestNet_add(&net, "laptop")
+	OwnTestNet_add(&net, "phone")
+	OwnTestNet_add(&net, "tablet")
+	net.listed += 1
+	other := common.DeviceEntry {
+		deviceKey = testDevice().key,
+		addedAt   = net.listed,
+	}
+	fifth := OwnTestNet_add(&net, "fifth")
+	OwnTestComputer_meet(&net, desktop, .A, ownTestContact(OWN_TEST_BOB))
+	OwnTestNet_run(&net, 60_000)
+	content: [common.OWN_SEND_EVERYTHING_SIZE]u8
+	ASKED_AT :: 1_900_000_000_000
+	asked := common.OwnItem{.SendEverything, common.encodeOwnSendEverything(ASKED_AT, content[:])}
+	question := OwnTestNet_say(&net, fifth, .A, {asked})
+	defer delete(question.envelope)
+	question.envelope = slice.clone(question.envelope)
+
+	tellList :: proc(net: ^OwnTestNet) {
+		net.listed += 1
+		net.list = TestDeviceAccount_list(net.account, net.listed)
+		OwnTestNet_tellKeys(net, .A)
+		OwnTestNet_run(net, 60_000)
+	}
+	expectListed :: proc(computer, fifth: ^OwnTestComputer, isListed: bool) {
+		counts, listed := false, false
+		buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
+		for device in State_activeDevices(&computer.state, &buffer) {
+			counts ||= device.deviceKey == fifth.device.key
+		}
+		for device in State_ownDeviceLists(&computer.state).devices {
+			listed ||= device.deviceKey == fifth.device.key && device.removedAt == 0
+		}
+		assert(!counts && listed == isListed, "expected the fifth not to count")
+	}
+	sent := net.sentBy["laptop"]
+	common.mergeDeviceEntries(&net.account.devices, {other})
+	tellList(&net)
+	expectListed(laptop, fifth, true)
+	for _ in 0 ..< 3 {
+		OwnTestNet_handOut(&net, laptop, .A, {question})
+		OwnTestNet_run(&net, 60_000)
+	}
+	testing.expect_value(t, net.sentBy["laptop"], sent)
+	known := OwnMessages_device(&laptop.state.ownMessages, fifth.device.key)
+	testing.expect(t, known.askedAt != ASKED_AT, "expected its question not noted")
+
+	TestDeviceAccount_remove(&net.account, fifth.device, 5_000)
+	tellList(&net)
+	expectListed(laptop, fifth, false)
+	testing.expect(t, net.sentBy["laptop"] > sent, "expected everything told after the removal")
 }
 
 // A computer that lacks something asks for everything. It gets it at most once an hour, however

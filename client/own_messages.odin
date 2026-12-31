@@ -531,10 +531,11 @@ OwnMessages_tellEverything :: proc(own: ^OwnMessages, device: ^OwnPeerDevice) {
 	}
 }
 
-// Forgets devices that do not count any more, servers that are not in the profile, and what was
-// said to everybody that it was for. Asks for everything when this computer is on another server
-// than before, or knows new kinds of items: what the others said of them was not kept. The same
-// when it lacks the locked account key, because they all have it (State_lacksLockedKey).
+// Forgets devices that were removed, routes to those that do not count any more, servers that are
+// not in the profile, and what was said to everybody that it was for. Asks for everything when this
+// computer is on another server than before, or knows new kinds of items: what the others said of
+// them was not kept. The same when it lacks the locked account key, because they all have it
+// (State_lacksLockedKey).
 State_ownMessagesTidy :: proc(state: ^State) {
 	own := &state.ownMessages
 	servers := make([dynamic]common.IdentityPublicKeyBytes, 0, 8, context.temp_allocator)
@@ -662,10 +663,23 @@ OwnMessages_tidy :: proc(state: ^State, servers: []common.IdentityPublicKeyBytes
 		}
 	}
 	isRemoved := false
+	listed := State_ownDeviceLists(state).devices
 	#reverse for device, index in own.devices {
-		if !isActive(active, device.deviceKey) {
+		if isActive(active, device.deviceKey) {
+			continue
+		}
+		// One that is on the list and only does not count, because there are more than five, stays
+		// until it is removed.
+		isForgotten := true
+		for entry in listed {
+			if entry.deviceKey == device.deviceKey {
+				isForgotten = entry.removedAt != 0
+				isRemoved ||= isForgotten
+			}
+		}
+		if isForgotten {
 			unordered_remove(&own.devices, index)
-			own.isChanged, isRemoved = true, true
+			own.isChanged = true
 		}
 	}
 	if isRemoved {

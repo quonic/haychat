@@ -382,7 +382,7 @@ State_ownKeepReceived :: proc(state: ^State) -> (isKept: bool) {
 
 OwnItemFrom :: struct {
 	serverID:  int, // that the message came through
-	deviceKey: common.DevicePublicKeyBytes, // the one that signed it, a device that counts
+	deviceKey: common.DevicePublicKeyBytes, // the one that signed it, on the list and not removed
 	saidAt:    u64, // Unix milliseconds, by its clock
 	message:   int, // which one of those that came together
 }
@@ -403,7 +403,12 @@ State_receiveOwnItem :: proc(state: ^State, from: OwnItemFrom, item: common.OwnI
 			OwnMessages_readPart(own, from.deviceKey, part)
 		}
 	case .SendEverything:
-		if askedAt, ok := common.decodeOwnSendEverything(item.content); ok {
+		// Nothing is sent to one that is on the list and does not count. If it counts one day it
+		// gets everything then.
+		others: [dynamic; common.OWN_DEVICE_RECIPIENTS_MAX]common.DevicePublicKeyBytes
+		State_ownOtherDevices(state, &others)
+		if askedAt, ok := common.decodeOwnSendEverything(item.content);
+		   ok && slice.contains(others[:], from.deviceKey) {
 			OwnMessages_everythingAsked(own, from.deviceKey, askedAt)
 		}
 	case .Contact:

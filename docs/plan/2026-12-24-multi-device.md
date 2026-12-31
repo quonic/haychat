@@ -2144,6 +2144,9 @@ MD6 is built in three parts: messages between the user's own computers (6A, sect
   waits by itself: a new computer's set for a thousand contacts is about 37 messages, and the server
   takes 32 at once and then 4 a second. News always leave room for four urgent ones, and a refusal of
   news for lack of room, or because the server could not store them, does not stop those.
+- **They wait for the keys of the computer they are for.** If the server does not answer the questions
+  for keys, the client asks less and less often, up to a minute and a half apart. The server announces
+  every key that is published, and that ends the wait after three seconds at most.
 
 **When there is no room (4 MB)**
 
@@ -2153,7 +2156,9 @@ MD6 is built in three parts: messages between the user's own computers (6A, sect
   whom, stores nothing, and the sender goes on with the others and tries again after ten minutes, or
   when that computer comes online.
 - After 30 days the server drops what nobody came for, and tells the computer when it comes that it
-  missed something. It then asks for everything. Each computer answers that at most once an hour.
+  missed something. It then asks for everything. Each computer answers that at most once an hour, and
+  only to one that counts. One that is on the list and does not count, because there are more than five
+  (5.3), is told nothing, and what it asks is not noted. If it counts later, it gets everything then.
 
 **What an account with one computer notices**
 
@@ -2202,9 +2207,14 @@ stand at the same version, this computer cannot tell which one is right, and say
   could swap the names of two computers would make the user remove the wrong one. So a name given here
   goes first, then the one that a computer gave itself, and a stolen laptop cannot rename a desktop that
   has named itself. What stays possible: it calls itself "Desktop" on every computer where the user has
-  not named it, and it names a computer that has not named itself, until the user does so again anywhere
-  else. The page says for each name on which computer it was given, and since when each computer is on
-  the list. The second one is signed with the account's key.
+  not named it, and it names a computer that has not named itself. If the user named all of them on the
+  desktop only, it can swap the laptop and the tablet on the phone. A new name from the desktop counts
+  there only until the stolen laptop says its own once more: what a computer renames has to reach the
+  others, so the newest name wins. What lasts is a name that was given on the computer that shows it,
+  and one that was given to a computer on itself. The page says for each name on which computer it was
+  given: by the name that this one has *here*, or else as "the computer added on 2026-01-03", and never
+  by what it calls itself. It also says since when each computer is on the list, which is signed with
+  the account's key.
 - It can fill its own quarter of a mailbox, and add contacts until the other computer has 4,096 on that
   server.
 - It hears what the others say, like every computer of the account. That includes contacts on servers
@@ -2295,6 +2305,12 @@ It is the reason for 6B.
   Drop the names in `told_device_names[]` with that `told_by`. Then see that what the *others* still
   say does not bring it back: their word comes with the lost computer in `via`, and has to be refused
   for that.
+- **6C's dialog must not rely on the names alone.** Until the lost computer is removed it can call
+  itself, and others, what it likes. Show for each computer the day on which it was added and when it
+  was last seen, and let the user choose by those.
+- A pin that reached a computer with eight names is passed on without any. The next computer has it from
+  that one only, and cannot trace it back to the lost one. The mark is not passed on, so no mark stays
+  that 6C should take back. The key and the lists do.
 - Marks that came with a backup or a copy: they are such entries too, with `verified_at` and
   without `vouched_at`, so the same rule takes them back. A file that the lost computer wrote before
   that day holds only marks from before it, and they stay. One from a later day loses all of them, the
