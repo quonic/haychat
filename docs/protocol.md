@@ -306,6 +306,7 @@ version below therefore needs clients and servers rebuilt together.
 | 56 | [A sign-in that names nobody](#the-handshake-protocol-56) (#290 step 2, transport v6): `ClientAuthRequest` is only `sealedIdentity`, 528 bytes, with `ClientIdentityPayload{nickname, clientDeviceKey, claims}` and the device's signature inside; `ClientHello` lost `nickname` and `clientDeviceKey`; `ServerAuthChallenge` (16) is retired; new labels and layouts for both signatures and all keys; answers to a sign-in are padded to 2048 bytes or a doubling of it. No schema migration |
 | 57 | An account can have several devices (#86, [below](#several-devices-per-account-protocol-50)): the server takes device lists and second devices, and `ServerAccountDevices` (276) tells an account's own devices which of them are online and when each was last here. `ClientJoinVoice` lost `deviceId`: a re-join is of the same device when its session signed in with the same key. No schema migration |
 | 58 | Stopping someone's video (#230, [below](#stopping-someones-video-protocol-58)): `ClientAdminStopVideo{userId, reason}` (277) ends the camera and screen share of an account and keeps it from sharing for ten minutes, by the rules of a kick; `AdminAction.StopVideo` 15 and `ModerationAction.StopVideo` 15. No schema migration |
+| 59 | [Messages between an account's own computers](#messages-between-an-accounts-own-computers-protocol-59) (#86): `ClientOwnDeviceMessage`, `ServerOwnDeviceMessageResult`, `ClientFetchOwnDeviceMessages`, `ServerOwnDeviceMessages` and `ClientConfirmOwnDeviceMessages` (278 to 282), and the envelope kind `OwnDevice` (5) in version 3. An account with one computer never sends or gets any of them. Schema migration 38 |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -1988,6 +1989,82 @@ which means the account key too: until then it signed everything.
 **What the server learns:** which device wrote a message, and how many devices both sides have. It
 stores the device lists and one key bundle for each device anyway. **What is stored from before**
 keeps its signatures and wraps; nothing is signed or sealed again.
+
+### Messages between an account's own computers (protocol 59)
+
+The first part of package MD6 of #86
+([plan/2026-12-24-multi-device.md](plan/2026-12-24-multi-device.md), sections 11.4 and 12.2). The
+computers of one account tell each other what they know about contacts, about the member logs of
+encrypted rooms, and what the user calls each computer. The server stores these messages and cannot
+read them. An account with one computer never sends or gets any.
+
+**The message** (`common/own_device_messages.odin`) is a version 3 envelope of the kind `OwnDevice`
+(5). It has one wrap for each computer it is for, at most four, all for the account's own user ID,
+and the sending device signs it like every other message. The authenticated data are
+`"haychat-own-device-v1" ‖ server identity key ‖ account key ‖ sending device's key` (117 bytes), so
+no other server can hand it on and nobody can put another sender on it. The plaintext is a version
+(1), the time on the sending device, and items to the end: kind (1), length (2), content.
+
+| Kind | What it says |
+| --- | --- |
+| 1 `SetPart` | This message is part n of everything that the sender had to say, and whether it is the last part |
+| 2 `SendEverything` | The sender missed something. Tell it everything again |
+| 3 `Contact` | A contact on one server: account key, newest device lists, whether it is verified, whether its key replaced another one, whether the sender is still waiting for a sign of life after a restore, and the devices whose word that is |
+| 4 `RoomHead` | How far the sender has checked a room's member log: version and hash |
+| 5 `DeviceName` | What the user calls one of the account's computers, and since when. The time only puts the names from one sender in order. The receiver takes no name for newer than the moment it came, and a name that a computer gives itself goes before what others call it |
+| 6, 7 | Reserved for the locked account key and the answers about a removed computer |
+
+Every item stands for itself. A reader may get the items in any order and more than once, and skips
+a kind that it does not know, so a new kind needs no new protocol version. A plaintext that is cut
+off or has something left over says nothing at all.
+
+**Sending.** `ClientOwnDeviceMessage{number, urgent, envelope, signer}` is answered with
+`ServerOwnDeviceMessageResult{number, result, full}`:
+
+| `result` | What it means | What the client does |
+| --- | --- | --- |
+| Stored | The server has it for every computer it names | Counts it as told |
+| MailboxFull | No room for the devices in `full`. Nothing was stored | Goes on with the others, tries these again later |
+| OutdatedKeys | A wrap is not for the current key of another active device of the account | Fetches the account's keys and seals again |
+| UnknownDeviceList | The signature names a list that the server does not have, or none although it has some | Exchanges the account's lists first |
+| TooFast | More than 4 a second after the first 32 | Counts along and so does not get this. If it does, it waits for a second, and twice as long each further time |
+| Invalid | Not a message that this device may send: too long, another kind, a wrap for another account or for itself, a bad signature | Does not send it again as it is |
+| Failed | The database did not take it | Tries again later |
+
+The router checks the structure, the kind, the user IDs and the signature. The statement that stores
+the message checks the rest at the same moment: that the sender still counts and is not banned, the
+lists, the keys and the room.
+
+**Fetching.** A stored message goes at once to those of the devices that are online, as
+`ServerOwnDeviceMessages` with one message. A client asks with
+`ClientFetchOwnDeviceMessages{afterId}` after each sign-in and gets pages (`isPage`) of up to 8,
+oldest first, until `hasMore` is false. Each device gets the signed core and only its own wrap
+(`ownWrap`, as in [direct messages](#messages-from-several-devices-protocol-54)). With
+`ClientConfirmOwnDeviceMessages{ids, missed}` it says that it has written down what the messages
+said, or that it will never be able to read them. The server then deletes its wrap, and with the last
+wrap the message. Fetches and confirmations have no answer when they come too fast (8 a second after
+the first 64). So the client counts along, confirms at most four times a second with up to 64 messages
+each, and asks for a page again after 20 seconds. Half a minute after its last confirmation it fetches
+once more from the beginning: what is still there was not confirmed, and is confirmed again.
+
+**How long and how much.**
+
+- **30 days.** Older messages are dropped at the server's start and then every hour. A device that had
+  not come for one gets `missed` with its next page, until it confirms that. Its client then asks the
+  others for everything (`SendEverything`).
+- **4 MB for each device,** a quarter of it for each of the up to four senders, so no computer can use
+  up the room of another. The last 256 KB of each quarter take only messages with `urgent`: a request
+  for everything, and later the locked account key and the answers about a removed computer. So a flood
+  of news about contacts never keeps those out. The server cannot check the mark and need not: a
+  device can only misuse its own quarter with it.
+- **With the account, a list or a computer.** Deleting the account deletes them. The transaction that
+  stores a list which removes a device deletes everything that this device sent and everything that
+  waits for it.
+
+**What the server learns:** which of an account's computers tells which others something, when, and
+how much, in steps of 256 bytes. The first message after a computer was added shows roughly how much
+its account knows. It does not learn which contact or room a message is about. What a dishonest server
+can do with the messages is in section 12.2 of the plan.
 
 ## Encrypted direct messages (protocol 17)
 

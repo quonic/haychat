@@ -219,6 +219,12 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	{.ServerAccountDevices, 276},
 	// Protocol 58 (#230: a moderator stops somebody's video).
 	{.ClientAdminStopVideo, 277},
+	// Protocol 59: messages between an account's own devices.
+	{.ClientOwnDeviceMessage, 278},
+	{.ServerOwnDeviceMessageResult, 279},
+	{.ClientFetchOwnDeviceMessages, 280},
+	{.ServerOwnDeviceMessages, 281},
+	{.ClientConfirmOwnDeviceMessages, 282},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -809,10 +815,11 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// tells an account's devices which of them are online (#86, MD5: ServerAccountDevices), took
 	// deviceId off ClientJoinVoice, and lets an account have several devices; 58 lets who may kick
 	// an account stop its video (#230: ClientAdminStopVideo, AdminAction.StopVideo and
-	// ModerationAction.StopVideo).
+	// ModerationAction.StopVideo); 59 added messages between an account's own devices (#86, MD6:
+	// own_device_protocol.odin, ClientOwnDeviceMessage to ClientConfirmOwnDeviceMessages).
 	assert(
-		protocolVersion == 58,
-		fmt.tprintf("expected protocol version 58 for stopping video, got %d", protocolVersion),
+		protocolVersion == 59,
+		fmt.tprintf("expected protocol version 59 for own devices, got %d", protocolVersion),
 	)
 }
 

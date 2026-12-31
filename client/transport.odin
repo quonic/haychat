@@ -99,9 +99,13 @@ ClientTransportRuntimeEventKind :: enum {
 	// account in peerUserID (0 for Unknown), deviceListsResult and the lists in deviceLists
 	// (owned). UserDevicesChanged is ServerUserDevicesChanged: the account in peerUserID.
 	// AccountDevicesReceived is ServerAccountDevices (protocol 57) in accountDevices (owned).
+	// OwnMessagesReceived is ServerOwnDeviceMessages (protocol 59) in ownMessages (owned), and
+	// OwnMessageAnswered is ServerOwnDeviceMessageResult in ownMessageAnswer (owned).
 	DeviceListsReceived,
 	UserDevicesChanged,
 	AccountDevicesReceived,
+	OwnMessagesReceived,
+	OwnMessageAnswered,
 	// Encrypted rooms (protocol 18, room_log.odin). RoomLogReceived is ServerRoomLog: roomID,
 	// the entries after logAfterVersion in logEntries, the device lists they name in logLists
 	// (both owned), the server's head version in logHeadVersion, and hasOlder set when the server
@@ -289,6 +293,8 @@ ClientTransportRuntimeEvent :: struct {
 	deviceRefusal:     common.DeviceRefusal,
 	deviceListsResult: common.DeviceListsResult,
 	accountDevices:    [dynamic]common.AccountDevice,
+	ownMessages:       common.ServerOwnDeviceMessagesPayload,
+	ownMessageAnswer:  common.ServerOwnDeviceMessageResultPayload,
 	signInDevice:      common.SignInDevice,
 	signedInName:      string,
 	// RoomLogReceived (protocol 18).
@@ -694,6 +700,8 @@ ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) 
 	common.userDeviceListsDelete(&event.userDeviceLists)
 	common.deviceListsDelete(&event.deviceLists)
 	delete(event.accountDevices)
+	common.ServerOwnDeviceMessagesPayload_deinit(&event.ownMessages)
+	common.ServerOwnDeviceMessageResultPayload_deinit(&event.ownMessageAnswer)
 	delete(event.signInDevice.listNames)
 	delete(event.signedInName)
 	common.deviceListsDelete(&event.logEntries)
@@ -1621,6 +1629,51 @@ ClientServerTransport_fetchDeviceLists :: proc(
 	return ClientServerTransport_sendEncryptedRuntimeMessage(
 		transport,
 		.ClientFetchDeviceLists,
+		payload,
+	)
+}
+
+// Protocol 59: a message for the account's other devices. The server answers with
+// ServerOwnDeviceMessageResult.
+ClientServerTransport_sendOwnDeviceMessage :: proc(
+	transport: ^ClientServerTransport,
+	payload: common.ClientOwnDeviceMessagePayload,
+) -> bool {
+	return ClientServerTransport_sendEncryptedRuntimeMessage(
+		transport,
+		.ClientOwnDeviceMessage,
+		payload,
+	)
+}
+
+// Asks for the messages of the account's other devices behind afterID. The server answers with
+// ServerOwnDeviceMessages.
+ClientServerTransport_fetchOwnDeviceMessages :: proc(
+	transport: ^ClientServerTransport,
+	afterID: int,
+) -> bool {
+	return ClientServerTransport_sendEncryptedRuntimeMessage(
+		transport,
+		.ClientFetchOwnDeviceMessages,
+		common.ClientFetchOwnDeviceMessagesPayload{afterId = afterID},
+	)
+}
+
+// Tells the server which of them it can drop, at most OWN_DEVICE_CONFIRMED_MAX, and with missed
+// that this device knows that it missed some. It answers nothing.
+ClientServerTransport_confirmOwnDeviceMessages :: proc(
+	transport: ^ClientServerTransport,
+	ids: []int,
+	missed: bool,
+) -> bool {
+	payload := common.ClientConfirmOwnDeviceMessagesPayload {
+		ids    = make([dynamic]int, 0, len(ids), context.temp_allocator),
+		missed = missed,
+	}
+	append(&payload.ids, ..ids)
+	return ClientServerTransport_sendEncryptedRuntimeMessage(
+		transport,
+		.ClientConfirmOwnDeviceMessages,
 		payload,
 	)
 }
@@ -3058,6 +3111,40 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				kind = .AccountDevicesReceived,
 				serverID = transport.serverID,
 				accountDevices = payload.devices,
+			},
+			true
+
+	case .ServerOwnDeviceMessages:
+		payload: common.ServerOwnDeviceMessagesPayload
+		if cbor.unmarshal(innerPacket.payload, &payload) != nil {
+			common.ServerOwnDeviceMessagesPayload_deinit(&payload)
+			return ClientServerTransport_invalidPayloadEvent(
+					transport,
+					"invalid messages between devices payload",
+				),
+				true
+		}
+		return ClientTransportRuntimeEvent {
+				kind = .OwnMessagesReceived,
+				serverID = transport.serverID,
+				ownMessages = payload,
+			},
+			true
+
+	case .ServerOwnDeviceMessageResult:
+		payload: common.ServerOwnDeviceMessageResultPayload
+		if cbor.unmarshal(innerPacket.payload, &payload) != nil {
+			common.ServerOwnDeviceMessageResultPayload_deinit(&payload)
+			return ClientServerTransport_invalidPayloadEvent(
+					transport,
+					"invalid answer to a message between devices",
+				),
+				true
+		}
+		return ClientTransportRuntimeEvent {
+				kind = .OwnMessageAnswered,
+				serverID = transport.serverID,
+				ownMessageAnswer = payload,
 			},
 			true
 

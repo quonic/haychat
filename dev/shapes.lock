@@ -1,5 +1,5 @@
 # Written by ./dev/lint.sh --update; see dev/tools/repo-lint/shapes.odin. Never by hand.
-[wire] protocolVersion 58
+[wire] protocolVersion 59
 AccountDevice.deviceKey: DevicePublicKeyBytes
 AccountDevice.isOnline: bool
 AccountDevice.lastSeenDay: int
@@ -127,6 +127,8 @@ ClientChatMessagePayload.signature: SignatureBytes
 ClientChatMessagePayload.signer: MessageSigner `cbor_tag:"signer"`
 ClientCloseMessageReportPayload.note: string
 ClientCloseMessageReportPayload.reportId: int
+ClientConfirmOwnDeviceMessagesPayload.ids: [dynamic]int
+ClientConfirmOwnDeviceMessagesPayload.missed: bool
 ClientConfirmSignInPayload.number: u64
 ClientCreateInvitePayload.expiresInSeconds: int
 ClientCreateInvitePayload.maxUses: int
@@ -198,6 +200,7 @@ ClientFetchDirectHistoryPayload.peerUserId: int
 ClientFetchMessageEditsPayload.conversationId: int
 ClientFetchMessageEditsPayload.kind: MessageEditsKind
 ClientFetchMessageEditsPayload.messageId: int
+ClientFetchOwnDeviceMessagesPayload.afterId: int
 ClientFetchRoomHistoryPayload.beforeMessageID: int
 ClientFetchRoomHistoryPayload.limit: int
 ClientFetchRoomHistoryPayload.omitSealed: bool
@@ -229,6 +232,10 @@ ClientListRegistrationRequestsPayload.includeDecided: bool
 ClientMarkReadPayload.conversationId: int
 ClientMarkReadPayload.kind: ReadMarkerKind
 ClientMarkReadPayload.messageId: int
+ClientOwnDeviceMessagePayload.envelope: []u8
+ClientOwnDeviceMessagePayload.number: u64
+ClientOwnDeviceMessagePayload.signer: MessageSigner `cbor_tag:"signer"`
+ClientOwnDeviceMessagePayload.urgent: bool
 ClientPublishEncryptionKeyPayload.createdAt: u64
 ClientPublishEncryptionKeyPayload.deviceLists: DeviceListNames
 ClientPublishEncryptionKeyPayload.encryptionPublicKey: EncryptionPublicKeyBytes
@@ -455,6 +462,7 @@ MessageType.ClientChangeNickname = 21
 MessageType.ClientChangeRoomPermissions = 48
 MessageType.ClientChatMessage = 62
 MessageType.ClientCloseMessageReport = 259
+MessageType.ClientConfirmOwnDeviceMessages = 282
 MessageType.ClientConfirmSignIn = 262
 MessageType.ClientCreateForumComment = 73
 MessageType.ClientCreateForumPost = 71
@@ -482,6 +490,7 @@ MessageType.ClientFetchChangedDirects = 271
 MessageType.ClientFetchDeviceLists = 266
 MessageType.ClientFetchDirectHistory = 136
 MessageType.ClientFetchMessageEdits = 226
+MessageType.ClientFetchOwnDeviceMessages = 280
 MessageType.ClientFetchRoomHistory = 46
 MessageType.ClientFetchRoomKeys = 172
 MessageType.ClientFetchRoomLog = 168
@@ -511,6 +520,7 @@ MessageType.ClientListUserPermissions = 101
 MessageType.ClientMarkRead = 147
 MessageType.ClientModerateForumComment = 103
 MessageType.ClientModerateForumPost = 102
+MessageType.ClientOwnDeviceMessage = 278
 MessageType.ClientPublishEncryptionKey = 161
 MessageType.ClientRegister = 14
 MessageType.ClientRejectRoomKeyEnvelope = 229
@@ -618,6 +628,8 @@ MessageType.ServerMessageReportResult = 256
 MessageType.ServerMessageReports = 258
 MessageType.ServerNicknameChange = 22
 MessageType.ServerNotification = 70
+MessageType.ServerOwnDeviceMessageResult = 279
+MessageType.ServerOwnDeviceMessages = 281
 MessageType.ServerProtocolError = 122
 MessageType.ServerReadMarker = 148
 MessageType.ServerRegisterResponse = 15
@@ -721,6 +733,17 @@ ModerationLogEntry.targetName: string
 ModerationLogEntry.targetUserId: int
 ModerationLogFilter.actorUserId: int
 ModerationLogFilter.targetUserId: int
+OwnDeviceMessage.envelope: []u8
+OwnDeviceMessage.id: int
+OwnDeviceMessage.ownWrap: []u8
+OwnDeviceMessage.signer: MessageSigner `cbor_tag:"signer"`
+OwnDeviceMessageResult.Failed = 6
+OwnDeviceMessageResult.Invalid = 5
+OwnDeviceMessageResult.MailboxFull = 1
+OwnDeviceMessageResult.OutdatedKeys = 2
+OwnDeviceMessageResult.Stored = 0
+OwnDeviceMessageResult.TooFast = 4
+OwnDeviceMessageResult.UnknownDeviceList = 3
 Packet.messageType: MessageType
 Packet.payload: []u8
 ReadMarkerKind.Direct = 1
@@ -1018,6 +1041,13 @@ ServerMessageReportsPayload.countOnly: bool
 ServerMessageReportsPayload.entries: [dynamic]MessageReportEntry
 ServerMessageReportsPayload.hasMore: bool
 ServerMessageReportsPayload.openCount: int
+ServerOwnDeviceMessageResultPayload.full: [dynamic]DevicePublicKeyBytes
+ServerOwnDeviceMessageResultPayload.number: u64
+ServerOwnDeviceMessageResultPayload.result: OwnDeviceMessageResult
+ServerOwnDeviceMessagesPayload.hasMore: bool
+ServerOwnDeviceMessagesPayload.isPage: bool
+ServerOwnDeviceMessagesPayload.messages: [dynamic]OwnDeviceMessage
+ServerOwnDeviceMessagesPayload.missed: bool
 ServerPermission.ApproveRegistrations = 3
 ServerPermission.BanMembers = 7
 ServerPermission.CreateInvites = 2
@@ -1381,7 +1411,7 @@ const VIDEO_STREAM_SESSION_ID_SIZE = 16
 const VOICE_SESSION_ID_SIZE = 16
 const VideoStreamSessionID = [VIDEO_STREAM_SESSION_ID_SIZE]u8
 const VoiceSessionID = [VOICE_SESSION_ID_SIZE]u8
-[key-store] KEY_STORE_FORMAT 10
+[key-store] KEY_STORE_FORMAT 11
 KeyStoreFile.cache_files: [dynamic]KeyStoreFileCacheFile
 KeyStoreFile.direct_conversations: [dynamic]KeyStoreFileDirectConversation
 KeyStoreFile.format: int
@@ -1425,6 +1455,10 @@ KeyStoreFileSeen.change_id: int
 KeyStoreFileSeen.peer_user_id: Maybe(int) `json:"peer_user_id,omitempty"`
 KeyStoreFileSeen.room_id: Maybe(int) `json:"room_id,omitempty"`
 KeyStoreFileSeen.seconds: i64
+KeyStoreFileSource.device_key: string
+KeyStoreFileSource.verified_at: Maybe(i64) `json:"verified_at,omitempty"`
+KeyStoreFileSource.via: string `json:"via,omitempty"`
+KeyStoreFileSource.vouched_at: Maybe(i64) `json:"vouched_at,omitempty"`
 KeyStoreFileSync.direct_cursor: int
 KeyStoreFileSync.history_id: string
 KeyStoreFileSync.seen: [dynamic]KeyStoreFileSeen
@@ -1439,8 +1473,10 @@ KeyStoreFileUser.first_seen: i64
 KeyStoreFileUser.identity_public_key: string
 KeyStoreFileUser.kem_algorithm: Maybe(int) `json:"kem_algorithm,omitempty"`
 KeyStoreFileUser.kem_public_key_sha256: string `json:"kem_public_key_sha256,omitempty"`
+KeyStoreFileUser.key_changed: Maybe(bool) `json:"key_changed,omitempty"`
 KeyStoreFileUser.older_device_lists: string `json:"older_device_lists,omitempty"`
 KeyStoreFileUser.restored_from: Maybe(i64) `json:"restored_from,omitempty"`
+KeyStoreFileUser.told_by: [dynamic]KeyStoreFileSource `json:"told_by,omitempty"`
 KeyStoreFileUser.user_id: int
 KeyStoreFileUser.verified: bool
 [picture-decoder] PROTOCOL_VERSION 2

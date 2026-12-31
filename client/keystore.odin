@@ -16,16 +16,16 @@ import "core:strings"
 // atomically (writeFileAtomically). The fingerprint is the server's pinned key's, so a server
 // whose key changed and was trusted again gets a fresh store and its users are pinned again.
 //
-// Format 9, JSON (format 1 is the same without direct_conversations, rooms and room_chains
+// Format 11, JSON (format 1 is the same without direct_conversations, rooms and room_chains
 // entries, format 2 without rooms and room_chains, format 3 without room_chains, format 4
 // without ML-KEM keys, format 5 without cache_files, format 6 without devices, sign_in_number and
 // signed_in_name, format 7 without sync and what cache_files says of cursors, format 8 without the
-// device_key of room_chains, and format 9 without restored_from; an older file loads as is and is
-// written back as format 10, which an older build reads only read-only, so it never drops what it
-// does not know):
+// device_key of room_chains, format 9 without restored_from, and format 10 without key_changed and
+// told_by; an older file loads as is and is written back as format 11, which an older build reads
+// only read-only, so it never drops what it does not know):
 //
 //   {
-//     "format": 10,
+//     "format": 11,
 //     "server_public_key": "<hex identity key of the server>",
 //     "sign_in_number": 12, "signed_in_name": "alice",
 //     "users": [{"user_id": 2, "identity_public_key": "<hex>", "verified": false,
@@ -36,7 +36,10 @@ import "core:strings"
 //                             "device_lists": "<hex, 16 bytes for each name>"}],
 //                "devices": "<hex, 48 bytes for each device>", "device_lists": ["<hex>"],
 //                "older_device_lists": "<hex, 16 bytes for each name>",
-//                "awaited_device_lists": [{"name": "<hex 16>", "device_key": "<hex>"}]}],
+//                "awaited_device_lists": [{"name": "<hex 16>", "device_key": "<hex>"}],
+//                "key_changed": true,
+//                "told_by": [{"device_key": "<hex>", "vouched_at": 1731600000,
+//                             "verified_at": 1731600000, "via": "<hex, 32 bytes each>"}]}],
 //     "rooms": [{"room_id": 5, "log_version": 3, "log_head_hash": "<hex SHA-256>"}],
 //     "room_chains": [{"room_id": 5, "epoch": 3, "sender_user_id": 2, "device_key": "<hex>",
 //                      "chain_id": "<hex 16>", "start_index": 0, "chain_key": "<hex 32>"}],
@@ -98,6 +101,14 @@ import "core:strings"
 // restored_from (#86, docs/plan/2026-12-24-multi-device.md 10.4) is there while the pin is only as
 // new as the key backup it came from: when that was made (KeyPin.restoredFrom).
 //
+// told_by (#86, sections 11.4 and 12.2) is what this account's other devices said of the pinned
+// account key: which device, when it arrived, and which other ones that had it from
+// (keystore_pin_sources.odin). verified says only that the numbers were compared on this computer:
+// a mark from a key backup or from a copied profile is in told_by, unless the file does not name
+// its computer.
+// key_changed is there when the user accepted this account key here in place of another one. A
+// user with told_by may have nothing else: the server has not been asked for the keys yet.
+//
 // The other fields of a user are there once the account has a device list (protocol 50, #86,
 // docs/plan/2026-12-24-multi-device.md 5.6). devices are the merged devices as they are, which are
 // never made again from the lists: that could lose a removal. device_lists are the lists kept in
@@ -122,7 +133,7 @@ import "core:strings"
 //
 // The GUI and the headless harness both write it (State.keyStoreDir); tests keep it in memory.
 
-KEY_STORE_FORMAT :: 10
+KEY_STORE_FORMAT :: 11
 KEY_STORE_DIR_NAME :: "keys"
 
 // The file's shape. Strings are hex; every value is owned while it is decoded.
@@ -138,6 +149,9 @@ KeyStoreFileUser :: struct {
 	device_lists:              [dynamic]string `json:"device_lists,omitempty"`,
 	older_device_lists:        string `json:"older_device_lists,omitempty"`,
 	awaited_device_lists:      [dynamic]KeyStoreFileAwaited `json:"awaited_device_lists,omitempty"`,
+	// Format 11.
+	key_changed:               Maybe(bool) `json:"key_changed,omitempty"`,
+	told_by:                   [dynamic]KeyStoreFileSource `json:"told_by,omitempty"`,
 	// Up to format 6, where an account had one bundle: read, and never written.
 	encryption_public_key:     string `json:"encryption_public_key,omitempty"`,
 	encryption_key_created_at: Maybe(u64) `json:"encryption_key_created_at,omitempty"`,
@@ -334,6 +348,11 @@ KeyStoreFileUser_deinit :: proc(user: ^KeyStoreFileUser) {
 		delete(awaited.device_key)
 	}
 	delete(user.awaited_device_lists)
+	for source in user.told_by {
+		delete(source.device_key)
+		delete(source.via)
+	}
+	delete(user.told_by)
 	delete(user.encryption_public_key)
 	delete(user.kem_public_key_sha256)
 }
@@ -850,9 +869,19 @@ keyPinFromFile :: proc(user: KeyStoreFileUser) -> (pin: KeyPin, ok: bool) {
 		common.decodeHexIntoBuffer(fileAwaited.device_key, awaited.deviceKey[:]) or_return
 		append(&pin.awaited, awaited)
 	}
+	pin.keyChanged = user.key_changed.? or_else false
+	for fileSource in user.told_by {
+		source := keyPinSourceFromFile(fileSource) or_return
+		if len(pin.sources) >= common.DEVICES_EVER_MAX {
+			return pin, false
+		}
+		append(&pin.sources, source)
+	}
 	// A pin without a bundle has a device list: the account has a new device key and no bundle by
-	// it yet.
-	return pin, user.user_id > 0 && (len(pin.bundles) > 0 || len(pin.known.devices) > 0)
+	// it yet. Or another device of this account knew the account key, and that is all so far.
+	return pin,
+		user.user_id > 0 &&
+		(len(pin.bundles) > 0 || len(pin.known.devices) > 0 || len(pin.sources) > 0)
 }
 
 @(private = "file")
@@ -1158,6 +1187,12 @@ keyPinToFile :: proc(pin: KeyPin) -> KeyStoreFileUser {
 				device_key = common.encodeBytesToHex(awaited.deviceKey[:]),
 			},
 		)
+	}
+	if pin.keyChanged {
+		user.key_changed = true
+	}
+	for source in pin.sources {
+		append(&user.told_by, keyPinSourceToFile(source))
 	}
 	return user
 }

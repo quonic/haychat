@@ -1113,12 +1113,15 @@ with the same procedures:
 
 | Command | Meaning |
 | --- | --- |
-| `device-list [USER_ID]` | The devices of this account, or of another one, that this profile knows: `{"ok":true,"cmd":"device-list","serverID":1,"userID":4,"devices":[{"key":"5b37…","addedAt":1766534400,"removedAt":0,"self":true,"online":true,"lastSeenDay":20454}]}` (`removedAt` 0 while it is active, `self` this one; `online` and `lastSeenDay`, in days since 1970, are what the servers say, and only of this account's devices when it has several). A contact's come with its keys, so run `user-keys` for it first |
+| `device-list [USER_ID]` | The devices of this account, or of another one, that this profile knows: `{"ok":true,"cmd":"device-list","serverID":1,"userID":4,"devices":[{"key":"5b37…","name":"Work laptop","addedAt":1766534400,"removedAt":0,"self":true,"online":true,"lastSeenDay":20454}]}` (`name` is there only for this account's devices that have one, `removedAt` 0 while it is active, `self` this one; `online` and `lastSeenDay`, in days since 1970, are what the servers say, and only of this account's devices when it has several). A contact's come with its keys, so run `user-keys` for it first |
 | `device-status` | This computer: `{"ok":true,"cmd":"device-status","key":"5b37…","isAccountKey":true,"standing":"active","copyQuestion":false,"choosing":false,"olderKeys":0,"encryptionKey":"<hex>"}`. `standing` is `active`, `removed` or `no_room` (five others were there first), by the account's own lists; `copyQuestion` that it asks whether a copy of its profile is in use; `choosing` that it asks which of five computers is not used any more; `olderKeys` counts the encryption keys that only open what was sent to them |
 | `device-add DIRECTORY` | The harness's own: writes the profile that a copy of this one becomes on another computer into a new directory, with keys of its own and this one's for opening, and puts it on the account's list, which goes to the server at once. The answer has its `key` |
 | `device-remove KEY` | Takes a device off the list, by its key or the beginning of it. This one and every other get a new encryption key |
 | `device-become [KEY]` | Makes this computer a device of its own, in the place of the device with that key if there is one. Its sessions end and sign in again |
 | `device-copy yes\|no` | Answers the question whether a copy of this profile is in use on another computer |
+| `device-name KEY [NAME]` | Gives one of the account's devices a name, by its key or the beginning of it, or takes away the one that was given here. The account's other devices hear of it |
+| `device-told USER_ID` | What the account's other devices said of a contact on the selected server, without asking the server: `{"ok":true,"cmd":"device-told","userID":4,"pinned":true,"verified":true,"verifiedHere":false,"told":[{"device":"5b37…","vouchedAt":1766534400,"verifiedAt":1766534400,"via":[]}]}`. `verifiedHere` is the mark that was made on this computer. In `told`, `vouchedAt` is when that device's word came that this is the contact's account key (0 when this one knew it already), `verifiedAt` when it said that the numbers were compared (or 0), and `via` whom it had that from |
+| `own-messages` | Whether the account's devices have told each other everything, on all servers: `{"ok":true,"cmd":"own-messages","awaited":false,"unsent":0,"unread":0,"whole":["5b37…"]}`. `awaited`: a restored profile still waits for them on the selected server and encrypts nothing there. `unsent`: for how many devices the servers do not have everything yet (at least 1 until the client has looked, and not counting the heads of rooms' logs, which it looks through every half a minute). `unread`: messages that are not confirmed yet. `whole`: the devices that have said everything they know in this run |
 
 A client that is refused as a removed device when it starts ends with exit code 2, as after every
 other failure that is not retried. The device's key, the lists and the older encryption keys are in
@@ -1172,6 +1175,16 @@ proof builds one. alice gets three devices, bob two and later a third:
    first until its key changed, and everything from now on. A copy of that one asks
    (`copyQuestion`), gets a key with `device-copy yes`, and a copy of that one finds five devices and
    takes the place of one (`device-become`).
+15. gina compares hugo's numbers on her first computer. The second has the pin and the mark without
+   asking the server, says whose word it is, and names given on either appear on the other. A third
+   was added and never started: it gets everything when it starts. A name that is given while two of
+   them are off, and told by a client that was started again in between, waits in the server's
+   database, where it cannot be read. After a restart of the server too, each of the two gets it when
+   it comes, and then nothing is left there.
+16. hugo removes a computer. gina's second one hears of it, and her first has a key backup from
+   before. The server goes back to rows from before the removal. The restored profile waits for the
+   second one (`own-messages`), knows of the removal from it (`device-list` has it as removed), and
+   its message has no wrap for the removed computer.
 
 ## Encrypted Rooms
 

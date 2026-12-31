@@ -30,6 +30,10 @@ import "core:strings"
 // - Plaintext of encrypted messages is never logged, and wiped from memory when it is freed.
 
 DIRECT_SETTING_UP_TEXT :: "Setting up encryption…"
+// While a restored computer waits (State_ownDevicesAwaited).
+DIRECT_ASKING_OWN_TEXT ::
+	"Set up from a backup: asking your other computers for news. Your messages go out within a " +
+	"minute."
 DIRECT_UNDECRYPTABLE_TEXT :: "This message could not be decrypted"
 // Protocol 49 (UnknownWrapKey): the wrap names a key of this account that is not this profile's.
 DIRECT_UNKNOWN_KEY_TEXT :: "This message was sealed to a key this device no longer has."

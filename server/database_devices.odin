@@ -388,6 +388,7 @@ databaseStoreLists :: proc(
 		DATABASE_STORE_DEVICES_SQL,
 		{userParam, keysParam, addedParam, removedParam},
 	) or_return
+	databaseDropRemovedOwnMessages(conn, userID) or_return
 	droppedBundles := databaseDropOutdatedBundles(conn, userID, accountKey) or_return
 
 	common.DatabaseDevicesChange_deinit(change)

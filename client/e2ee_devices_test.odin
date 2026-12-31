@@ -163,7 +163,6 @@ serverKeyOf :: proc(state: ^State, serverID: int) -> common.IdentityPublicKeyByt
 	return key
 }
 
-@(private = "file")
 testServer :: proc(id: int, key: common.IdentityPublicKeyBytes) -> Server {
 	key := key
 	server := testDirectServer(id)

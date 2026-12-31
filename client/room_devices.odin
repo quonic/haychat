@@ -41,6 +41,9 @@ State_roomKeyRecipients :: proc(
 	if verified == nil || !storeOK || selfUserID <= 0 {
 		return nil, false, false
 	}
+	if State_ownDevicesAwaited(state, serverID) {
+		return nil, true, true // for up to a minute (State_ownDevicesAwaitedTick)
+	}
 	members := make([dynamic]int, 0, len(verified.members), context.temp_allocator)
 	for userID in verified.members {
 		append(&members, userID)

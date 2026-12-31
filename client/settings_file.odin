@@ -100,10 +100,13 @@ SETTINGS_FILE_LEFT_OUT := [?]string {
 	"device_private_key",
 	"device_lists",
 	"own_devices",
+	"told_device_names",
 	"older_encryption_keys",
 	"key_backups",
 	// What the user said of copies of this very profile.
 	"servers.copy_question_after",
+	// Of a key restore that has just been made here.
+	"servers.own_devices_awaited",
 	// Of config.json's format; this file has a version of its own.
 	"config_version",
 	// This installation: a key restore that is not finished.

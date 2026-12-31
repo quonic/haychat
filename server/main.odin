@@ -106,6 +106,9 @@ PendingDBRequestType :: enum {
 	// confirmed. It outlives its peer's disconnect like MessageChange, so a stored list always
 	// ends the sessions it removes and reaches those who see the account.
 	Devices,
+	// Protocol 59 (router_own_devices.odin, #86): messages between an account's computers, stored,
+	// fetched, confirmed or dropped for their age (no peer).
+	OwnDevices,
 	// Protocol 53 (router_message_sync.odin, #85): what changed in one conversation, which direct
 	// conversations changed, and a device's marks, which are never answered.
 	SyncMessages,
@@ -204,6 +207,9 @@ PendingDBRequest :: struct {
 	changedRoleIDs:              [dynamic]int,
 	// Devices (protocol 50): which action.
 	devicesAction:               common.DatabaseDevicesAction,
+	// OwnDevices (protocol 59): which action, and the sender's number of the message.
+	ownDevicesAction:            common.DatabaseOwnDevicesAction,
+	ownDeviceMessage:            u64,
 	// SyncMessages and ChangedDirects (protocol 53): what was asked after, which the answer
 	// repeats, also when the database has none. roomID and targetUserID name the conversation.
 	syncAfterChangeID:           int,
@@ -289,6 +295,10 @@ RouterPeerSession :: struct {
 	signInConfirmed:           bool,
 	// Protocol 57: the account has other devices, which hear when this one leaves.
 	sharesAccount:             bool,
+	// Protocol 59 (router_own_devices.odin): the messages for the account's other devices that this
+	// session may still send, and its questions and confirmations about those for itself.
+	ownDeviceMessages:         RequestBucket,
+	ownDeviceRequests:         RequestBucket,
 	// Protocol 54: the older encryption keys that the device says it still has (ClientHeldKeys).
 	heldKeys:                  [common.HELD_KEYS_MAX]common.EncryptionKeyID,
 	heldKeyCount:              int,
@@ -414,6 +424,8 @@ MainRouterState :: struct {
 	attachments:              RouterAttachmentState,
 	// When the next retention pass over closed message reports is due (protocol 48).
 	nextMessageReportSweep:   time.Tick,
+	// The same for old messages between an account's computers (protocol 59).
+	nextOwnDevicesExpiry:     time.Tick,
 	// #105, #258 (router_registration_limits.odin): each address's sign-up and handshake
 	// buckets, in memory only.
 	registrationAddresses:    map[RegistrationAddress]RegistrationAddressEntry,
@@ -586,8 +598,9 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		// that others must hear of, (protocol 47, #113) an action on an account: a kick or a ban
 		// that the moderation log lists must also end the account's sessions, (protocol 48, #267)
 		// a message report, whose handlers must hear of it, (protocol 50, #86) a device
-		// list, which must end the sessions of a removed device, and (protocol 55) an entry of a
-		// member log, which members may be waiting for. Each carries the
+		// list, which must end the sessions of a removed device, (protocol 55) an entry of a
+		// member log, which members may be waiting for, and (protocol 59) a message for the
+		// account's other devices, which must get it. Each carries the
 		// asking session's ID and answers only it (MainRouterState_askingSession, #188).
 		// The router's own reads (no peer, peerID 0, which ENet also gives a peer) stay too.
 		if request.peerID == peerID &&
@@ -608,6 +621,7 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		   request.requestType != .MessageReport &&
 		   request.requestType != .RoomLogRepair &&
 		   request.requestType != .AppendRoomLog &&
+		   request.requestType != .OwnDevices &&
 		   request.requestType != .Devices {
 			append(&requestIDs, requestID)
 		}
@@ -1198,6 +1212,8 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 			if live && isAnswered {
 				MainRouterState_sendProtocolError(pm, state, request.peerID, message)
 			}
+		case .OwnDevices:
+			MainRouterState_ownDevicesFailed(pm, state, request)
 		case .SyncMessages:
 			MainRouterState_sendSyncMessagesFailed(pm, state, request)
 		case .ChangedDirects:
@@ -1964,6 +1980,12 @@ MainRouterState_dispatchApplicationPacket :: proc(
 		MainRouterState_handleClientFetchChangedDirects(pm, state, peerID, packet.payload)
 	case .ClientSyncMarks:
 		MainRouterState_handleClientSyncMarks(pm, state, peerID, packet.payload)
+	case .ClientOwnDeviceMessage:
+		MainRouterState_handleClientOwnDeviceMessage(pm, state, peerID, packet.payload)
+	case .ClientFetchOwnDeviceMessages:
+		MainRouterState_handleClientFetchOwnDeviceMessages(pm, state, peerID, packet.payload)
+	case .ClientConfirmOwnDeviceMessages:
+		MainRouterState_handleClientConfirmOwnDeviceMessages(pm, state, peerID, packet.payload)
 	case .ClientHeldKeys:
 		MainRouterState_handleClientHeldKeys(pm, state, peerID, packet.payload)
 	case .ClientAdminSetRole:
@@ -2429,6 +2451,8 @@ MainRouterState_handleDatabaseResult :: proc(
 		)
 	case .Devices:
 		MainRouterState_handleDevicesResult(pm, state, request, response)
+	case .OwnDevices:
+		MainRouterState_handleOwnDevicesResult(pm, state, request, response)
 	case .ListRooms:
 		roomList, roomListOK := response.result.(common.DatabaseRoomListResult)
 		if MainRouterState_databaseFailed(pm, state, request.peerID, response, roomListOK) {
@@ -3164,6 +3188,7 @@ mainLoop :: proc(pm: ^ProcessManager) {
 		// Attachments (protocol 26): paced transfers, progress, the sweeper and the startup scan.
 		MainRouterState_attachmentsTick(pm, &routerState, time.tick_now())
 		MainRouterState_messageReportsTick(pm, &routerState, time.tick_now())
+		MainRouterState_ownDevicesTick(pm, &routerState, time.tick_now())
 		// Video (protocol 36): the allocator once a second, rate-limited sends in between.
 		MainRouterState_videoTick(pm, &routerState, MainRouterState_videoNow(&routerState))
 		// #75: reads of changes made in the database that failed are asked again.

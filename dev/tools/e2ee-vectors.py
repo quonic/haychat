@@ -14,7 +14,8 @@ protocol 40 a version 2 direct message envelope with hybrid ML-KEM-768 + X25519 
 protocol 43 the digest of a version 2 bundle; for protocol 49 the name of an encryption key, the
 hash tree over an envelope's wraps, the commitment to a message key, a version 3 direct message
 envelope and a version 2 room message; for protocol 54 a direct message for several devices,
-signed by one, with what the server hands another), and the key backup file of
+signed by one, with what the server hands another; for protocol 59 a message between the devices of
+one account, with an item of every kind), and the key backup file of
 client/key_backup.odin (#84), with argon2id checked against RFC 9106, with Python's `cryptography` package (OpenSSL), not with
 the Odin code. ML-KEM-768 is written out below from FIPS 203 and checked against NIST ACVP vectors
 (dev/tools/acvp-ml-kem-768.json). The Odin tests (common/e2ee_test.odin,
@@ -37,7 +38,8 @@ For several devices per account (#86) it also makes a device list, its hash and 
 signatures, the version 3 key bundle, the account's key digest, the additional data of the key
 envelopes that name the log's hash, and a member log of format 2. common/device_list_test.odin,
 common/device_signature_test.odin and common/room_log_devices_test.odin compare them,
-common/message_signer_test.odin the direct message for several devices.
+common/message_signer_test.odin the direct message for several devices, and
+common/own_device_messages_test.odin the message between devices.
 
 For the client's message cache (#85) it makes a storage.key file and a cache file with a message,
 its edit, a direct message and a removal, and the bodies of two records that a device signed.
@@ -684,26 +686,10 @@ def tree_vectors():
 
 # Envelope version 3: version 2 with a wrap that names its recipient's key and the tree's root in
 # place of the directory. The wrap key's derivation is version 2's.
-def direct_message_v3(test, recipients, sign):
-    """The core and the wraps of "hello, bob" from alice, for recipients (user ID, X25519 key, name
-    of the ML-KEM key), signed with sign(bytes). test names its random inputs."""
-    client_message_id = label_bytes("haychat-e2ee-test-dm-client-message-id", 16)
-    aad = (
-        b"haychat-dm-v1"
-        + SERVER_PUBLIC
-        + i64(ALICE_ID)
-        + i64(BOB_ID)
-        + ALICE_PUBLIC
-        + BOB_PUBLIC
-        + client_message_id
-    )
-    message_key = label_bytes(f"haychat-e2ee-test-{test}-message-key")
-    ephemeral_private = label_bytes(f"haychat-e2ee-test-{test}-ephemeral")
-    nonce = label_bytes(f"haychat-e2ee-test-{test}-nonce", 24)
-    ephemeral_public = x25519_public(ephemeral_private)
-    kind = 1
+def envelope_v3_wraps(test, kind, aad, message_key, ephemeral_private, recipients):
+    """The wraps for recipients (user ID, X25519 key, name of the ML-KEM key), in their order."""
     kem_algorithm = 1
-
+    ephemeral_public = x25519_public(ephemeral_private)
     named = []
     for user_id, encryption_public, name in recipients:
         kem_public, _ = kem_key(name)
@@ -728,6 +714,30 @@ def direct_message_v3(test, recipients, sign):
         wrap += xchacha_seal(wrap_key, b"\0" * 24, message_key, b"")
         assert len(wrap) == 1152
         wraps.append(wrap)
+    return wraps
+
+
+def direct_message_v3(test, recipients, sign):
+    """The core and the wraps of "hello, bob" from alice, for recipients (user ID, X25519 key, name
+    of the ML-KEM key), signed with sign(bytes). test names its random inputs."""
+    client_message_id = label_bytes("haychat-e2ee-test-dm-client-message-id", 16)
+    aad = (
+        b"haychat-dm-v1"
+        + SERVER_PUBLIC
+        + i64(ALICE_ID)
+        + i64(BOB_ID)
+        + ALICE_PUBLIC
+        + BOB_PUBLIC
+        + client_message_id
+    )
+    message_key = label_bytes(f"haychat-e2ee-test-{test}-message-key")
+    ephemeral_private = label_bytes(f"haychat-e2ee-test-{test}-ephemeral")
+    nonce = label_bytes(f"haychat-e2ee-test-{test}-nonce", 24)
+    ephemeral_public = x25519_public(ephemeral_private)
+    kind = 1
+    kem_algorithm = 1
+
+    wraps = envelope_v3_wraps(test, kind, aad, message_key, ephemeral_private, recipients)
     body = xchacha_seal(message_key, nonce, pad(cbor_content("hello, bob")), aad)
     core = bytes([3, kind, kem_algorithm]) + ephemeral_public + u16(len(wraps)) + tree_root(wraps)
     core += key_commitment(message_key) + nonce + u32(len(body)) + body
@@ -1501,6 +1511,47 @@ def direct_message_devices_vector():
     show("KAT_DEVICE_MESSAGE_OWN_WRAP_HASH", hashlib.sha256(own).digest())
 
 
+def own_device_item(kind, content):
+    return bytes([kind]) + u16(len(content)) + content
+
+
+def own_device_vector():
+    """alice's phone tells her other two devices what it knows (protocol 59): the additional data,
+    the plaintext with an item of every kind and one of a kind to come, and the sealed message."""
+    contact = bytes([1 | 4]) + SERVER_PUBLIC + i64(BOB_ID) + BOB_PUBLIC
+    contact += bytes([1]) + ALICE_LAPTOP_PUBLIC + bytes([1]) + u16(len(BOB_LIST)) + BOB_LIST
+    head = SERVER_PUBLIC + i64(ROOM_ID) + i64(3) + label_bytes("haychat-e2ee-test-log-hash")
+    items = [
+        (1, u64(0x1122334455667788) + u16(2) + bytes([1])),
+        (2, u64(CREATED_AT * 1000 + 4)),
+        (3, contact),
+        (4, head),
+        (5, ALICE_PUBLIC + u64(CREATED_AT * 1000) + "K\u00fcche".encode()),
+        (200, b"to come"),
+    ]
+    plaintext = bytes([1]) + u64(CREATED_AT * 1000 + 5)
+    plaintext += b"".join(own_device_item(kind, content) for kind, content in items)
+    aad = b"haychat-own-device-v1" + SERVER_PUBLIC + ALICE_PUBLIC + ALICE_PHONE_PUBLIC
+    assert len(aad) == 117
+    show("KAT_OWN_DEVICE_AAD", aad)
+    show("KAT_OWN_DEVICE_PLAINTEXT", plaintext)
+    message_key = label_bytes("haychat-e2ee-test-own-device-message-key")
+    ephemeral_private = label_bytes("haychat-e2ee-test-own-device-ephemeral")
+    recipients = [
+        (ALICE_ID, ALICE_ENCRYPTION_PUBLIC, "alice"),
+        (ALICE_ID, BOB_ENCRYPTION_PUBLIC, "bob"),
+    ]
+    wraps = envelope_v3_wraps("own-device", 5, aad, message_key, ephemeral_private, recipients)
+    nonce = label_bytes("haychat-e2ee-test-own-device-nonce", 24)
+    body = xchacha_seal(message_key, nonce, pad(plaintext), aad)
+    core = bytes([3, 5, 1]) + x25519_public(ephemeral_private) + u16(2) + tree_root(wraps)
+    core += key_commitment(message_key) + nonce + u32(len(body)) + body
+    name = device_list_hash(ALICE_LIST)[:16]
+    signed = b"haychat-e2ee-envelope-v3" + aad + core
+    core += device_sign(ALICE_PHONE_PRIVATE, ALICE_PUBLIC, [name], signed)
+    show("KAT_OWN_DEVICE_ENVELOPE_HASH", hashlib.sha256(core + b"".join(wraps)).digest())
+
+
 def key_aad_v2_vectors():
     """The additional data of the key envelopes, which name the hash of the room's log and, for a
     chain, the device whose chain it is."""
@@ -1730,6 +1781,7 @@ def main():
     room_log_devices_vectors()
     message_cache_vectors(room_message)
     direct_message_devices_vector()
+    own_device_vector()
     message_cache_device_vectors()
     handshake_vectors()
 

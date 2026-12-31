@@ -5,11 +5,10 @@ package server
 // hour. A server built with -define:HAYCHAT_TEST_SWEEP=true runs them when it gets SIGUSR1
 // (dev/attachment-proof.sh, through dev/live-proof.sh).
 //
-// A request only makes the timers due, those of the closed reports' retention pass (#267) and the
-// removal log's (#148) too, so
-// MainRouterState_attachmentsTick and MainRouterState_messageReportsTick start the passes where
-// they always do, with the same limits, exceptions and answers; and a sweep that is in flight is
-// waited for as always.
+// A request only makes the timers due, those of the closed reports' retention pass (#267), the
+// removal log's (#148) and the one that drops old messages between an account's computers
+// (protocol 59) too, so their ticks start the passes where they always do, with the same limits,
+// exceptions and answers; and a sweep that is in flight is waited for as always.
 //
 // Without the define none of this is compiled, and SIGUSR1 keeps its default action.
 

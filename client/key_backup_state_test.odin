@@ -158,7 +158,11 @@ testKeyBackupRestoreOnFirstRun :: proc(t: ^testing.T) {
 	e2ee, loaded := State_e2eeEnsureStore(&fresh, fresh.config.servers[0].id)
 	if testing.expect(t, loaded && e2ee.store.writable, "expected the restored key store") {
 		testing.expect_value(t, len(e2ee.store.pins), 1)
-		testing.expect(t, e2ee.store.pins[0].verified, "expected the contact still verified")
+		testing.expect(
+			t,
+			KeyPin_isVerified(e2ee.store.pins[0]),
+			"expected the contact still verified",
+		)
 	}
 }
 

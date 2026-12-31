@@ -26,8 +26,9 @@ import "core:time"
 //   everything wanted goes out together, in batches. The pause gets a random part, so that the
 //   clients of a server that was in trouble do not all come back in the same moment.
 // - A sign that the server works again (the user list, which it also sends once its lost database
-//   connection is back), or the user sending another message, brings the next try forward, but
-//   never closer than the first pause to the last failure (E2EERetry_sooner).
+//   connection is back, or a key that somebody published), or the user sending another message,
+//   brings the next try forward, but never closer than the first pause to the last failure
+//   (E2EERetry_sooner).
 // - A new session starts with no pause, and asks at once for what is still wanted.
 //
 // Pauses are measured on a clock that never jumps; tests set State.e2eeNowOverrideMS.
@@ -185,7 +186,8 @@ State_e2eeKeysAnswered :: proc(state: ^State, e2ee: ^ServerE2EEState) {
 	E2EERetry_sooner(&e2ee.keyRetry, nowMS, rand.float64())
 }
 
-// The user waits for a key now: the next try for the server's bundles and digests comes sooner.
+// The user waits for a key now, or the server has shown that it works: the next try for its bundles
+// and digests comes sooner.
 State_e2eeRetrySooner :: proc(state: ^State, serverID: int) {
 	if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
 		E2EERetry_sooner(&state.e2ee[index].keyRetry, State_e2eeNowMS(state), rand.float64())
@@ -349,6 +351,7 @@ State_e2eeTick :: proc(state: ^State) -> (changed: bool) {
 		}
 		State_e2eeSendWantedKeys(state, e2ee.serverID)
 	}
+	changed |= State_ownMessagesTick(state)
 	return State_ownDevicesTick(state) || changed
 }
 

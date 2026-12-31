@@ -1442,6 +1442,8 @@ headlessRenderRuntimeEvent :: proc(
 		return "", {}, false
 	case .AccountDevicesReceived:
 		return "", {}, false // device-list has it
+	case .OwnMessagesReceived, .OwnMessageAnswered:
+		return "", {}, false // own-messages says what came of them
 	case .UserKeyDigestsReceived:
 		// Printed as user_key_digests after State compared them with the pins.
 		return "", {}, false
@@ -2358,6 +2360,15 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"device-copy", 1, 0, .None, "device-copy yes|no",
 		"answers whether a copy of this profile is in use on another computer",
 		headlessCommandDeviceCopy},
+	{"device-name", 1, 0, .Optional, "device-name KEY [NAME]",
+		"gives one of the account's devices a name, by its key or the start of it, or takes it away",
+		headlessCommandDeviceName},
+	{"device-told", 1, 0, .None, "device-told USER_ID",
+		"what this account's other computers said of a contact, without asking the server",
+		headlessCommandDeviceTold},
+	{"own-messages", 0, 0, .None, "own-messages",
+		"whether this account's other computers have everything that this one has to say, and " +
+		"whether it waits for them after a restore", headlessCommandOwnMessages},
 	{"settings-export", 1, 0, .None, "settings-export PATH",
 		"writes a settings file: voice, video and server settings, with no key in it",
 		headlessCommandSettingsExport},

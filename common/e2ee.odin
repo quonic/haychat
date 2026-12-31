@@ -192,6 +192,9 @@ import "core:unicode/utf8"
 //   (openEnvelope). The key ID in the wrap says which of the recipient's keys opens it; no other
 //   key is tried (UnknownWrapKey).
 //
+//   Protocol 59 (#86, MD6) has kind 5, OwnDevice, only in this version: from one device to the
+//   others of its account. Its AAD and what is in it are in common/own_device_messages.odin.
+//
 // SealedDirectMessagePlaintext (design 4.4): CBOR map {"content": text}, content 1..
 //   CHAT_MESSAGE_MAX_BYTES bytes of UTF-8. encodeSealedDirectMessagePlaintext writes the one
 //   canonical encoding A1 67 "content" <text header> <bytes>; the decoder accepts a map of up to
@@ -537,6 +540,7 @@ EnvelopeKind :: enum u8 {
 	SenderKey      = 2,
 	RoomKeyForward = 3,
 	VoiceKey       = 4, // protocol 21: a voice participant's key (e2ee-voice-design.md 3.1)
+	OwnDevice      = 5, // protocol 59: to the account's own devices (own_device_messages.odin)
 }
 
 EncryptionKeyPair :: struct {
@@ -5987,7 +5991,7 @@ writeRoomLogEntryUnsigned :: proc(entry: RoomLogEntry, out: []u8) {
 
 @(private = "file")
 envelopeKindIsValid :: proc(kind: u8) -> bool {
-	return kind >= u8(EnvelopeKind.DirectMessage) && kind <= u8(EnvelopeKind.VoiceKey)
+	return kind >= u8(EnvelopeKind.DirectMessage) && kind <= u8(EnvelopeKind.OwnDevice)
 }
 
 @(private = "file")
