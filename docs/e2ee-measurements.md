@@ -1111,14 +1111,17 @@ are upper limits. `dev/key-forwards-measure.sh`; every chain has one message.
 
 **What is real:** every chain was started, sealed, stored and used by a client the normal way. The
 writers only dropped the chain before each message instead of starting the program anew, and four
-members wrote all of them, in one epoch. The second device needs `HAYCHAT_TEST_DEVICE_LISTS`.
+members wrote all of them. The first 200 of the 1000 chains are of one epoch and the other 800 of a
+later one, because everybody added between the sizes raises it; the 5000 are of one. The second device
+needs `HAYCHAT_TEST_DEVICE_LISTS`.
 
 ### As it is
 
 A adds somebody. "Online": they are signed in, and the time starts with the Add. "Offline": they sign
-in when the server has all forwards, and the time starts there. "Device": A's own second device signs
-in for the first time and asks for each chain. 50 members for 200 and 1000 chains, 10 for 5000. Online
-is three runs for 200 and 1000 chains, everything else one.
+in when the server has all forwards. "Device": A's own second device signs in for the first time and
+asks for each chain. For these two the time starts when the sign-in is done, while the newcomer's CPU
+time, UI thread and bytes count from the start of the program. 50 members for 200 and 1000 chains, 10
+for 5000. Online is three runs for 200 and 1000 chains, everything else one.
 
 | | 200 online | 200 offline | 200 device | 1000 online | 1000 offline | 1000 device | 5000 online | 5000 offline |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1133,20 +1136,29 @@ is three runs for 200 and 1000 chains, everything else one.
 | Server's CPU without PostgreSQL, ms | 80 to 90 | 70 | 80 | 280 to 320 | 260 | 310 | 1260 | 1140 |
 | A sent, MB | 0.39 | 0.39 | 0.40 | 1.97 | 1.97 | 1.98 | 9.77 | 9.77 |
 | Newcomer received, MB (messages, log and keys too) | 1.09 | 0.70 | 0.74 | 4.89 | 2.89 | 3.06 | 14.4 | 13.6 |
-| Requests for keys, pages (computed) or one for each chain | 0 | 7 | 200 | 0 | 32 | 1000 | 79 | 157 |
+| Chains the newcomer asked the members for (`requested`) | 0 | 0 | 200 | 0 | 0 | 1000 | 79 | 0 |
 
 - **An envelope is 1649 bytes in the database** (core, leaf hash and wrap), and the two tables grow by
   2.2 kB for each with indexes: 2.2 MB for a newcomer at 1000 chains, 11 MB at 5000. On the wire it is
   just under 2 kB.
 - **The server had all forwards about 0.5, 1.6 and 6.4 s after the Add.** They go through its one
   database connection one after the other. A disk with `fsync` makes that longer; not measured.
+- **A newcomer who is online gets most forwards twice:** 1.09 MB against 0.70 at 200 chains, 4.89
+  against 2.89 at 1000. As soon as a message waits for a key the client fetches the room's envelopes
+  from the first one (`State_roomChainsFollowUp`), while the live ones are still coming.
+- **Sometimes the newcomer asks the members for chains that the server has:** 79 of 5000 here, 50 of 110
+  online and 18 of 50 and 11 of 110 offline in runs of the review. The reason was not looked for here.
 - **Four more members who are signed in made no clear difference** when the newcomer is online (200 and
-  1000 chains, once each): the forwards come before anything is asked for. When something is asked for, every member who
-  is there seals an answer, and the server keeps the first.
+  1000 chains, once each); nothing was asked for in those two runs. When something is asked for, every
+  member who is there seals an answer, and the server keeps the first.
+- **The online times are lower bounds for a window.** The harness takes at most 32 events every 5 ms, a
+  window at most 32 for each frame: at 60 Hz it cannot take 1000 live envelopes in less than 0.5 s, or
+  5000 in less than 2.6 s.
 
 ### Where the newcomer's time goes
 
-An instrumented build, 10 members, 1000 chains, online: two runs. Opening the envelopes is the small part.
+A build with timers around the three procedures below, which is not in the repository; 10 members, 1000
+chains, online, two runs. Opening the envelopes is the small part.
 
 | What | ms |
 | --- | --- |
@@ -1155,16 +1167,19 @@ An instrumented build, 10 members, 1000 chains, online: two runs. Opening the en
 | Looking at the waiting messages again after every envelope (`State_roomChainsReopenPending`), with the saves in it | 3632, 4403 |
 | UI thread in all | 5347, 7112 |
 
-- The key store holds every chain, so saving it for each of them grows with the square: 29 s of the 51 s
-  at 5000 chains.
+- The key store holds every chain, so saving it for each of them grows with the square.
 - A waiting message's signature is checked before its chain is looked for, so each live envelope
   verifies the whole newest page again, about 4 ms.
-- The forwards go out oldest first, so the newest page, which somebody looks at, opens last.
+- The forwards go out by epoch and then by the sender's user ID, not by age. The newest page, which
+  somebody looks at, has the newest chains of every sender, so it opens late.
+- Nearly all forwards come twice when the newcomer is online (above).
 
 ### The same with three small changes in the client
 
-A prototype, not in the product: the key store is saved once per frame, waiting messages are looked at
-once per frame, and the forwards go out newest first. No change of the protocol.
+A prototype, which is not in the repository either, so these numbers cannot be made again from here: the
+key store is saved once per frame, waiting messages are looked at once per frame, and the forwards go
+out in the reverse order of the key store. No change of the protocol. The change itself brings its own
+numbers, in place of this table.
 
 | 10 members | Newest page, ms | Everything, ms | UI thread busy, ms | Longest step, ms |
 | --- | --- | --- | --- | --- |
