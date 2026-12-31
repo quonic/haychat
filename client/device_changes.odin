@@ -497,6 +497,29 @@ State_ownKeyIsOlder :: proc(state: ^State, serverID: int) -> bool {
 	return true
 }
 
+// ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE: another active device of the account has this one's
+// encryption key, as after a file of the profile was put back by hand. Each needs its own, so this
+// one makes a new one and keeps the old for opening. Once per session. False when that cannot be
+// done, and the user reads the refusal.
+State_ownKeyIsShared :: proc(state: ^State, serverID: int) -> bool {
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 || state.e2ee[index].publishedAgain {
+		return false
+	}
+	state.e2ee[index].publishedAgain = true
+	next := Config_clone(state.config)
+	defer Config_deinit(&next)
+	if !Config_replaceEncryptionKey(&next) || !State_changeDevices(state, &next) {
+		return false
+	}
+	fmt.println("[Info] Another device of the account has this one's key: it has a new one now")
+	State_ownKeyReplaced(state)
+	for &e2ee in state.e2ee {
+		State_e2eeOwnListsChanged(state, e2ee.serverID)
+	}
+	return true
+}
+
 // Whether what this device seals for others on serverID has to wait for the user's answer.
 State_ownKeyOutdated :: proc(state: ^State, serverID: int) -> bool {
 	index := State_e2eeServerIndex(state^, serverID)
