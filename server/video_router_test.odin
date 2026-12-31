@@ -39,7 +39,7 @@ videoRouterTestDrain :: proc(
 ) -> VideoRouterTestDrain {
 	drain: VideoRouterTestDrain
 	for {
-		msg, err := IPC_Client_poll(h.networkFd)
+		msg, err := IPC_Client_poll(h.networkEndpoint)
 		if err != nil {
 			break
 		}
@@ -1642,8 +1642,8 @@ testVideoRouterCountsStrayVideoDatagrams :: proc(t: ^testing.T) {
 // The network drain hands a video route to its handler and frees it.
 @(test)
 testNetworkDrainHandsVideoRoutesToTheRelay :: proc(t: ^testing.T) {
-	mainFd, networkFd := networkTestInitNetworkIPC(t, "video_route_drain_test_network")
-	_ = mainFd
+	mainEndpoint, networkEndpoint := networkTestInitNetworkIPC(t)
+	_ = mainEndpoint
 	relay: VideoRelay
 	sink: VideoRelayTestSink
 	videoRelayTestInit(&relay, &sink)
@@ -1659,7 +1659,7 @@ testNetworkDrainHandsVideoRoutesToTheRelay :: proc(t: ^testing.T) {
 	route.members[0] = 1
 	route.streams[0] = videoRelayTestStream(1, 101)
 	mainCtx := IPC_Server_Context{}
-	IPC_Server_send(&mainCtx, networkFd, route)
+	IPC_Server_send(&mainCtx, networkEndpoint, route)
 	assert(IPC__route_to(.Main, route) == .Network, "expected the route to go to the network")
 	handlers := NetworkIPCHandlers {
 		userData = &relay,
@@ -1667,7 +1667,7 @@ testNetworkDrainHandsVideoRoutesToTheRelay :: proc(t: ^testing.T) {
 			VideoRelay_applyRoute(cast(^VideoRelay)userData, msg)
 		},
 	}
-	result := networkDrainIPC(networkFd, handlers)
+	result := networkDrainIPC(networkEndpoint, handlers)
 	assert(result.processed == 1, fmt.tprintf("expected one command, got %v", result))
 	room, ok := relay.rooms[3]
 	assert(ok && len(room.streams) == 1 && relay.peers[1].roomId == 3, "expected the route applied")

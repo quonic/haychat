@@ -6,25 +6,21 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import "core:sys/linux"
 import "core:time"
 
 // Configuration for the HayChat server
 ServerConfig :: struct {
-	// IPC socket paths for inter-process communication
-	mainFd:                 linux.Fd,
-	networkSocket:          IPC_Server_Context,
-	networkFd:              linux.Fd,
-	networkSocketName:      string,
+	// The IPC endpoints (ipc.odin). A worker sets its own when it registers.
+	mainEndpoint:           IPC_Endpoint,
+	networkContext:         IPC_Server_Context,
+	networkEndpoint:        IPC_Endpoint,
 	networkProcess:         ProcessInfo,
-	databaseSocket:         IPC_Server_Context,
-	databaseFd:             linux.Fd,
-	databaseSocketName:     string,
+	databaseContext:        IPC_Server_Context,
+	databaseEndpoint:       IPC_Endpoint,
 	databaseProcess:        ProcessInfo,
 	// The storage worker (protocol 26, storage.odin): attachment file I/O.
-	storageSocket:          IPC_Server_Context,
-	storageFd:              linux.Fd,
-	storageSocketName:      string,
+	storageContext:         IPC_Server_Context,
+	storageEndpoint:        IPC_Endpoint,
 
 	// Database connection settings
 	databaseURL:            string,

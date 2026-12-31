@@ -20,7 +20,7 @@ EditTestMessage :: struct {
 editTestDrain :: proc(h: ^RouterTestHarness, peers: []RouterTestPeer) -> [dynamic]EditTestMessage {
 	messages := make([dynamic]EditTestMessage)
 	for {
-		msg, err := IPC_Client_poll(h.networkFd)
+		msg, err := IPC_Client_poll(h.networkEndpoint)
 		if err != nil {
 			break
 		}
@@ -416,7 +416,7 @@ testRouterAdminRoomDeleteRemovesFilesAndTellsReaders :: proc(t: ^testing.T) {
 			},
 		},
 	)
-	storage, storageErr := IPC_Client_poll(h.pm.config.storageFd)
+	storage, storageErr := IPC_Client_poll(h.pm.config.storageEndpoint)
 	assert(storageErr == nil, "expected a storage command")
 	command := storage.(StorageCommand)
 	deleteRequest, deleteOK := command.request.(StorageDeleteBlobs)

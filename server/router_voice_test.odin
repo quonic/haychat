@@ -61,7 +61,7 @@ routerVoiceTestDrain :: proc(
 ) -> RouterVoiceTestDrain {
 	drain: RouterVoiceTestDrain
 	for {
-		msg, err := IPC_Client_poll(h.networkFd)
+		msg, err := IPC_Client_poll(h.networkEndpoint)
 		if err != nil {
 			break
 		}
@@ -770,7 +770,7 @@ testVoiceRouterRestrictedMemberHearsOnlyRoomMates :: proc(t: ^testing.T) {
 	RouterVoiceTestDrain_deinit(&drain)
 	// The removal involved a restricted account: the user lists are fetched again.
 	for {
-		msg, err := IPC_Client_poll(h.databaseFd)
+		msg, err := IPC_Client_poll(h.databaseEndpoint)
 		if err != nil {
 			break
 		}

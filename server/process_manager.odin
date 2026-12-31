@@ -56,13 +56,10 @@ initProcessManager :: proc(config: ^ServerConfig) -> ProcessManager {
 	pm.databaseProcess.type = .Database
 	pm.storageProcess.type = .Storage
 
-	IPC_Server_init(&pm.config.networkSocket, pm.config.networkSocketName)
-	IPC_Server_init(&pm.config.databaseSocket, pm.config.databaseSocketName)
-	if len(pm.config.storageSocketName) == 0 {
-		pm.config.storageSocketName = "haychat_storage"
-	}
-	IPC_Server_init(&pm.config.storageSocket, pm.config.storageSocketName)
-	pm.config.mainFd = IPC_Main_init()
+	IPC_Server_init(&pm.config.networkContext, .Network)
+	IPC_Server_init(&pm.config.databaseContext, .Database)
+	IPC_Server_init(&pm.config.storageContext, .Storage)
+	pm.config.mainEndpoint = IPC_Main_init()
 
 	return pm
 }
@@ -139,11 +136,11 @@ ProcessManager_restartBackoff :: proc(pm: ^ProcessManager, restartCount: int) ->
 ProcessManager_signalProcess :: proc(pm: ^ProcessManager, procType: ProcessType, msg: Message) {
 	switch procType {
 	case .Network:
-		IPC_Server_send(&pm.config.networkSocket, pm.config.networkFd, msg)
+		IPC_Server_send(&pm.config.networkContext, pm.config.networkEndpoint, msg)
 	case .Database:
-		IPC_Server_send(&pm.config.databaseSocket, pm.config.databaseFd, msg)
+		IPC_Server_send(&pm.config.databaseContext, pm.config.databaseEndpoint, msg)
 	case .Storage:
-		IPC_Server_send(&pm.config.storageSocket, pm.config.storageFd, msg)
+		IPC_Server_send(&pm.config.storageContext, pm.config.storageEndpoint, msg)
 	case:
 	}
 }

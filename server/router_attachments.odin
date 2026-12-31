@@ -353,7 +353,7 @@ attachmentStorageSend :: proc(
 	if answered {
 		command.requestId = MainRouterState_generateRequestID(state)
 	}
-	if IPC_Client_send(pm.config.mainFd, command) != nil {
+	if IPC_Client_send(pm.config.mainEndpoint, command) != nil {
 		// Not in a running server, whose own endpoint is made before any thread.
 		fmt.eprintfln("[Attachments] A storage request could not be queued: %v", pending.kind)
 		StorageRequest_deinit(request)
@@ -414,8 +414,8 @@ attachmentSendPacket :: proc(
 	attachments.stats.packetsOut += 1
 	attachments.stats.bytesOut += u64(len(packet.data))
 	IPC_Server_send(
-		&pm.config.networkSocket,
-		pm.config.networkFd,
+		&pm.config.networkContext,
+		pm.config.networkEndpoint,
 		NetworkSendData{peerId = peerID, channel = .FileTransfer, data = sealed[:sealedLength]},
 	)
 	return true
