@@ -18,8 +18,8 @@ import "ui"
 // keys-other-words, keys-own-passphrase, keys-add-computer-done.
 
 KEY_BACKUP_EXPORT_INTRO ::
-	"Your account is a set of keys that only this computer has. If they are lost, nobody can " +
-	"give the account back, not even the server's admins. A backup is one file with these " +
+	"Your account is a set of keys that only your computers have. If they are lost, nobody " +
+	"can give the account back, not even the server's admins. A backup is one file with these " +
 	"keys, your servers and the contacts you verified, sealed with a passphrase."
 KEY_BACKUP_MESSAGES_NOTE ::
 	"The encrypted messages this computer keeps, so that another one can show them too. Files " +

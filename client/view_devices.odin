@@ -135,14 +135,20 @@ viewDevicesList :: proc(
 	serverSettingsWrapped(ctx, column, DEVICES_INTRO, theme.fgMuted)
 	_ = ui.cutTop(column, sectionGap)
 	rows := buildDeviceRows(state)
+	// A computer that was removed signs nothing for the account.
+	isRemoved := State_ownDeviceStanding(state) == .Removed
+	canRemove := len(rows) > 1 && !isRemoved
 	for row, index in rows {
-		if action := viewDeviceRow(ctx, column, row, index, len(rows) > 1); action != .None {
+		if action := viewDeviceRow(ctx, column, row, index, canRemove); action != .None {
 			click = {
 				action = action,
 				device = row.deviceKey,
 			}
 		}
 		_ = ui.cutTop(column, labelGap * 2)
+	}
+	if isRemoved {
+		return
 	}
 	_ = ui.cutTop(column, labelGap)
 	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))

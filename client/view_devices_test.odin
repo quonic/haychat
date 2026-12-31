@@ -369,6 +369,13 @@ testARemovedComputerSaysSo :: proc(t: ^testing.T) {
 	DevicesViewTest_settle(&test)
 	_, canReturn := ui.Automation_findWidget(test.ctx.automation, noticeButton(.AddAgain))
 	testing.expect(t, !canReturn, "expected no button")
+	_, canAdd := ui.Automation_findWidget(test.ctx.automation, ui.idOf("devices-add"))
+	testing.expect(t, !canAdd, "expected no computer added from here")
+	for index in 0 ..< 2 {
+		removeID := ui.idOf("devices-remove", index)
+		_, canRemove := ui.Automation_findWidget(test.ctx.automation, removeID)
+		testing.expect(t, !canRemove, "expected no computer removed from here")
+	}
 
 	// The other one was removed as well, on this one before it heard of that.
 	for &device in test.account.devices {
@@ -379,5 +386,7 @@ testARemovedComputerSaysSo :: proc(t: ^testing.T) {
 	DevicesViewTest_click(t, &test, noticeButton(.AddAgain))
 	testing.expect_value(t, State_ownDeviceStanding(state), OwnDeviceStanding.Active)
 	testing.expect(t, DevicesViewTest_shows(&test, DEVICES_RETURNED_TEXT), "expected it said")
+	_, canAdd = ui.Automation_findWidget(test.ctx.automation, ui.idOf("devices-add"))
+	testing.expect(t, canAdd, "expected the button back")
 	testing.expect_value(t, State_ownDeviceNotice(state).kind, OwnDeviceNoticeKind.None)
 }
