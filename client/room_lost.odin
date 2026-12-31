@@ -16,6 +16,8 @@ import "core:slice"
 //   thief let them in again there. The log cannot tell the two apart.
 // - The same for what was done by somebody whom it had let in, or made a manager, unless the user
 //   has said that this one may stay. And so on for those.
+// - The manager's role of somebody whom it had let in, whoever gave it. That was in good faith, but
+//   it outlives being taken out of the room, and a manager lets themselves in again.
 // - Whoever was taken out and let in again since by somebody else, or by another computer of the
 //   account, is that one's doing. An entry of the server only ever takes something away.
 //
@@ -39,9 +41,10 @@ RoomLostStatus :: enum u8 {
 
 // One entry of the log: who signed it, and when by that one's word.
 RoomLostEntry :: struct {
-	byUserID:  int, // this account for the lost computer
-	version:   int,
-	createdAt: u64, // Unix seconds
+	byUserID:     int, // this account for the lost computer
+	byLostDevice: bool,
+	version:      int,
+	createdAt:    u64, // Unix seconds
 }
 
 RoomLostQuestion :: struct {
@@ -118,7 +121,7 @@ roomLostWalk :: proc(
 			mayStay := roomLostStays(answers, line.actorUserID, {by})
 			isDoubtful = by in people[line.actorUserID].deeds && !mayStay
 		}
-		entry := RoomLostEntry{line.actorUserID, line.version, line.createdAt}
+		entry := RoomLostEntry{line.actorUserID, isLostOnes, line.version, line.createdAt}
 		person := people[line.targetUserID]
 		switch line.action {
 		case .Create:
@@ -148,7 +151,9 @@ roomLostWalk :: proc(
 			}
 		case .AddManager:
 			person.deeds -= {.MadeManager, .TookManager}
-			if isDoubtful && line.targetUserID != selfUserID {
+			isGuest :=
+				.LetIn in person.deeds && !roomLostStays(answers, line.targetUserID, {.LetIn})
+			if (isDoubtful || isGuest) && line.targetUserID != selfUserID {
 				person.deeds += {.MadeManager}
 				person.manager = entry
 			}

@@ -82,7 +82,7 @@ State_roomUndoWay :: proc(
 		return .Server
 	}
 	lost, _ := State_lostDevice(state, question.deviceKey)
-	if question.member.byUserID != selfUserID || lost.since == 0 {
+	if !question.member.byLostDevice || lost.since == 0 {
 		return .Manager
 	}
 	if State_roomHelpRefusal(state, serverID, roomID, question) != .Removed {
@@ -339,8 +339,7 @@ State_roomLostNote :: proc(state: ^State, serverID, roomID: int) -> string {
 				.LetIn in open[0].deeds ? "let %s into this room" : "made %s a manager here",
 				common.nameInText(name),
 			)
-			if open[0].member.byUserID != State_selfUserID(state, serverID) &&
-			   .LetIn in open[0].deeds {
+			if !open[0].member.byLostDevice && .LetIn in open[0].deeds {
 				what = fmt.tprintf("let somebody in who let %s in", common.nameInText(name))
 			}
 		}
@@ -405,8 +404,10 @@ State_lostEntryWords :: proc(
 ) -> (
 	who, dated: string,
 ) {
-	if entry.byUserID == State_selfUserID(state, place.serverID) {
+	if entry.byLostDevice {
 		who = State_deviceTitle(state, place.deviceKey)
+	} else if entry.byUserID == State_selfUserID(state, place.serverID) {
+		who = "You" // on another computer, to somebody whom the lost one had let in
 	} else {
 		who = common.nameInText(State_roomLogUserName(state, place.serverID, entry.byUserID))
 	}

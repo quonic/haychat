@@ -2691,6 +2691,10 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
   for what was done by somebody it had let in or made a manager, until the user says that this one may
   stay. The walk needs nothing from the time before, so a computer that was off, one that was restored
   and one that was added later ask the same.
+- **Also asked about is the manager's role of somebody whom it had let in, whoever gave it.** Bob makes
+  Mallory a manager in good faith, and Mallory lets Eve in as one. Without this rule nobody would ask
+  about Eve. The role also outlives being taken out: a manager lets themselves in again, so it goes
+  first when Mallory is taken out.
 - **The last entry about somebody decides,** also when the lost computer has only put back what it had
   changed. The user may have thrown Mallory out on the laptop, and the thief lets them in again there:
   the log shows the same computer both times. So the user is asked about everybody whose last entry is

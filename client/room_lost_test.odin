@@ -66,6 +66,7 @@ testWhatIsLeftOfALostComputersDoings :: proc(t: ^testing.T) {
 	mallory := Line{.Add, ALICE, L, MALLORY, true, {}}
 	promoted := Line{.AddManager, ALICE, L, MALLORY, true, {}}
 	eve := Line{.Add, MALLORY, X, EVE, false, {}}
+	eveByManager := Line{.Add, MALLORY, X, EVE, true, {}}
 	letIn := Expected{MALLORY, {.LetIn}, .Open, ALICE}
 	cases := [?]Case {
 		{"nothing by the laptop", {create, {.Add, ALICE, D, MALLORY, true, {}}, eve}, {}, {}},
@@ -131,6 +132,45 @@ testWhatIsLeftOfALostComputersDoings :: proc(t: ^testing.T) {
 			{create, mallory, promoted, {.Remove, ALICE, D, MALLORY, true, {}}},
 			{},
 			{{MALLORY, {.MadeManager}, .Open, ALICE}},
+		},
+		{
+			"a manager by somebody who knew nothing, and whom that one let in",
+			{create, mallory, {.AddManager, BOB, X, MALLORY, true, {}}, eveByManager},
+			{},
+			{
+				{MALLORY, {.LetIn, .MadeManager}, .Open, ALICE},
+				{EVE, {.LetIn}, .Open, MALLORY},
+			},
+		},
+		{
+			"such a one taken out, and in again by themselves",
+			{
+				create,
+				mallory,
+				{.AddManager, BOB, X, MALLORY, true, {}},
+				{.Remove, BOB, X, MALLORY, true, {}},
+				{.Add, MALLORY, X, MALLORY, true, {}},
+			},
+			{},
+			{{MALLORY, {.LetIn, .MadeManager}, .Open, MALLORY}},
+		},
+		{
+			"a manager by bob, but the user had said that this one may stay",
+			{create, mallory, {.AddManager, BOB, X, MALLORY, true, {}}, eveByManager},
+			{{ROOM, MALLORY, {.LetIn}, true, 5}},
+			{{MALLORY, {.LetIn}, .Stays, ALICE}},
+		},
+		{
+			"a manager by bob, let in by the desktop",
+			{
+				create,
+				mallory,
+				{.Add, ALICE, D, MALLORY, true, {}},
+				{.AddManager, BOB, X, MALLORY, true, {}},
+				eveByManager,
+			},
+			{},
+			{},
 		},
 		{
 			"what a manager by the laptop did",
