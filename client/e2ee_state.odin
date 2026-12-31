@@ -149,8 +149,9 @@ E2EEUser :: struct {
 	askedSigners, unknownSigners: [dynamic]common.DeviceTag,
 	// Messages and edits of this account that were checked while an answer about it was due, and
 	// those that were marked afterwards (early_messages.odin). Owned.
-	early:      map[EarlyMessageRef]EarlyMessage,
-	marked:     map[EarlyMessageRef]struct{},
+	early:        map[EarlyMessageRef]EarlyMessage,
+	marked:       map[EarlyMessageRef]struct{},
+	earlyUntilMS: i64, // When the oldest of early is over (State_e2eeNowMS)
 }
 
 E2EEUser_deinit :: proc(user: ^E2EEUser) {

@@ -16,7 +16,12 @@ import "../common"
 // - A list that comes meanwhile and says that its device was removed marks it, on the screen and in
 //   the message cache, as if the list had come first (State_earlyMessagesHearLists).
 // - Once nothing is due any more, it counts as verified before any removal that is heard of later
-//   (State_earlyMessagesSettle). No clock has a part in it.
+//   (State_earlyMessagesSettle). So it does after EARLY_MESSAGE_MAX_MS: a server that stays silent
+//   must not keep everything that is read early, since a computer that a contact replaces a month
+//   later would mark all of it.
+
+// How long a message can be early.
+EARLY_MESSAGE_MAX_MS :: 60_000
 
 EarlyMessageRef :: struct {
 	kind:            MessageCacheConversationKind,
@@ -26,8 +31,15 @@ EarlyMessageRef :: struct {
 }
 
 EarlyMessage :: struct {
-	signer: common.MessageSigner,
-	sentUS: i64, // By the server, Unix µs; negative when it is not known
+	signer:    common.MessageSigner,
+	sentUS:    i64, // By the server, Unix µs; negative when it is not known
+	isLive:    bool, // It came as it was sent, and not with a page (messageDeviceSettle)
+	checkedMS: i64, // State_e2eeNowMS
+}
+
+@(private = "file")
+EarlyMessage_isOver :: proc(message: EarlyMessage, nowMS: i64) -> bool {
+	return nowMS - message.checkedMS >= EARLY_MESSAGE_MAX_MS
 }
 
 // Whether an answer is on its way, or will be asked for, that may name a removal of one of the
@@ -75,13 +87,14 @@ State_ownMailboxIsUnread :: proc(state: ^State, serverID: int) -> bool {
 }
 
 // A message or an edit by userID was checked against what is known now, and is shown. timestamp is
-// the server's.
+// the server's. Checked again it stays early for no longer.
 State_messageWasChecked :: proc(
 	state: ^State,
 	serverID, userID: int,
 	ref: EarlyMessageRef,
 	signer: common.MessageSigner,
 	timestamp: string,
+	isLive: bool,
 	device: MessageDeviceView,
 ) {
 	index := State_e2eeServerIndex(state^, serverID)
@@ -90,9 +103,21 @@ State_messageWasChecked :: proc(
 	   !State_accountAnswerIsDue(state, &state.e2ee[index], userID) {
 		return
 	}
-	sentUS, ok := parseServerTimestampUS(timestamp)
 	user := ServerE2EEState_user(&state.e2ee[index], userID)
-	user.early[ref] = {signer, ok ? sentUS : -1}
+	if ref in user.early {
+		return
+	}
+	sentUS, ok := parseServerTimestampUS(timestamp)
+	message := EarlyMessage {
+		signer    = signer,
+		sentUS    = ok ? sentUS : -1,
+		isLive    = isLive,
+		checkedMS = State_e2eeNowMS(state),
+	}
+	if len(user.early) == 0 {
+		user.earlyUntilMS = message.checkedMS + EARLY_MESSAGE_MAX_MS
+	}
+	user.early[ref] = message
 }
 
 // The message cache has the message or the edit. One that it remembers from an earlier run was
@@ -138,25 +163,47 @@ State_earlyConversations :: proc(
 	return
 }
 
-// Drops the early messages of accounts about which nothing is due any more.
+// Drops the early messages of accounts about which nothing is due any more, and those whose time is
+// over.
 State_earlyMessagesSettle :: proc(state: ^State) {
+	nowMS := State_e2eeNowMS(state)
 	for &e2ee in state.e2ee {
 		// Without a connection nothing was answered: the next session asks again.
-		if !State_isServerConnected(state, e2ee.serverID) {
-			continue
-		}
+		isConnected := State_isServerConnected(state, e2ee.serverID)
 		for &user in e2ee.users {
-			if len(user.early) > 0 && !State_accountAnswerIsDue(state, &e2ee, user.userID) {
+			if len(user.early) == 0 {
+				continue
+			}
+			if isConnected && !State_accountAnswerIsDue(state, &e2ee, user.userID) {
 				delete(user.early)
 				user.early = nil
+			} else if nowMS >= user.earlyUntilMS {
+				E2EEUser_dropEarlyOver(&user, nowMS)
 			}
 		}
+	}
+}
+
+@(private = "file")
+E2EEUser_dropEarlyOver :: proc(user: ^E2EEUser, nowMS: i64) {
+	over := make([dynamic]EarlyMessageRef, context.temp_allocator)
+	user.earlyUntilMS = max(i64)
+	for ref, message in user.early {
+		if EarlyMessage_isOver(message, nowMS) {
+			append(&over, ref)
+		} else {
+			user.earlyUntilMS = min(user.earlyUntilMS, message.checkedMS + EARLY_MESSAGE_MAX_MS)
+		}
+	}
+	for ref in over {
+		delete_key(&user.early, ref)
 	}
 }
 
 // The pins of accountKey, on any server, learned lists (State_e2eeShareLists): marks the early
 // messages whose device is removed by now.
 State_earlyMessagesHearLists :: proc(state: ^State, accountKey: common.IdentityPublicKeyBytes) {
+	nowMS := State_e2eeNowMS(state)
 	for &e2ee in state.e2ee {
 		pin := KeyStore_pinOfAccount(&e2ee.store, accountKey)
 		if pin == nil {
@@ -169,6 +216,9 @@ State_earlyMessagesHearLists :: proc(state: ^State, accountKey: common.IdentityP
 		removed := make(map[EarlyMessageRef]MessageDeviceView, context.temp_allocator)
 		signers := make(map[common.MessageSigner]MessageDeviceView, context.temp_allocator)
 		for ref, message in user.early {
+			if EarlyMessage_isOver(message, nowMS) {
+				continue
+			}
 			device, isKnown := signers[message.signer]
 			if !isKnown {
 				device = messageSignedBy(pin.known, message.signer).device
@@ -176,7 +226,7 @@ State_earlyMessagesHearLists :: proc(state: ^State, accountKey: common.IdentityP
 			}
 			#partial switch device.state {
 			case .Removed, .AccountKeyRemoved:
-				messageDeviceSettleAt(&device, message.sentUS, isLive = false)
+				messageDeviceSettleAt(&device, message.sentUS, message.isLive)
 				removed[ref] = device
 			}
 		}

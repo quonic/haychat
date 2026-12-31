@@ -881,6 +881,7 @@ State_roomOpenEntry :: proc(
 				{kind = .Room, conversationID = roomID, clientMessageID = entry.clientMessageId},
 				entry.signer,
 				entry.timestamp,
+				entry.isLive,
 				entry.security.device,
 			)
 		}

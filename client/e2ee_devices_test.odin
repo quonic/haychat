@@ -584,7 +584,7 @@ testMessagesWaitForTheAnswerOfEveryServer :: proc(t: ^testing.T) {
 		entry := State_roomMessageEntry(&state, SERVER_A, common.GENERAL_ROOM_ID, id)
 		expected := MessageDeviceView{}
 		if id == 11 {
-			expected = {.Removed, .Before, 1_700_000_000}
+			expected = {.Removed, .Afterwards, 1_700_000_000} // It came live
 		}
 		testing.expect_value(t, entry.security.device, expected)
 	}

@@ -724,9 +724,18 @@ its sender is due, and is not in the message cache from an earlier run, gets the
 answer names the removal, on the screen and in the cache. An answer is due from every connected
 server that knows the account, and from the mailbox as long as this account has other devices. Once
 everything has been answered without a removal, what was read counts as verified before one that is
-heard of later. There is no clock in this. Two things are not covered: a client that is closed
-between a message and the answer remembers the message without a warning, and so does one whose
-other server is not connected yet.
+heard of later. So it does 60 seconds after it was read, by a clock of the computer that never
+jumps. Otherwise a server that never answers would keep everything early for as long as the client
+runs, and a computer that the contact replaces honestly a month later would put the warning on all
+of it. A message that came live keeps that: the warning is the same as if the removal had been
+known, "It arrived afterwards."
+
+Three things are not covered. A client that is closed between a message and the answer remembers
+the message without a warning. So does one whose other server is not connected yet. And a server
+that answers after more than 60 seconds, because it is slow or because it wants to, has its answer
+count only for what was read in the last 60: the messages before that stay without a warning, as
+with a removal that was made later. A hostile server gains nothing by it, since it can keep the
+removal back altogether.
 
 *What this costs:* people replace computers all the time, and after that the old messages have the
 warning, although nothing is wrong with them:

@@ -202,6 +202,79 @@ testMessagesBeforeALaterRemovalStayUnmarked :: proc(t: ^testing.T) {
 	expect(t, &test, {})
 }
 
+// Something stays unanswered: the question about alice, or bob's mailbox. Once EARLY_MESSAGE_MAX_MS
+// have passed, what was read counts as read before a later removal, as if all was answered.
+@(private = "file")
+expectOver :: proc(t: ^testing.T, name: string, isMailbox: bool, passedMS: i64, isOver: bool) {
+	test: Test
+	begin(t, &test, name)
+	defer cacheTestDirectDeinit(&test.direct)
+	bob := &test.bob
+	if isMailbox {
+		addComputerOfBob(bob)
+	}
+	cacheTestStart(bob, test.root)
+	bob.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	read(&test)
+	cacheTestPump(bob)
+	if isMailbox {
+		dmTestApplyKeys(bob, nil, {ALICE})
+	}
+	user, _ := ServerE2EEState_findUser(&bob.e2ee[0], ALICE)
+	testing.expect_value(t, len(user.early), 3)
+	// Read again, which changes nothing.
+	bob.e2eeNowOverrideMS += passedMS / 2
+	read(&test)
+	bob.e2eeNowOverrideMS += passedMS - passedMS / 2
+	State_e2eeTick(bob)
+	user, _ = ServerE2EEState_findUser(&bob.e2ee[0], ALICE)
+	testing.expect_value(t, len(user.early), isOver ? 0 : 3)
+	remove(&test)
+	hearRemoval(&test)
+	expect(t, &test, isOver ? {} : MARKED)
+}
+
+@(test)
+testMessagesAreNotEarlyForEver :: proc(t: ^testing.T) {
+	expectOver(t, "hc444_silent", false, EARLY_MESSAGE_MAX_MS, true)
+}
+
+@(test)
+testMessagesAreNotEarlyForEverWithoutTheMailbox :: proc(t: ^testing.T) {
+	expectOver(t, "hc444_silent_mailbox", true, EARLY_MESSAGE_MAX_MS, true)
+}
+
+@(test)
+testMessagesAreEarlyUntilTheirTimeIsOver :: proc(t: ^testing.T) {
+	expectOver(t, "hc444_slow", false, EARLY_MESSAGE_MAX_MS - 1, false)
+}
+
+// The file of a conversation with early messages stays open for no longer than they are early.
+@(test)
+testFilesOfEarlyMessagesAreClosed :: proc(t: ^testing.T) {
+	sync: SyncTest
+	syncTestInit(t, &sync, "hc444_files")
+	defer syncTestDeinit(&sync)
+	syncTestMessage(&sync, "read before the mailbox")
+	addComputerOfBob(&sync.bob)
+	syncTestSignIn(&sync)
+	syncTestRun(&sync.bob, sync.server)
+	// So many others are open that this one is not kept.
+	for index in 0 ..= MESSAGE_SYNC_FILES_KEPT {
+		State_messageCacheConversation(&sync.bob, SERVER, .Room, 1000 + index)
+	}
+	cacheTestPump(&sync.bob)
+	conversation := syncTestConversation(&sync.bob)
+	for passedMS in ([]i64{EARLY_MESSAGE_MAX_MS - 1, 1}) {
+		testing.expect(t, conversation.phase != .Closed, "expected its file open")
+		syncTestAdvance(&sync, passedMS)
+		State_e2eeTick(&sync.bob)
+		State_messageSyncTick(&sync.bob)
+		cacheTestPump(&sync.bob)
+	}
+	testing.expect_value(t, conversation.phase, MessageSyncPhase.Closed)
+}
+
 // What this computer remembers from an earlier run has no mark for good (D41): also when the page
 // is read before the file, which is when nobody knows yet that it is remembered, and whether the
 // removal comes before the file or after it.

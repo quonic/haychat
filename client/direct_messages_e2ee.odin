@@ -413,6 +413,7 @@ State_directOpenContent :: proc(
 				},
 				message.signer,
 				message.timestamp,
+				entry.isLive,
 				entry.security.device,
 			)
 		}

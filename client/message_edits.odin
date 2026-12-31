@@ -486,6 +486,7 @@ State_messageEditWasChecked :: proc(
 		},
 		edit.signer,
 		edit.timestamp,
+		edit.id == check.liveEditID,
 		verdict.device,
 	)
 }

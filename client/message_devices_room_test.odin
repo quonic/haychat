@@ -370,6 +370,58 @@ testRoomMessagesReadBeforeTheAnswer :: proc(t: ^testing.T) {
 	)
 }
 
+// A live message arrived afterwards in both orders, whatever date the server gives it. So did one
+// by the account key of an account that is locked by now: in a page that one would have no mark.
+@(private = "file")
+expectLiveInEitherOrder :: proc(t: ^testing.T, isLocked: bool) {
+	hearLive :: proc(net: ^RoomNet, message: Said) {
+		event := ClientTransportRuntimeEvent {
+			kind            = .RoomChatReceived,
+			serverID        = SERVER,
+			roomID          = ROOM,
+			senderID        = ALICE,
+			senderNickname  = strings.clone("alice"),
+			messageID       = message.id,
+			timestamp       = strings.clone(BEFORE_REMOVAL),
+			message         = strings.clone(message.text),
+			clientMessageID = message.message,
+			signature       = message.signature,
+			signer          = message.signer,
+		}
+		State_applyRuntimeEvent(&net.bob, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+	}
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	testApplyConnectedAs(&net.bob, SERVER, BOB, false)
+	device := isLocked ? net.account.first : net.laptop
+	key := signingKey(&net, device, testListNames(net.both))
+	early := said(&net, 37, "before the answer", key)
+	hearLive(&net, early)
+	hear(&net, said(&net, 38, "by the desktop", net.account.first.privateKey), BEFORE_REMOVAL)
+	hearEdit(&net, 38, 1, "edited before the answer", key)
+	TestDeviceAccount_remove(&net.account, device, REMOVED_AT)
+	testApplyDeviceLists(&net.bob, SERVER, ALICE, TestDeviceAccount_list(net.account, REMOVED_AT))
+	late := said(&net, 39, "after the answer", key)
+	hearLive(&net, late)
+	marked := MessageDeviceView{.Removed, .Afterwards, REMOVED_AT}
+	expectShown("the answer first", &net, late, marked)
+	expectShown("the message first", &net, early, marked)
+	testing.expect_value(t, heard(&net, 38).edit.shownDevice, marked)
+	testing.expect_value(t, rowOf(&net, 37).deviceNote, rowOf(&net, 39).deviceNote)
+}
+
+@(test)
+testRoomLiveMessagesInEitherOrder :: proc(t: ^testing.T) {
+	expectLiveInEitherOrder(t, false)
+}
+
+@(test)
+testRoomLiveMessagesByALockedAccountKeyInEitherOrder :: proc(t: ^testing.T) {
+	expectLiveInEitherOrder(t, true)
+}
+
 // A locked account: what the account key signed is from before, said in the message's menu and
 // nowhere else, unless the server's own date says otherwise.
 @(test)
