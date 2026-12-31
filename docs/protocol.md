@@ -13,21 +13,14 @@ The wire rules that code must follow are in the comments of `common/protocol.odi
   stop retrying" in the [user guide](user-guide.md#connection-status-and-reconnecting)).
 - **Key exchange and packets.** Since protocol 38 the handshake is hybrid: X25519 and
   ML-KEM-768 (FIPS 203) together, so a recording of a session stays secret while either one
-  holds, also against someone who has a quantum computer later. `ClientHello` carries an
-  ephemeral X25519 key and a fresh ML-KEM-768 encapsulation key (1184 bytes), both made for
-  this connection only; the server refuses a hello whose ML-KEM key fails FIPS 203's modulus
-  check ("Invalid key exchange key"), encapsulates to it and returns the ciphertext (1088 bytes)
-  in `ServerHello` with its own ephemeral X25519 key. The server's signature on `ServerHello`,
-  the client's signature on its auth request and the transcript hash cover both X25519 keys,
-  the ML-KEM key and the ciphertext. Both sides then derive eight keys with HKDF-SHA256 (salt:
-  session ID and transcript hash; input: the ML-KEM secret followed by the X25519 secret; info
-  `"haychat transport v5"`): control, voice, file and video, one per direction, in that order.
-  Each side clears its ephemeral private keys and both secrets as soon as the keys are derived.
-  Packets are sealed with XChaCha20-Poly1305. Identities and signatures stay Ed25519.
+  holds, also against someone who has a quantum computer later. Both sides make fresh keys for every
+  connection. The client says who it is only once it has checked the server and has a key to seal
+  that with (protocol 56, [below](#the-handshake-protocol-56)). Packets are sealed with
+  XChaCha20-Poly1305. Identities and signatures are Ed25519.
 - **Handshake packet size.** Until a session has keys, the server reads no packet larger than
   `PRE_AUTH_PACKET_MAX_BYTES` (4096 bytes) and drops the peer with "Handshake packet too
-  large". A `ClientHello` is about 1.4 KB (1372 bytes with a 10-byte name), so ENet sends it,
-  and the 1.37 KB `ServerHello`, as two fragments.
+  large". A `ClientHello` is 1302 bytes, which ENet sends as one datagram, and a `ServerHello`
+  1368, which it sends as two fragments.
 - **Handshake rate.** Each `ClientHello` takes a token from its network address's bucket
   (#258, no protocol change). With none left the server answers `ServerAuthFailure` "Too many
   connections from your network; try again later" and disconnects, before it decodes the hello
@@ -35,8 +28,8 @@ The wire rules that code must follow are in the comments of `common/protocol.odi
   any failure that is not about their key, name or version
   ([server-configuration.md](server-configuration.md#handshake-limit)).
 - **The answer to a sign-in.** Since protocol 46 everything the server says once the session has
-  keys is sealed, the answer to `ClientAuthRequest` included
-  ([below](#what-a-sign-in-shows-protocol-46)).
+  keys is sealed, the answer to `ClientAuthRequest` included, and since protocol 56 it is padded
+  ([below](#what-a-sign-in-shows-protocol-56)).
 - **Channels.** Everything runs over ENet on one UDP port. The control channel (ENet channel 1)
   carries CBOR packets and keeps a strict sequence counter; the voice channel (ENet channel 2)
   carries binary voice datagrams with a 64-packet replay window, and each datagram's kind byte
@@ -84,28 +77,92 @@ The wire rules that code must follow are in the comments of `common/protocol.odi
 
 No TLS certificate is involved: the pinned identity key takes its place.
 
-### What a Sign-in Shows (protocol 46)
+### The Handshake (protocol 56)
 
-| Packet | Form | Keys |
+Transport v6 (#290, `common/handshake.odin`; the reasons are in
+[the design note](plan/2026-12-30-private-sign-in.md)):
+
+| Packet | Form | Contents |
 | --- | --- | --- |
-| `ClientHello` | readable | neither side has any |
-| `ServerHello` (signed by the server), `ServerAuthChallenge` | readable | the client derives its keys from them |
-| `ClientAuthRequest{sessionID, signature, claims}` | readable | the server derives its keys once it has checked the signature |
-| The answer: `ServerAuthSuccess`, `ServerRegistrationRequired`, `ServerAuthFailure` or `ServerProtocolError` | **sealed** (#290) | both have them |
-| Everything after it | sealed, as before | |
+| `ClientHello` | readable | `version`, an X25519 key and an ML-KEM-768 encapsulation key (1184 bytes), both made for this attempt |
+| `ServerHello` | readable | `version`, `sessionID`, the server's identity key, its X25519 key for this session, the ML-KEM ciphertext (1088 bytes) and the server's signature |
+| `ClientAuthRequest` | **sealed** | `sealedIdentity`, always 528 bytes: who signs in (`ClientIdentityPayload{nickname, clientDeviceKey, claims}`) and the device's signature |
+| The answer: `ServerAuthSuccess`, `ServerRegistrationRequired`, `ServerDeviceListRequired`, `ServerDeviceRefused`, `ServerAuthFailure` or `ServerProtocolError` | **sealed**, padded | |
+| Everything after it | **sealed** | |
 
-`ClientAuthRequest` stays readable because the server has no keys before it has checked it.
-Somebody on the network therefore sees the claims: the account key, `registering` (whether the
-client asked for the sign-up screen) and `renameAccount`
-([below](#several-devices-per-account-protocol-50)). They cannot change them: since protocol 50 the
-client's signature (`ClientAuthProof`) covers them. Before, it did not cover `registering`, and
-somebody who turned it round could show a new user the sign-up screen, or give them an account
-where they wanted to enter a code first.
+What is signed and how the keys are made. Integers are little-endian, `||` joins bytes:
+
+```
+helloHash       = SHA-256("haychat transport v6 hello" || version (u32) || sessionID (16)
+                          || client X25519 key (32) || client ML-KEM key (1184)
+                          || server identity key (32) || server X25519 key (32)
+                          || ML-KEM ciphertext (1088))
+serverSignature = Ed25519(server identity key,
+                          "haychat transport v6 server signature" || helloHash)
+identity        = ClientIdentityPayload as CBOR
+identityHash    = SHA-256("haychat transport v6 client identity" || helloHash
+                          || serverSignature || identity)
+clientSignature = Ed25519(device key, "haychat transport v6 client signature" || identityHash)
+
+secret          = HKDF-Extract(SHA-256, salt = helloHash,
+                               ikm = ML-KEM secret (32) || X25519 secret (32))
+identityKey     = HKDF-Expand(secret, "haychat transport v6 identity key", 32)
+sessionKeys     = HKDF-Expand(secret, "haychat transport v6 session keys" || identityHash, 256)
+
+plaintext       = clientSignature (64) || length of identity (u16) || identity || zeros,
+                  512 bytes
+sealedIdentity  = XChaCha20-Poly1305(identityKey, nonce of zeros, no additional data, plaintext),
+                  the tag last
+```
+
+The eight session keys are control, voice, file and video, one per direction, in that order,
+client to server first. `dev/tools/e2ee-vectors.py` (`handshake_vectors`) computes a whole handshake
+in Python, and `common/handshake_test.odin` compares both halves with it.
+
+1. **The server** takes a token of the peer's address, reads `version` and refuses another one, then
+   refuses an ML-KEM key that fails FIPS 203's modulus check ("Invalid key exchange key"). It
+   encapsulates to the key, makes the session ID and its X25519 key, signs, and keeps `helloHash`,
+   the signature and the secrets. It knows nothing about the peer but its address.
+2. **The client** checks the version, the signature and then the server's key against its pin. Only
+   then does it seal its identity: code cannot get at a `ServerHello` that is good for this without
+   the check (`VerifiedServerHello`). With another key than the pinned one it stops there and has
+   not said who it is.
+3. **The server** opens the identity, checks the device's signature over the bytes it opened, and
+   has the session keys. It gets one try for each hello: what could open a second is wiped, whatever
+   came out. Then it asks its database about the account and the device.
+
+Each side clears its ephemeral private keys and both secrets as soon as the keys are derived. A
+recorded `ClientAuthRequest` opens in no other session, with this server or another, because it takes
+that session's ephemeral keys. The client's signature names the server's key and both sides'
+ephemeral keys, so a server cannot use a sign-in at another server, and nobody can put their own
+name on somebody else's session. A change to any field on the way ends the attempt.
+
+`ServerAuthChallenge` (wire value 16), with which the server sent a random value to sign, is retired:
+the server's own fresh values, all under the signature, do the same.
+
+**Other versions.** `ClientHello.version` keeps its name and type for ever, and the server reads it
+before the rest. So a client and a server of different versions still tell each other
+"Unsupported protocol version", in both directions, whatever else has changed.
+
+### What a Sign-in Shows (protocol 56)
+
+Until protocol 45 all of it was readable, until protocol 55 everything but the answer: the display
+name, the device's and the account's key, which are the same on every server, and what the client
+asked for.
 
 **The server** picks the form from the session, never from the message type
 (`RouterPeerSession_packetForm`): a session with keys gets sealed packets only, and one that had
 keys and ended, or should have them and does not, gets nothing rather than a readable packet. A
-session without keys can only be sent `ServerHello`, `ServerAuthChallenge` and a refusal.
+session without keys can only be sent `ServerHello` and a refusal.
+
+**Padding.** The identity has one size for everybody. What the server sends to a session that is not
+signed in yet is filled with zeros to 2048 bytes before it is sealed, or to the next doubling if it is
+larger (`signInAnswerPaddedSize`). So a ban, its reason, a name in use, a request that waits and a
+success up to that size have the same size. Only an answer with the account's device lists, or the
+reason of a declined sign-up request beyond about 1,900 bytes, is larger. The zeros follow the
+packet's CBOR, which says itself where it ends, and both sides refuse a sealed packet with anything
+else there. Nothing is padded after the sign-in, and neither is `ClientRegister`: its size says how
+much an applicant wrote.
 
 **Counters.** The answer is packet 0 of the server's control counter, and the client's first
 sealed packet is packet 0 of the client's: both sides start at 0 when they activate the keys,
@@ -138,8 +195,8 @@ client's rule (`unsealedRefusalText` in `client/connection.odin`):
   reason, a name in use, a key that does not match, sign-ups that are busy, a database it cannot
   reach) it decides after the keys exist, so it comes sealed, is believed, and stops the client
   where retrying cannot help.
-  What it still refuses unencrypted after the hello (a signature that does not verify, a packet
-  it cannot read) an unmodified client does not cause.
+  What it still refuses unencrypted after the hello (an identity that does not open or that its
+  device did not sign, a packet it cannot read) an unmodified client does not cause.
 - The server logs the reason of every unencrypted refusal, once per connection: `[Main] Refused a
   sign-in on peer N before it had keys: REASON`. (The rate limit's has its own line, with
   `HAYCHAT_LOG_LEVEL=debug`.) A client that reports such a refusal while the server's log has
@@ -152,23 +209,25 @@ client's rule (`unsealedRefusalText` in `client/connection.odin`):
 
 - that a client signs in to this server, when, from which address, and the sizes and times of
   all packets;
-- from those, how the sign-in ended. Sealing does not hide a packet's length, the answers are not
-  padded, and each kind has a length of its own: `ServerAuthSuccess` is the longest, and a ban
-  grows with its reason. What follows confirms it: a client that is signed in fetches its
-  lists, one that has to sign up waits, and one that is refused is disconnected;
-- in `ClientHello` the display name, the client's public device key (today its identity key) and its
-  protocol version, so the same person can be recognised on another network;
-- the claims in `ClientAuthRequest`, the server's public identity key, and the refusals above.
+- from what follows, how the sign-in ended: a client that is signed in fetches its lists, one that
+  has to sign up waits, and one that is refused is disconnected. Not why it was refused;
+- in `ClientHello` the protocol version, in `ServerHello` the server's public identity key, and the
+  readable refusals above. The ephemeral keys next to them are new for every attempt, so they do not
+  connect one sign-in with another.
 
-It can no longer read what the answer says: the account's ID, its roles and restrictions, the
-server's settings and limits, the names of its device lists and its sign-in number, the reason of a
-ban, or the text of any other refusal. Hiding the
-name and the client's key as well (step 2 of #290) needs another order of the handshake and is
-not part of this version.
+It can no longer read who signs in, whether they want to sign up or have changed their name, nor
+anything of the answer: the account's ID, its roles and restrictions, the server's settings and
+limits, the names of its device lists and its sign-in number, the reason of a ban, or the text of any
+other refusal.
+
+**At the first contact** a client has no pin yet and says who it is to whoever answers. Somebody who
+is on the path at that moment and answers in the server's place learns the name and the key, as they
+could learn everything else in that session. An [invite link](user-guide.md#invite-links) carries the
+server's key, so a client that starts with one is not open to this.
 
 Somebody who can change packets, not only read them, can still stop a client until the user acts:
 with a `ServerHello` signed by another key, which the client reports as a changed server key. It
-does not get past the pin.
+does not get past the pin, and learns nothing about the client.
 
 `dev/sign-in-proof.sh` (`./dev.sh live --sign-in`, part of CI) records the datagrams of real
 sign-ins and searches them for what must not be readable.
@@ -222,7 +281,7 @@ version below therefore needs clients and servers rebuilt together.
 | 43 | Key digests and outdated accounts (#259, #260, [below](#key-digests-and-outdated-accounts-protocol-43)): `ClientFetchUserKeyDigests{userIds}` and `ServerUserKeyDigests{digests, missingUserIds, outdatedUserIds}` (wire values 247 and 248), so a sign-in no longer downloads every pinned bundle; `ServerUserKeys.outdatedUserIds`, the accounts with only a version 1 bundle (in `missingUserIds` before); and `UserSummary.encryptionKey` (`EncryptionKeyStatus`: None 0, Outdated 1, Current 2) in place of `hasEncryptionKey`. No schema migration |
 | 44 | Lost video fragments asked for again (#223) and the relay's drops told to the sender (#232, both in [Video](#video-protocol-36)): the channel 3 datagram kind `VIDEO_DATAGRAM_KIND_NACK` (`0x03`, client to server) carrying a `VideoNack`, the fragment flag `RESENT` (16), `fragmentsReceived` and `fragmentsLost` in `ClientVideoReceiverReport`, and `ServerVideoDrops` (wire value 249) with `VideoDropReason`. No schema migration |
 | 45 | Deleting other people's room messages as a permission (#154): `ServerPermission.ManageMessages` (9, [assignable](#roles-and-server-permissions-protocol-23)) and `RoomPermission.ManageMessages` (7, [for roles only](#room-permissions-and-role-rooms-protocol-24)); a [moderation delete](#editing-and-deleting-messages-protocol-30) is an admin's or a holder's. No new message type and no schema migration |
-| 46 | The answer to a sign-in is sealed (#290 step 1, [above](#what-a-sign-in-shows-protocol-46)): `ServerAuthSuccess`, `ServerRegistrationRequired`, `ServerAuthFailure` and `ServerProtocolError` are sent sealed as soon as the session has keys, so the answer is packet 0 of the server's control counter, and clients neither accept an unencrypted answer nor believe an unencrypted refusal; "Unsupported protocol version" no longer stops a client, which tries again every half minute. No payload, message type or schema migration changed. A version refusal still comes before any keys and is readable in both directions |
+| 46 | The answer to a sign-in is sealed (#290 step 1, [above](#what-a-sign-in-shows-protocol-56)): `ServerAuthSuccess`, `ServerRegistrationRequired`, `ServerAuthFailure` and `ServerProtocolError` are sent sealed as soon as the session has keys, so the answer is packet 0 of the server's control counter, and clients neither accept an unencrypted answer nor believe an unencrypted refusal; "Unsupported protocol version" no longer stops a client, which tries again every half minute. No payload, message type or schema migration changed. A version refusal still comes before any keys and is readable in both directions |
 | 47 | Role hierarchy (#113, [below](#role-hierarchy-and-moderation-log-protocol-47)): `RoleSummary.position` is the role's rank, `ServerPermission` ManageRoles 4, KickMembers 6, BanMembers 7 and RenameMembers 8 can be given to roles, `ClientAdminMoveRole` (`AdminAction.MoveRole` 14; `ClientAdminSaveRole` lost `position`), `ClientAdminListModerationLog`/`ServerAdminModerationLog` and `ClientAdminListBans`/`ServerAdminBans` (wire values 250 to 254), with schema migration 25 |
 | 48 | Reporting a message to those who moderate, with the sender's signature as proof (#267, [below](#message-reports-protocol-48)): `ClientReportMessage`, `ServerMessageReportResult`, `ClientListMessageReports`, `ServerMessageReports`, `ClientCloseMessageReport` and `ServerMessageReportChanged` (wire values 255 to 260), with schema migration 26 (`message_reports`, `message_report_files`) |
 | 49 | Named encryption keys (#85, forward secrecy package F0, [below](#named-keys-and-envelope-version-3-protocol-49)): every new envelope is version 3, whose wraps name the encryption key they were made for, whose signed core holds a hash tree root over the wraps instead of a directory, and a commitment to the message key; every new sealed room message is version 2, with the same commitment. The server refuses an envelope with a wrap for an outdated key with `ServerSealRefused{clientMessageId, roomId, epoch, chainId, userIds}` (wire value 261), and the client seals again. `RoomKeyEnvelope` and `ServerVoiceKeyPayload` gain `wrapPosition` and `wrapPath`. Changing an encryption key is limited per account. Schema migration 27. Stored version 1 and 2 envelopes and version 1 room messages keep opening |
@@ -232,6 +291,7 @@ version below therefore needs clients and servers rebuilt together.
 | 53 | [Message sync](#message-sync-protocol-53) (#85): `ClientSyncMessages`, `ServerSyncedMessages`, `ClientFetchChangedDirects`, `ServerChangedDirects` and `ClientSyncMarks` (269 to 273); `change` on live messages, edits and deletes, `RoomSummary.lastChangeId`, `ServerAuthSuccess.historyId`, `ServerRoomKeys.upTo`, `omitSealed` on the history requests and `sealedOmitted` on their rows (schema migration 31) |
 | 54 | [Messages from several devices](#messages-from-several-devices-protocol-54) (#86): `signer` (`MessageSigner`: the signing device's tag and the device lists it knew) beside every signature of a message, an edit, an author's delete and a report, which are now made by the device; `leftOutKeys` on `ClientSealedDirectMessage` and `ClientEditDirectMessage`; `ownWrap` wherever an encrypted direct message or its edit goes to a client, which gets the core and its own wrap; `ClientHeldKeys` (274). `ServerSealRefused` also comes when a device has no wrap (schema migration 34) |
 | 55 | [Rooms and voice with several devices](#rooms-and-voice-with-several-devices-protocol-55) (#86): member log entries of format 2, which a device signs, and the server's `SetDevices`; `lists` in `ServerRoomLog`; `logHash`, `deviceKey`, `signer` and `leafHashes` in `ClientRoomKeyEnvelope`, `logHash`, `signer` and `leafHashes` in `ClientVoiceKey`, the first three or two of them in what the server passes on; `ServerRoomKeyRequest.deviceKey`; `ClientEnvelopeWraps` (275) for large key envelopes; up to 500 wraps (schema migration 35). Stored entries and envelopes stay as they are |
+| 56 | [A sign-in that names nobody](#the-handshake-protocol-56) (#290 step 2, transport v6): `ClientAuthRequest` is only `sealedIdentity`, 528 bytes, with `ClientIdentityPayload{nickname, clientDeviceKey, claims}` and the device's signature inside; `ClientHello` lost `nickname` and `clientDeviceKey`; `ServerAuthChallenge` (16) is retired; new labels and layouts for both signatures and all keys; answers to a sign-in are padded to 2048 bytes or a doubling of it. No schema migration |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -1068,7 +1128,7 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   a payload nor a message type changed). A room's, a role's and an admin's new name for an account
   that has characters that do not show, or spaces that do not show for what they are, is refused
   with a `ServerProtocolError` that says which (`common.nameProblem`). The nickname of a
-  `ClientHello` is taken as sent, since the handshake's signatures cover it, and cleaned before it
+  sign-in is taken as sent, since the device's signature covers it, and cleaned before it
   is stored (`common.nameCleaned`): `ServerAuthSuccess.nickname` is the account's name. It has at
   least 2 characters (3 before migration 32) and at most 32 bytes (`common.nicknameIsValid`); a
   sign-in whose cleaned name is shorter counts as one without a name, which keeps the name of an
@@ -1232,8 +1292,8 @@ D7-D19). The rules in user terms are in
 [rooms-and-accounts.md](rooms-and-accounts.md#registration), and `dev/registration-proof.sh`
 (`./dev.sh live --registration`, part of CI) proves them end to end.
 
-- **Handshake (D12, D13).** `ClientHello` → `ServerHello` + `ServerAuthChallenge` →
-  `ClientAuthRequest{sessionID, signature, registering}` as before. The server activates its
+- **Handshake (D12, D13).** `ClientHello` → `ServerHello` → `ClientAuthRequest`, whose claims say
+  `registering`, as in [every sign-in](#the-handshake-protocol-56). The server activates its
   transport, then runs the identity statement. A key that owns an account signs in with
   `ServerAuthSuccess` whatever the mode and `registering` say. A key without one gets an
   account at once only when the server is Open and `registering` is false, the key has an
@@ -1241,14 +1301,14 @@ D7-D19). The rules in user terms are in
   in every mode). Otherwise the answer is
   `ServerRegistrationRequired{mode, status, message}` (`status`: None 0, Pending 1, Declined 3
   with the approver's reason in `message`), sealed like every answer to a sign-in since
-  protocol 46 ([above](#what-a-sign-in-shows-protocol-46); before that it was plaintext), and it
-  leaves the client's keys active exactly as `ServerAuthSuccess` does. Only `registering` in
-  `ClientAuthRequest` stays readable. The session is then registering: the server accepts only
+  protocol 46 ([above](#what-a-sign-in-shows-protocol-56); before that it was plaintext), and it
+  leaves the client's keys active exactly as `ServerAuthSuccess` does. `registering` itself is
+  sealed since protocol 56. The session is then registering: the server accepts only
   encrypted `ClientRegister` and `Ping` (a keepalive it never answers); anything else ends the
   session with a sealed `ServerProtocolError`, and a plaintext `ClientRegister` is refused. The
   invite code never travels in plaintext.
-- **`ClientRegister{inviteCode, reason}`** (sealed; the name is the `ClientHello` nickname,
-  cleaned): `inviteCode` at most 64 bytes, read by `common.parseInviteCode` (spaces and dashes
+- **`ClientRegister{inviteCode, reason}`** (sealed; the name is the one the session signed in
+  with, cleaned): `inviteCode` at most 64 bytes, read by `common.parseInviteCode` (spaces and dashes
   ignored, either case, O for 0, I and L for 1); empty only on an Open server, which then creates a
   plain account. `reason` 0..500 characters, needed (1..) when the code needs approval; clients
   leave that check to the server, since only it knows whether the code skips approval. One at a
@@ -1523,9 +1583,9 @@ constant decides it (`DEVICE_LISTS_ENABLED` in `server/database_devices.odin`). 
 that needs a list works only in a server built with `-define:HAYCHAT_TEST_DEVICE_LISTS=true`, which
 is for tests.
 
-**Signing in.** `ClientHello.clientDeviceKey` is the device's key, and it signs `ClientAuthRequest`,
-whose `claims` name the account. `registering` is as before protocol 50. `renameAccount` asks the
-server to give the account the name in `ClientHello`. Without it, an account that has a name keeps
+**Signing in.** `ClientIdentityPayload.clientDeviceKey` (until protocol 55 in `ClientHello`) is the
+device's key. It signs the identity, whose `claims` name the account. `registering` is as before
+protocol 50. `renameAccount` asks the server to give the account the identity's `nickname`. Without it, an account that has a name keeps
 it, and `ServerAuthSuccess.nickname` says which one that is. So two devices with different display
 names no longer rename the account back and forth. A client sets it when the user has changed the
 name on that device since the last sign-in; one that is the account's only device may always set it.

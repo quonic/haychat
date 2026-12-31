@@ -175,6 +175,13 @@ What does not work yet:
   which the server logs only at the debug level. A ban or a name in use is always reported
   encrypted, with its own text.
 
+- **What others on the network see.** That you connect to this server, when, and how much you send;
+  not your name, not your key and not what the server answers. The first time you connect to a
+  server the client does not know its key yet, so it tells whoever answers who you are. Someone who
+  controls the network at that moment can pose as the server and learn your name and your public
+  key. An [invite link](#invite-links) carries the server's key and rules that out. From then on
+  the client says who you are only to a server with the key it knows.
+
 **Failures that stop retrying.** Some causes cannot fix themselves, so the client stops and says
 what to do:
 
@@ -182,7 +189,8 @@ what to do:
   choose another name in Settings, or one for that server only in its Server settings (**Open
   settings** in the banner goes to the one the server uses).
 - The server's identity key does not match the pinned one (expected after a server reset or
-  reinstall): **Trust the new key** replaces the pin, saves the config, and reconnects.
+  reinstall): **Trust the new key** replaces the pin, saves the config, and reconnects. Until you
+  press it, the client has not told that server who you are.
 - The display name is too short or too long, or the identity key in the config is corrupt.
 - The account was kicked or banned: the banner says **Kicked** or **Banned** with the reason,
   and **Retry now** connects again (after a kick, or once the ban is lifted).

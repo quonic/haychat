@@ -376,7 +376,7 @@ ADDRESS: ...`).
 Every other refusal from before a connection is encrypted is logged at every level, once per
 connection: `[Main] Refused a sign-in on peer N before it had keys: REASON`, for example
 `Unsupported protocol version` for a client that has to be updated. Clients cannot show most of
-these reasons ([protocol.md](protocol.md#what-a-sign-in-shows-protocol-46)).
+these reasons ([protocol.md](protocol.md#what-a-sign-in-shows-protocol-56)).
 
 ### Retired Variables
 
