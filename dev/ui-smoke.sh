@@ -1762,7 +1762,7 @@ click-id rail-settings
 wait-text "# $lost_room" 5000
 click "# $lost_room"
 wait-id 5000 room-lost 2
-wait-text "This computer writes nothing here yet. What you send waits." 5000
+wait-text "What you send here waits for now." 5000
 wait 700
 screenshot $screenshot_dir/87d-lost-strip.bmp
 click-id room-lost 2

@@ -59,7 +59,7 @@ RoomView :: struct {
 
 ROOM_VOICE_ONLY_NOTE :: "This room is voice only"
 // Why is above the messages (viewRoomLostStrip) or in the status line.
-ROOM_WAITS_PLACEHOLDER :: "This computer writes nothing here yet. What you send waits."
+ROOM_WAITS_PLACEHOLDER :: "What you send here waits for now."
 
 // Builds the selected room's view without creating caches. Lines borrow message content from
 // the room cache, so the result is only valid until State next changes.
