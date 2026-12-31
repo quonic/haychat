@@ -46,6 +46,10 @@ HeadlessDeviceStatusJSON :: struct {
 	choosing:      bool, // It asks which of five computers is not used any more
 	olderKeys:     int, // Encryption keys that only open what was sent to them
 	encryptionKey: string,
+	hasPassphrase: bool, // The account has one, as far as this computer knows
+	isLocked:      bool, // The account's key is here only behind it
+	lockedAt:      u64, // When it was set
+	notice:        string, // What the window would say now (OwnDeviceNoticeKind)
 }
 
 // One of the account's computers that said something of a contact (KeyPinSource).
@@ -156,12 +160,83 @@ headlessCommandDeviceStatus :: proc(harness: ^HeadlessHarness, command: ^Headles
 			choosing = state.ownDevices.choosing,
 			olderKeys = len(state.config.older_encryption_keys),
 			encryptionKey = state.config.encryption_public_key,
+			hasPassphrase = Config_hasPassphrase(state.config),
+			isLocked = Config_isLocked(state.config),
+			lockedAt = LockedAccountKey_lockedAt(state.config.lockedKey),
+			notice = fmt.tprint(State_ownDeviceNotice(state).kind),
 		},
 	)
 }
 
+// ── The passphrase ───────────────────────────────────────────────
+
+headlessCommandDevicePassphrase :: proc(
+	harness: ^HeadlessHarness,
+	command: ^HeadlessParsedCommand,
+) {
+	common.wipeAndDeleteString(&harness.accountPassphrase)
+	harness.accountPassphrase = strings.clone(command.args[0])
+	headlessWriteDeviceChange(harness, command, .Done)
+}
+
+headlessCommandDeviceLock :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
+	passphrase := command.args[0]
+	problem := keyBackupErrorText(keyBackupCheckPassphrase(passphrase))
+	if len(problem) == 0 {
+		problem = headlessUseAccountKey(harness, .Protect, newPassphrase = passphrase)
+	}
+	if len(problem) > 0 {
+		headlessWriteError(harness, command.name, problem)
+		return
+	}
+	headlessWriteDeviceChange(harness, command, .Done)
+}
+
+// What the window does once the passphrase was typed (passphrase_window.odin), on this thread: a
+// script waits for the answer anyway. Uses up the one from device-passphrase. problem is static.
+headlessUseAccountKey :: proc(
+	harness: ^HeadlessHarness,
+	use: AccountKeyUse,
+	device := common.DevicePublicKeyBytes{},
+	newPassphrase := "",
+) -> (
+	problem: string,
+) {
+	state := &harness.state
+	if refusal := State_newPassphraseRefusal(state);
+	   len(refusal) > 0 && len(newPassphrase) > 0 {
+		return refusal
+	}
+	if Config_hasPassphrase(state.config) && len(harness.accountPassphrase) == 0 {
+		return deviceChangeText(.Locked)
+	}
+	job := State_newAccountKeyJob(state, harness.accountPassphrase, newPassphrase)
+	defer accountKeyJobFree(job)
+	common.wipeAndDeleteString(&harness.accountPassphrase)
+	job.use, job.device = use, device
+	accountKeyJobWork(job)
+	_, problem = State_finishAccountKeyJob(state, job)
+	return problem
+}
+
+// ── The devices ──────────────────────────────────────────────────
+
 headlessCommandDeviceAdd :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
-	key, errorText := State_writeCopyAsDevice(&harness.state, command.args[0])
+	state := &harness.state
+	if !Config_canSignLists(state.config) {
+		// The copy is written with the key open, which the harness alone does.
+		job := State_newAccountKeyJob(state, harness.accountPassphrase)
+		defer accountKeyJobFree(job)
+		common.wipeAndDeleteString(&harness.accountPassphrase)
+		accountKeyJobWork(job)
+		if job.err != .None {
+			headlessWriteError(harness, command.name, deviceChangeText(.Locked))
+			return
+		}
+		Config_openAccountKey(&state.config, &job.privateKey)
+	}
+	defer Config_closeAccountKey(&state.config)
+	key, errorText := State_writeCopyAsDevice(state, command.args[0])
 	if len(errorText) > 0 {
 		headlessWriteError(harness, command.name, errorText)
 		return
@@ -197,6 +272,7 @@ State_writeCopyAsDevice :: proc(
 	deviceKey, _ = Config_deviceKey(copied)
 	Config_knowDevice(&copied, deviceKey)
 	if os.make_directory_all(dir) != nil ||
+	   (copied.lockedKey != {} && !accountFileSave(dir, copied)) ||
 	   !writeConfigFile(fmt.tprintf("%s/config.json", dir), copied, {.Flush}) {
 		return {}, "the profile cannot be written"
 	}
@@ -235,7 +311,11 @@ headlessCommandDeviceRemove :: proc(harness: ^HeadlessHarness, command: ^Headles
 	state := &harness.state
 	key, errorText := headlessFindDevice(state, command.args[0])
 	if len(errorText) == 0 {
-		errorText = deviceChangeText(State_removeDevice(state, key))
+		change := State_removeDevice(state, key)
+		errorText = deviceChangeText(change)
+		if change == .Locked {
+			errorText = headlessUseAccountKey(harness, .Remove, key)
+		}
 	}
 	if len(errorText) > 0 {
 		headlessWriteError(harness, command.name, errorText)
@@ -258,7 +338,19 @@ headlessCommandDeviceBecome :: proc(harness: ^HeadlessHarness, command: ^Headles
 		}
 		append(&removed, key)
 	}
-	headlessWriteDeviceChange(harness, command, State_becomeDevice(state, removed[:]))
+	change := State_becomeDevice(state, removed[:])
+	if change == .Locked {
+		if len(removed) > 0 {
+			state.devices.chosen = removed[0]
+		}
+		use := len(removed) > 0 ? AccountKeyUse.Replace : .AddAgain
+		if problem := headlessUseAccountKey(harness, use); len(problem) > 0 {
+			headlessWriteError(harness, command.name, problem)
+			return
+		}
+		change = .Done
+	}
+	headlessWriteDeviceChange(harness, command, change)
 }
 
 headlessCommandDeviceCopy :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
@@ -272,7 +364,15 @@ headlessCommandDeviceCopy :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 		headlessWriteError(harness, command.name, "nothing is asked")
 		return
 	}
-	headlessWriteDeviceChange(harness, command, State_answerCopyQuestion(state, isCopied))
+	change := State_answerCopyQuestion(state, isCopied)
+	if change == .Locked {
+		if problem := headlessUseAccountKey(harness, .BecomeDevice); len(problem) > 0 {
+			headlessWriteError(harness, command.name, problem)
+			return
+		}
+		change = .Done
+	}
+	headlessWriteDeviceChange(harness, command, change)
 }
 
 headlessCommandDeviceName :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {

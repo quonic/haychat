@@ -17,6 +17,7 @@ import "core:strings"
 // - The heads of the encrypted rooms' member logs that this computer has checked.
 // - The names that the user gave to devices here. Those that other computers told are theirs to
 //   pass on (ConfigToldName).
+// - The account key behind the passphrase, once this computer has it in no other form.
 
 // How long after a change the key stores are looked through. A sign-in and a page of keys change
 // many contacts one after the other. Every computer in a room checks the same new entry, and the
@@ -52,6 +53,30 @@ State_ownFactsTick :: proc(state: ^State) {
 	if own.headsMS != 0 && nowMS >= own.headsMS {
 		State_retellHeads(state)
 	}
+	State_retellLockedKey(state)
+}
+
+// The locked account key (account_passphrase.odin). A computer tells it only once the clear key has
+// left its config.json. So whoever gets it hears that as well (ConfigLockedKeyDevice.confirmed_at),
+// and every computer that takes a copy tells it in its turn.
+//
+// It is made from account.dat, which has it on the disk before anybody is told, and is not queued:
+// so own-messages.dat never has a second copy, which would be left there for a thief after the
+// passphrase was changed. A computer that was away gets the newest one only, as of everything.
+@(private = "file")
+State_retellLockedKey :: proc(state: ^State) {
+	own := &state.ownMessages
+	locked := Config_isLocked(state.config) ? state.config.lockedKey : LockedAccountKey{}
+	if own.knowsKey && own.lockedKey == locked {
+		return
+	}
+	own.lockedKey, own.knowsKey = locked, true
+	retelling := OwnMessages_retell(own, {.LockedAccountKey})
+	if locked != {} {
+		subject := ownDigest(.LockedAccountKey)
+		OwnMessages_tell(own, &retelling, .LockedAccountKey, subject, locked[:])
+	}
+	OwnMessages_retellEnd(state, retelling)
 }
 
 // Contacts and names. heardFrom as for OwnMessages_retellEnd.
@@ -82,6 +107,12 @@ State_retellContacts :: proc(
 		   !deviceIsListed(known.devices[:], named.deviceKey) {
 			continue
 		}
+		// A computer that has another key now is told by that, and by the name that it has since.
+		current := common.KnownDeviceLists_currentDevice(known, named.deviceKey)
+		if current != named.deviceKey && Config_ownDeviceIndex(state.config, current) >= 0 {
+			continue
+		}
+		named.deviceKey = current
 		if content := common.encodeOwnDeviceName(named, buffer[:]); content != nil {
 			subject := ownDigest(.DeviceName, named.deviceKey[:])
 			OwnMessages_tell(own, &retelling, .DeviceName, subject, content)
@@ -230,7 +261,8 @@ OWN_MESSAGES_COUNT_MAX :: 1_000_000
 State_ownMessages :: proc(state: ^State) -> (own: ^OwnMessages, ok: bool) {
 	own = &state.ownMessages
 	deviceKey := Config_deviceKey(state.config) or_return
-	if own.isLoaded && own.deviceKey == deviceKey {
+	if own.isLoaded &&
+	   (own.deviceKey == deviceKey || OwnMessages_followOwnKey(own, state, deviceKey)) {
 		return own, true
 	}
 	// The sessions go on: they are the servers' and not the file's.
@@ -245,7 +277,9 @@ State_ownMessages :: proc(state: ^State) -> (own: ^OwnMessages, ok: bool) {
 	isKnown := false
 	if data, err := os.read_entire_file_from_path(path, context.allocator);
 	   len(path) > 0 && err == nil {
-		isKnown = OwnMessages_decode(own, data) && own.deviceKey == deviceKey
+		isKnown =
+			OwnMessages_decode(own, data) &&
+			(own.deviceKey == deviceKey || OwnMessages_followOwnKey(own, state, deviceKey))
 		delete(data)
 		if !isKnown {
 			fmt.println("[Info] The account's other computers are told everything again")

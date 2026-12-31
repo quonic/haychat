@@ -21,7 +21,7 @@ importTestExport :: proc(state: ^State, path: string) {
 	export := KeyBackupMessageExport {
 		worker = State_messageCacheWorker(state),
 	}
-	err := keyBackupWriteFile(
+	err := keyBackupTestWriteFile(
 		&contents,
 		KEY_BACKUP_TEST_PASSPHRASE,
 		KEY_BACKUP_TEST_PARAMETERS,

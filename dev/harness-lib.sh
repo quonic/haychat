@@ -271,6 +271,32 @@ key_command() {
 	echo "    $client< $last_result"
 }
 
+# secret_command CLIENT COMMAND PASSPHRASE: device-lock and device-passphrase, with the passphrase left
+# out of what the script prints. Its result line is in last_result.
+secret_command() {
+	local client=$1 command=$2 passphrase=$3
+	echo "    $client> $command (passphrase)"
+	last_result=$(client_command "$client" "$command" "$passphrase") ||
+		fail "client $client: no result for $command"
+	echo "    $client< $last_result"
+}
+
+# protect_account CLIENT PASSPHRASE: the account gets its passphrase (#86), and the client has the
+# account's key only behind that. On the way it gets a key of its own and signs in again.
+protect_account() {
+	local client=$1 _
+	secret_command "$client" device-lock "$2"
+	[[ "$last_result" == '{"ok":true,'* ]] || fail "client $client set no passphrase: $last_result"
+	for _ in $(seq 1 100); do
+		last_result=$(client_command "$client" device-status) || fail "client $client: no device-status"
+		[[ "$last_result" != *'"isLocked":true'* ]] || break
+		sleep 0.1
+	done
+	[[ "$last_result" == *'"isLocked":true'* ]] ||
+		fail "client $client still has the account's key without the passphrase: $last_result"
+	expect_ok "$client" wait room_list 8000
+}
+
 expect_key_error() {
 	local why=$1 text=$2
 	[[ "$last_result" == '{"ok":false,'*"$text"* ]] || fail "$why: $last_result"

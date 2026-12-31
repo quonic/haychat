@@ -23,7 +23,7 @@ Please include:
 - the steps that show the bug, and what someone could do with it;
 - the log lines that matter, and a proof of concept if you have one.
 
-Never send a private key or other people's messages: no `config.json`, no
+Never send a private key or other people's messages: no `config.json`, no `account.dat`, no
 `server_identity.json`, no backup and no database dump. Take passwords and invite codes out of
 logs first. Test on your own server and with your own accounts, not on a server other people
 use.
@@ -105,7 +105,13 @@ described here is one.
   photos, videos and documents, go out with everything in them, and so do file names.
 - **A stolen `config.json` opens everything.** Whoever has it can sign in as that person and
   read every encrypted message that person can read, old and new
-  ([#85](https://git.spyingwind.com/quonic/haychat/issues/85)).
+  ([#85](https://git.spyingwind.com/quonic/haychat/issues/85)). In an account with a
+  passphrase, removing that computer on another one ends the signing in and the new messages, and
+  whoever has the file cannot add a computer of their own. They can try passphrases on the
+  `account.dat` beside it. That holds only when HayChat has signed in on that computer since the
+  passphrase was set: until then the file still has the account's key, and so have older copies of
+  it, such as a backup of the disk. With the key, as without a passphrase, the account is theirs for
+  good.
 - **Members can let others in.** The people who may add members to an encrypted room can add
   whomever they like. Every addition shows in the room.
 - **Reporting a message hands it over.** When a reader reports an encrypted message, the server

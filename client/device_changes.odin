@@ -46,6 +46,7 @@ DeviceChange :: enum u8 {
 	TooManyEver, // The account has had 64
 	LastDevice,
 	NotPossible, // Not a device of the account, or no key could be made
+	Locked, // It needs the account's passphrase (account_passphrase.odin)
 }
 
 deviceChangeOf :: proc(err: common.DeviceListError) -> DeviceChange {
@@ -79,6 +80,8 @@ deviceChangeText :: proc(change: DeviceChange) -> string {
 		return "This is the only computer of your account, so it cannot be removed."
 	case .NotPossible:
 		return "That did not work. Start HayChat again and try once more."
+	case .Locked:
+		return "This needs your account's passphrase."
 	}
 	return ""
 }
@@ -90,10 +93,19 @@ deviceNow :: proc() -> u64 {
 // Saves next, a changed copy of the config, and then uses its devices and keys. next then has the
 // old ones, for Config_deinit. False, and nothing has changed, when it cannot be saved.
 State_changeDevices :: proc(state: ^State, next: ^Config) -> bool {
-	if (state.persistConfig || state.persistDevices) && !saveConfig(next^) {
+	if State_keepsProfile(state) && !saveConfig(next^) {
 		return false
 	}
 	Config_swapDevices(&state.config, next)
+	State_followAccountFile(state)
+	if state.config.account_key_successor != next.account_key_successor {
+		// If the client ends before that is written, it is done again when the stores are read.
+		for &e2ee in state.e2ee {
+			e2ee.saveDue ||=
+				KeyStore_sourcesFollow(&e2ee.store, State_ownDeviceLists(state)) &&
+				e2ee.store.writable
+		}
+	}
 	State_ownFactsChanged(state)
 	ClientNetworkWorker_lock(state.networkWorker)
 	defer ClientNetworkWorker_unlock(state.networkWorker)
@@ -306,6 +318,10 @@ State_becomeDevice :: proc(
 	removed: []common.DevicePublicKeyBytes = nil,
 	byItself := false,
 ) -> DeviceChange {
+	if !Config_canSignLists(state.config) {
+		// Which one goes comes before the passphrase.
+		return len(removed) == 0 && Config_isFull(state.config) ? .TooManyActive : .Locked
+	}
 	next := Config_clone(state.config)
 	defer Config_deinit(&next)
 	if err := Config_becomeDevice(&next, deviceNow(), removed); err != .None {
@@ -314,6 +330,8 @@ State_becomeDevice :: proc(
 	}
 	before, hadKey := Config_deviceKey(state.config)
 	if hadKey {
+		// The first computer may have another key by now than the one that this copy has of it.
+		before = Config_currentDevice(state.config, before)
 		Config_namesCameFrom(&next, before, ownNowMS())
 	}
 	if !byItself {
@@ -324,6 +342,13 @@ State_becomeDevice :: proc(
 		return .NotSaved
 	}
 	fmt.println("[Info] This computer is a device of its own now")
+	State_deviceKeyChanged(state)
+	return .Done
+}
+
+// This computer has another key to sign with: what was asked about the old one is over, and every
+// server gets the new one with a new session.
+State_deviceKeyChanged :: proc(state: ^State) {
 	for &e2ee in state.e2ee {
 		e2ee.ownKeyOutdated = false
 	}
@@ -331,7 +356,6 @@ State_becomeDevice :: proc(
 	state.ownDevices.choosing = false
 	State_roomChainsDeviceChanged(state)
 	State_reconfigureNetwork(state)
-	return .Done
 }
 
 // Takes one of the account's other devices off its list (section 12). This one gets a new
@@ -343,11 +367,24 @@ State_removeDevice :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes
 	}
 	next := Config_clone(state.config)
 	defer Config_deinit(&next)
-	err := Config_removeDevice(&next, deviceKey, deviceNow())
-	if err != .None && err != .AlreadyRemoved {
+	removal := ""
+	if !Config_canSignLists(state.config) {
+		// Signed when the user said that the computer is gone.
+		removal = Config_signedRemoval(state.config, deviceKey)
+	}
+	err := common.DeviceListError.None
+	if len(removal) > 0 {
+		if err = Config_takeRemoval(&next, removal, deviceNow()); err != .None {
+			return .Locked
+		}
+	} else if err = Config_removeDevice(&next, deviceKey, deviceNow());
+	   err != .None && err != .AlreadyRemoved {
+		if err == .BadSigningKey && !Config_canSignLists(state.config) {
+			return .Locked
+		}
 		return deviceChangeOf(err)
 	}
-	Config_setDeviceGone(&next, deviceKey, false)
+	Config_goneIsDone(&next, deviceKey)
 	if !State_changeDevices(state, &next) {
 		return .NotSaved
 	}
@@ -361,29 +398,39 @@ State_removeDevice :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes
 // signed in for has not come yet. The servers hand it out after the removal too.
 OWN_DEVICE_GONE_PATIENCE_MS :: 10 * 60 * 1000
 
-// Makes a copy that waited for a place a device of its own once there is one. Removes the
-// computers that the user said are gone when they restored a backup (section 10.4), once this one
-// has what was sent to them. So their own messages are here, without a mark, before anybody calls
-// them a removed computer's.
+// Makes a copy that waited for a place a device of its own once there is one, takes the account key
+// away once it is locked, and removes the computers that are gone.
 State_ownDevicesTick :: proc(state: ^State) -> (changed: bool) {
-	if state.ownDevices.choosing && !Config_isFull(state.config) {
-		// Somebody made room for this copy on another computer.
+	if state.ownDevices.choosing &&
+	   !Config_isFull(state.config) &&
+	   Config_canSignLists(state.config) {
+		// Somebody made room for this copy on another computer. With a passphrase the user is
+		// asked (OwnDeviceNoticeKind.PlaceFree).
 		state.ownDevices.choosing = false
 		State_copyBecomesDevice(state)
 		changed = true
 	}
-	gone: Maybe(common.DevicePublicKeyBytes)
-	for device in state.config.own_devices {
-		deviceKey: common.DevicePublicKeyBytes
-		if device.gone && common.decodeHexIntoBuffer(device.device_key, deviceKey[:]) {
-			gone = deviceKey
-			break
-		}
+	if State_accountKeyWasLeft(state) && !state.ownDevices.choosing {
+		// A copy of the profile from before the account had its passphrase, which was away since
+		// (section 10.3): the account key that it signs in with is no computer's any more.
+		fmt.println("[Info] The account has a passphrase now: this copy gets a key of its own")
+		changed |= State_copyBecomesDevice(state) || state.ownDevices.choosing
 	}
+	changed |= State_accountLockTick(state)
+	changed |= State_removeGoneTick(state)
+	return
+}
+
+// Removes the computers that the user said are gone when they restored a backup (section 10.4),
+// once this one has what was sent to them. So their own messages are here, without a mark, before
+// anybody calls them a removed computer's. The mark is kept until the computer is off the list: in
+// a locked account that can take until the user gives the passphrase (OwnDeviceNoticeKind.Gone).
+@(private = "file")
+State_removeGoneTick :: proc(state: ^State) -> (changed: bool) {
 	nowMS := State_e2eeNowMS(state)
-	deviceKey, isGone := gone.?
+	deviceKey, isGone := State_goneDevice(state, needsPassphrase = false)
 	if !isGone || nowMS < state.ownDevices.goneDueMS {
-		return
+		return false
 	}
 	isSignedIn, isComplete := false, true
 	for server in state.config.servers {
@@ -394,6 +441,8 @@ State_ownDevicesTick :: proc(state: ^State) -> (changed: bool) {
 		serverSync := State_messageSync(state, server.id)
 		isComplete &&=
 			serverSync == nil || !serverSync.isOn || ServerMessageSync_isComplete(serverSync)
+		// Lists that this computer does not have yet may say that the gone one has another key.
+		isComplete &&= !State_e2eeServer(state, server.id).ownListsDiffer
 	}
 	own := &state.ownDevices
 	if !isSignedIn {
@@ -407,19 +456,100 @@ State_ownDevicesTick :: proc(state: ^State) -> (changed: bool) {
 		return false
 	}
 	own.goneDueMS = nowMS + DEVICE_CHANGE_RETRY_MS
-	#partial switch State_removeDevice(state, deviceKey) {
-	case .NotSaved, .Done:
+	change := State_removeDevice(state, deviceKey)
+	if change == .Done || change == .NotSaved {
 		return true
 	}
-	// It cannot be removed: it stays as it is.
+	known := State_ownDeviceLists(state)
+	if _, active := common.deviceStatus(known.accountKey, known.devices[:], deviceKey); active {
+		fmt.println("[Warning] A computer that is not used any more cannot be removed yet:", change)
+		return false
+	}
+	// It is on no list that is here, so there is nothing to remove.
 	next := Config_clone(state.config)
 	defer Config_deinit(&next)
-	Config_setDeviceGone(&next, deviceKey, false)
+	Config_goneIsDone(&next, deviceKey)
 	return State_changeDevices(state, &next)
 }
 
-// The user knows of the device, or calls it name from now on. The account's other computers are
-// told the name (own_messages.odin).
+// A computer that the user said is gone and that is still to be dealt with: the key that it has now
+// (common.KnownDeviceLists_currentDevice). Either one that cannot be removed before the user gives
+// the passphrase, because its removal was not signed while the account key was here, or another.
+State_goneDevice :: proc(
+	state: ^State,
+	needsPassphrase: bool,
+) -> (
+	deviceKey: common.DevicePublicKeyBytes,
+	found: bool,
+) {
+	for device in state.config.own_devices {
+		marked: common.DevicePublicKeyBytes
+		if !device.gone || !common.decodeHexIntoBuffer(device.device_key, marked[:]) {
+			continue
+		}
+		known := State_ownDeviceLists(state)
+		current := common.KnownDeviceLists_currentDevice(known, marked)
+		_, active := common.deviceStatus(known.accountKey, known.devices[:], current)
+		waits :=
+			active &&
+			!Config_canSignLists(state.config) &&
+			len(Config_signedRemoval(state.config, current)) == 0
+		if waits == needsPassphrase {
+			return current, true
+		}
+	}
+	return {}, false
+}
+
+// Whether the user said that the computer that goes by deviceKey now is gone, and it is going to
+// be removed.
+State_deviceIsGone :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) -> bool {
+	for device in state.config.own_devices {
+		marked: common.DevicePublicKeyBytes
+		if device.gone &&
+		   common.decodeHexIntoBuffer(device.device_key, marked[:]) &&
+		   common.KnownDeviceLists_currentDevice(State_ownDeviceLists(state), marked) ==
+			   deviceKey {
+			return true
+		}
+	}
+	return false
+}
+
+// Signs the removal of the computers that are gone, with the account key that the user has just
+// opened. They go when it is their time (State_removeGoneTick).
+State_signGoneRemovals :: proc(state: ^State) -> DeviceChange {
+	next := Config_clone(state.config)
+	defer Config_deinit(&next)
+	if !Config_signRemovals(&next, deviceNow()) {
+		return .NotPossible
+	}
+	if !State_changeDevices(state, &next) {
+		return .NotSaved
+	}
+	state.ownDevices.goneDueMS = 0
+	return .Done
+}
+
+// Whether this computer goes by the account key while the account's lists say that another device
+// has taken its place.
+State_accountKeyWasLeft :: proc(state: ^State) -> bool {
+	if state.config.device.isSet || !Config_canSignLists(state.config) {
+		return false
+	}
+	known := State_ownDeviceLists(state)
+	return common.accountKeyWasReplaced(known.accountKey, known.devices[:])
+}
+
+// The user knows of the device.
+State_knowDevice :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) -> bool {
+	next := Config_clone(state.config)
+	defer Config_deinit(&next)
+	return !Config_knowDevice(&next, deviceKey) || State_changeDevices(state, &next)
+}
+
+// The user calls the device name from now on. The account's other computers are told the name
+// (own_messages.odin).
 State_nameDevice :: proc(
 	state: ^State,
 	deviceKey: common.DevicePublicKeyBytes,
@@ -674,13 +804,16 @@ State_deviceRefused :: proc(state: ^State, event: ^ClientTransportRuntimeEvent) 
 // The account's lists in this profile, checked. Borrowed, until the config's lists change.
 State_ownDeviceLists :: proc(state: ^State) -> ^common.KnownDeviceLists {
 	own := &state.ownDevices
-	if own.isLoaded && slice.equal(own.source[:], state.config.device_lists[:]) {
+	if own.isLoaded &&
+	   own.successor == state.config.account_key_successor &&
+	   slice.equal(own.source[:], state.config.device_lists[:]) {
 		return &own.known
 	}
 	OwnDevices_forgetLists(own)
 	for list in state.config.device_lists {
 		append(&own.source, strings.clone(list))
 	}
+	own.successor = strings.clone(state.config.account_key_successor)
 	own.known, _ = Config_deviceLists(state.config)
 	own.isLoaded = true
 	return &own.known
@@ -691,6 +824,7 @@ OwnDevices :: struct {
 	// The config's lists, checked, and the texts they were made from (State_ownDeviceLists).
 	known:        common.KnownDeviceLists,
 	source:       [dynamic]string,
+	successor:    string,
 	isLoaded:     bool,
 	// Is HayChat also running on another computer with a copy of this profile? About a sign-in to
 	// this server, 0 without a question; and the number that No confirms, if that is why.
@@ -710,6 +844,8 @@ OwnDevices_forgetLists :: proc(own: ^OwnDevices) {
 	}
 	delete(own.source)
 	own.source = nil
+	delete(own.successor)
+	own.successor = ""
 	own.isLoaded = false
 }
 

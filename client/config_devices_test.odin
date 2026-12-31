@@ -317,6 +317,65 @@ testWhoNamedTheComputers :: proc(t: ^testing.T) {
 	testing.expect_value(t, config.own_devices[0].name, "Mine")
 }
 
+// The first computer gets a key of its own with the account's passphrase, and the others go on
+// calling it what they called it: by the name from here and by those that were told, and what it
+// said is its word by the new key. The name that the user gave is as old as before.
+@(test)
+testNamesFollowTheFirstComputersKey :: proc(t: ^testing.T) {
+	first := listedConfig()
+	defer Config_deinit(&first)
+	account, _ := Config_deviceKey(first)
+	laptop := Config_clone(first)
+	defer Config_deinit(&laptop)
+	assert(Config_becomeDevice(&laptop, NOW) == .None, "expected a device")
+	learnt(&first, ..Config_deviceListBytes(laptop)[:])
+	phone := testDevice().key
+	clear(&laptop.own_devices)
+	Config_nameDevice(&laptop, account, "Desktop", 3)
+	Config_learnDeviceName(&laptop, account, phone, "Old PC", 4, 4)
+	Config_learnDeviceName(&laptop, phone, account, "Phone", 5, 5)
+
+	assert(Config_leaveAccountKey(&first, NOW + 1) == .None, "expected a key of its own")
+	desktop, _ := Config_deviceKey(first)
+	learnt(&laptop, ..Config_deviceListBytes(first)[:])
+	expectNamed :: proc(
+		t: ^testing.T,
+		config: Config,
+		device: common.DevicePublicKeyBytes,
+		name: string,
+		by: Maybe(common.DevicePublicKeyBytes),
+		loc := #caller_location,
+	) {
+		title, from := Config_deviceNameFrom(config, device)
+		testing.expect_value(t, title, name, loc = loc)
+		testing.expect_value(t, from, by, loc = loc)
+	}
+	expectNamed(t, laptop, desktop, "Desktop", nil)
+	expectNamed(t, laptop, phone, "Phone", desktop)
+	testing.expect_value(t, len(laptop.told_device_names), 2)
+
+	// What still comes by the old key is the same computer's.
+	testing.expect(t, Config_learnDeviceName(&laptop, phone, account, "Tablet", 6, 6), "a rename")
+	testing.expect(t, Config_learnDeviceName(&laptop, account, phone, "Tower", 7, 7), "another")
+	testing.expect_value(t, len(laptop.told_device_names), 2)
+	expectNamed(t, laptop, phone, "Tablet", desktop)
+
+	// "It was me" gives no new name. After another one, or none, the old one does not come back.
+	testing.expect(t, Config_knowDevice(&laptop, desktop), "expected it new")
+	index := Config_ownDeviceIndex(laptop, desktop)
+	testing.expect_value(t, laptop.own_devices[index].name, "Desktop")
+	testing.expect_value(t, laptop.own_devices[index].named_at, 3)
+	Config_nameDevice(&laptop, desktop, "", 8)
+	expectNamed(t, laptop, desktop, "Tower", phone)
+
+	// A copy of its folder from before that becomes a device has the names from it, by its new key.
+	copied := Config_clone(laptop)
+	defer Config_deinit(&copied)
+	Config_nameDevice(&copied, phone, "Pocket", 9)
+	Config_namesCameFrom(&copied, account, 10)
+	expectNamed(t, copied, phone, "Pocket", desktop)
+}
+
 // A file with something in it that is not a key or not this account's is refused: a client without
 // it would be another computer, or forget a removed one.
 @(test)
@@ -448,14 +507,14 @@ testTheFirstStartOfAnOlderProfile :: proc(t: ^testing.T) {
 testKeyBackupsAreNoted :: proc(t: ^testing.T) {
 	config: Config
 	defer Config_deinit(&config)
-	Config_noteKeyBackup(&config, "a.hckeys", 1)
-	Config_noteKeyBackup(&config, "b.hckeys", 2)
-	Config_noteKeyBackup(&config, "a.hckeys", 3)
+	Config_noteKeyBackup(&config, "a.hckeys", 1, 5)
+	Config_noteKeyBackup(&config, "b.hckeys", 2, 5)
+	Config_noteKeyBackup(&config, "a.hckeys", 3, 5)
 	testing.expect_value(t, len(config.key_backups), 2)
 	testing.expect_value(t, config.key_backups[0].path, "b.hckeys")
 	testing.expect_value(t, config.key_backups[1].made_at, 3)
 	for index in 0 ..< KEY_BACKUPS_NOTED_MAX {
-		Config_noteKeyBackup(&config, fmt.tprintf("%d.hckeys", index), u64(10 + index))
+		Config_noteKeyBackup(&config, fmt.tprintf("%d.hckeys", index), u64(10 + index), 6)
 	}
 	testing.expect_value(t, len(config.key_backups), KEY_BACKUPS_NOTED_MAX)
 	testing.expect_value(t, config.key_backups[0].path, "0.hckeys")
@@ -465,4 +524,5 @@ testKeyBackupsAreNoted :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(clone.key_backups), KEY_BACKUPS_NOTED_MAX)
 	testing.expect_value(t, clone.key_backups[1].path, "1.hckeys")
 	testing.expect_value(t, clone.key_backups[1].made_at, 11)
+	testing.expect_value(t, clone.key_backups[1].locked_at, 6)
 }

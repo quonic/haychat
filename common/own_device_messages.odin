@@ -103,7 +103,8 @@ OwnItemKind :: enum u8 {
 	RoomHead             = 4,
 	// What the user calls one of the account's devices.
 	DeviceName           = 5,
-	// Reserved for MD6, part 6B: the account key locked with the passphrase (section 4.2).
+	// The account key locked with the passphrase (section 4.2), by a device that has it in no other
+	// form.
 	LockedAccountKey     = 6,
 	// Reserved for MD6, part 6C: the user's answers about a removed device (section 8.1).
 	RemovedDeviceAnswers = 7,

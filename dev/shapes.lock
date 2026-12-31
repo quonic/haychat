@@ -1411,7 +1411,7 @@ const VIDEO_STREAM_SESSION_ID_SIZE = 16
 const VOICE_SESSION_ID_SIZE = 16
 const VideoStreamSessionID = [VIDEO_STREAM_SESSION_ID_SIZE]u8
 const VoiceSessionID = [VOICE_SESSION_ID_SIZE]u8
-[key-store] KEY_STORE_FORMAT 11
+[key-store] KEY_STORE_FORMAT 12
 KeyStoreFile.cache_files: [dynamic]KeyStoreFileCacheFile
 KeyStoreFile.direct_conversations: [dynamic]KeyStoreFileDirectConversation
 KeyStoreFile.format: int
@@ -1463,6 +1463,7 @@ KeyStoreFileSync.direct_cursor: int
 KeyStoreFileSync.history_id: string
 KeyStoreFileSync.seen: [dynamic]KeyStoreFileSeen
 KeyStoreFileSync.signed_in_seconds: i64
+KeyStoreFileUser.account_key_successor: string `json:"account_key_successor,omitempty"`
 KeyStoreFileUser.awaited_device_lists: [dynamic]KeyStoreFileAwaited `json:"awaited_device_lists,omitempty"`
 KeyStoreFileUser.bundles: [dynamic]KeyStoreFileBundle `json:"bundles,omitempty"`
 KeyStoreFileUser.device_lists: [dynamic]string `json:"device_lists,omitempty"`

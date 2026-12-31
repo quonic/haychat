@@ -21,6 +21,7 @@ Config :: struct {
 	// writes this client's own (configEncode), and loadConfig saves a file with a lower one.
 	// First, so that it is there in a file that was cut off.
 	config_version:         int `json:"config_version,omitempty"`,
+	// The account key. Empty in an account with a passphrase (account_key_locked).
 	private_key:            string,
 	public_key:             string,
 	display_name:           string,
@@ -85,11 +86,11 @@ Config :: struct {
 	// belong to the account the import replaced.
 	restored_key_stores:    string `json:"restored_key_stores,omitempty"`,
 	// This profile's end-to-end encryption key (e2ee-design.md 2.2, 9.3): an X25519 key pair in
-	// hex, the identity key's signature over the bundle, and the bundle's creation time (Unix
-	// seconds). Like private_key, encryption_private_key is a secret and config.json stays 0600.
-	// loadConfig (ensureEncryptionKey) generates a key when there is none, and signs one without a
-	// signature; one that is there but not valid is an error (config_error.odin). One key for
-	// every server.
+	// hex, a signature over the bundle by this device's key (Config_encryptionKey), and the
+	// bundle's creation time (Unix seconds). Like private_key, encryption_private_key is a secret
+	// and config.json stays 0600. loadConfig (ensureEncryptionKey) generates a key when there is
+	// none, and signs one without a signature; one that is there but not valid is an error
+	// (config_error.odin). One key for every server.
 	encryption_private_key:    string `json:"encryption_private_key,omitempty"`,
 	encryption_public_key:     string `json:"encryption_public_key,omitempty"`,
 	encryption_key_signature:  string `json:"encryption_key_signature,omitempty"`,
@@ -111,11 +112,34 @@ Config :: struct {
 	device_private_key:        string `json:"device_private_key,omitempty"`,
 	device_lists:              [dynamic]string `json:"device_lists,omitempty"`,
 	own_devices:               [dynamic]ConfigOwnDevice `json:"own_devices,omitempty"`,
+	// Which of them goes on in the account key's place (accountKeySuccessorText).
+	account_key_successor:     string `json:"account_key_successor,omitempty"`,
 	// What the user calls the devices on the account's other computers (own_messages_receive.odin).
 	told_device_names:         [dynamic]ConfigToldName `json:"told_device_names,omitempty"`,
 	older_encryption_keys:     [dynamic]ConfigOlderKey `json:"older_encryption_keys,omitempty"`,
 	// The key backups that this computer wrote, oldest first: files that bring back the account.
 	key_backups:               [dynamic]ConfigKeyBackup `json:"key_backups,omitempty"`,
+	// The account has a passphrase (#86 MD6, config_account.odin): private_key is empty, and
+	// account.dat has the account key, locked. What the account's other computers have of it.
+	account_key_locked:        bool `json:"account_key_locked,omitempty"`,
+	locked_key_devices:        [dynamic]ConfigLockedKeyDevice `json:"locked_key_devices,omitempty"`,
+	// The time in the locked key that came from another computer with another passphrase, until the
+	// user has heard of it (State_passphraseWasChanged).
+	passphrase_changed_at:     u64 `json:"passphrase_changed_at,omitempty"`,
+	// Not before then (Unix seconds) HayChat says again: that the account, or one of its computers,
+	// has no passphrase; that there are key backups with an older one; and asks whether the user
+	// still knows it.
+	passphrase_ask_after:      i64 `json:"passphrase_ask_after,omitempty"`,
+	passphrase_files_after:    i64 `json:"passphrase_files_after,omitempty"`,
+	// Nor does it ask the account's other computers before then whether they have a locked key,
+	// when it has none and the lists look as if there was one (State_lacksLockedKey).
+	passphrase_seek_after:     i64 `json:"passphrase_seek_after,omitempty"`,
+	passphrase_try_after:      i64 `json:"passphrase_try_after,omitempty"`,
+	// What account.dat has, in memory only; all zero without one.
+	lockedKey:                 LockedAccountKey `json:"-"`,
+	// The account key of a locked account, only while something is signed with it, else all zero
+	// (State_useAccountKey).
+	openedKey:                 common.IdentityPrivateKeyBytes `json:"-"`,
 	// device_private_key and older_encryption_keys, expanded once (Config_loadDeviceKeys). In
 	// memory only and owned like kem.
 	device:                    ConfigDevice `json:"-"`,
@@ -269,7 +293,13 @@ loadConfig :: proc() -> (config: Config, err: ConfigError) {
 	if newKeys {
 		shouldPersist = true
 	}
-	if Config_ensureDeviceList(&config, u64(max(time.time_to_unix(time.now()), 1))) {
+	now := u64(max(time.time_to_unix(time.now()), 1))
+	configDir := getConfigDir()
+	defer delete(configDir)
+	if _, changed := accountFileLoad(configDir, &config, now); changed {
+		shouldPersist = true
+	}
+	if Config_ensureDeviceList(&config, now) {
 		shouldPersist = true
 	}
 	// From here on this client goes by what its version says, so an older one must not start on
@@ -278,8 +308,6 @@ loadConfig :: proc() -> (config: Config, err: ConfigError) {
 		shouldPersist = true
 	}
 
-	configDir := getConfigDir()
-	defer delete(configDir)
 	locked := profileLockHeldByProcess()
 	// A key import that was cut off after its config.json landed still has to bring its key
 	// stores in (#84). Before the config is saved without the field that says so.
@@ -300,6 +328,11 @@ loadConfig :: proc() -> (config: Config, err: ConfigError) {
 		Config_deinit(&config)
 		err = {kind = .NotSaved, path = strings.clone(path)}
 		fmt.eprintfln("[Error] %s", ConfigError_text(err))
+		return
+	}
+	// It is behind when the client ended between the two files.
+	if config.lockedKey != {} && !accountFileIsCurrent(configDir, config) {
+		accountFileSave(configDir, config)
 	}
 	return
 }
@@ -593,6 +626,10 @@ configEncryptionKeyPair :: proc(config: Config) -> (common.EncryptionKeyPair, bo
 // The profile's encryption key pair and its signed version 2 bundle (with the ML-KEM key), when
 // the config holds a valid one (ensureEncryptionKey made sure of it at load). The caller wipes
 // keyPair after use.
+//
+// The bundle is only what this profile checks its own keys with, and no server gets it. This
+// device's key signs it, so that a computer whose account key is locked can make a new encryption
+// key at any time. A profile from before that has one by the account key.
 Config_encryptionKey :: proc(
 	config: Config,
 ) -> (
@@ -600,14 +637,8 @@ Config_encryptionKey :: proc(
 	bundle: common.EncryptionKeyBundle,
 	ok: bool,
 ) {
-	identityPrivateKey, identityOK := common.identityPrivateKeyFromHex(config.private_key)
-	defer crypto.zero_explicit(&identityPrivateKey, size_of(identityPrivateKey))
-	if !identityOK {
-		return
-	}
-	identityPublicKey, publicOK := common.identityPublicKeyFromHex(config.public_key)
-	derivedPublicKey, derivedOK := common.identityPublicKeyFromPrivateKey(identityPrivateKey)
-	if !publicOK || !derivedOK || derivedPublicKey != identityPublicKey {
+	accountKey, publicOK := common.identityPublicKeyFromHex(config.public_key)
+	if !publicOK || !configAccountKeyFits(config, accountKey) {
 		return
 	}
 	signature: common.SignatureBytes
@@ -625,18 +656,41 @@ Config_encryptionKey :: proc(
 		return
 	}
 	candidate := common.EncryptionKeyBundle {
-		identityPublicKey   = identityPublicKey,
+		identityPublicKey   = accountKey,
 		encryptionPublicKey = derived.publicKey,
 		kemAlgorithm        = .MLKEM768,
 		kemPublicKey        = kemPublicKey,
 		createdAt           = config.encryption_key_created_at,
 		signature           = signature,
 	}
+	if config.device.isSet {
+		byDevice := candidate
+		byDevice.identityPublicKey = common.IdentityPublicKeyBytes(config.device.publicKey)
+		if common.verifyEncryptionKeyBundle(byDevice) {
+			return derived, byDevice, true
+		}
+	}
 	if !common.verifyEncryptionKeyBundle(candidate) {
 		common.EncryptionKeyPair_wipe(&derived)
 		return
 	}
 	return derived, candidate, true
+}
+
+// Whether private_key is accountKey's. Without one the account key is locked, and this device needs
+// a key of its own.
+@(private = "file")
+configAccountKeyFits :: proc(config: Config, accountKey: common.IdentityPublicKeyBytes) -> bool {
+	if len(config.private_key) == 0 {
+		return config.device.isSet || config.openedKey != {}
+	}
+	privateKey, ok := common.identityPrivateKeyFromHex(config.private_key)
+	defer crypto.zero_explicit(&privateKey, size_of(privateKey))
+	if !ok {
+		return false
+	}
+	publicKey, publicOK := common.identityPublicKeyFromPrivateKey(privateKey)
+	return publicOK && publicKey == accountKey
 }
 
 // The name of this device's encryption key in the wraps that are for it. Zero without a valid key.
@@ -680,9 +734,9 @@ Config_deviceKeyBundle :: proc(
 	return signed, err == .None
 }
 
-// Gives the config a valid version 2 encryption key bundle unless it holds one for its identity
-// key (see Config.encryption_private_key and encryption_kem_seed), and expands the ML-KEM key
-// into config.kem. Run after ensureIdentityKeys. An X25519 key that is there is kept: a profile
+// Gives the config a valid version 2 encryption key bundle unless it holds one (see
+// Config.encryption_private_key and encryption_kem_seed), and expands the ML-KEM key into
+// config.kem. Run after ensureIdentityKeys. An X25519 key that is there is kept: a profile
 // from before protocol 39 only gains an ML-KEM seed and a re-signed bundle with a newer
 // encryption_key_created_at. A missing X25519 key or seed is made. One that is there but not
 // valid is never replaced, and the config then gets no bundle; loadConfig refuses such a file
@@ -694,9 +748,9 @@ ensureEncryptionKey :: proc(config: ^Config) -> bool {
 		Config_ensureKEMKey(config)
 		return false
 	}
-	identityPrivateKey, identityOK := common.identityPrivateKeyFromHex(config.private_key)
-	defer crypto.zero_explicit(&identityPrivateKey, size_of(identityPrivateKey))
-	if !identityOK {
+	signingKey, _, _, signingOK := Config_deviceKeys(config^)
+	defer crypto.zero_explicit(&signingKey, size_of(signingKey))
+	if !signingOK {
 		return false
 	}
 	keyPair, keptKey := configEncryptionKeyPair(config^)
@@ -734,7 +788,7 @@ ensureEncryptionKey :: proc(config: ^Config) -> bool {
 		createdAt = config.encryption_key_created_at + 1
 	}
 	bundle, signErr := common.signEncryptionKeyBundleFromSeed(
-		identityPrivateKey,
+		signingKey,
 		keyPair.publicKey,
 		seed,
 		createdAt,
@@ -1007,6 +1061,11 @@ Config_clone :: proc(config: Config) -> Config {
 		encryption_key_created_at = config.encryption_key_created_at,
 		encryption_kem_seed = strings.clone(config.encryption_kem_seed),
 		unknown = strings.clone(config.unknown),
+		passphrase_changed_at = config.passphrase_changed_at,
+		passphrase_ask_after = config.passphrase_ask_after,
+		passphrase_seek_after = config.passphrase_seek_after,
+		passphrase_try_after = config.passphrase_try_after,
+		passphrase_files_after = config.passphrase_files_after,
 	}
 	if config.kem != nil {
 		clone.kem = new(ConfigKEMKey)

@@ -146,7 +146,9 @@ it, the client makes a new key, and the server will no longer let you use your o
 a new one, or ask the maintainer to free the old one. Settings → **Keys** saves the key in a
 file sealed with a passphrase, and restores it here or on another computer (see
 [Backing up your keys](user-guide.md#backing-up-your-keys)). Make one now: without a backup or a
-second computer, a lost disk means a lost account.
+second computer, a lost disk means a lost account. The passphrase of your first backup becomes
+[your account's](user-guide.md#the-accounts-passphrase). Write it down, because nobody can reset it.
+The key is then no longer in `config.json` but, locked, in `account.dat` beside it.
 
 ### Invite Codes
 
@@ -388,6 +390,15 @@ Use HayChat as you would use any chat app, and keep an eye on these:
   about every question whose answer was not clear to you.
 - **Key backup:** make one in Settings → **Keys**, try a wrong passphrase, and look whether you
   would find the file and the passphrase again in a month.
+- **Your account's passphrase:** set one in Settings → **Devices** → **Protect this account…**, and tell
+  us whether you understood what it is for and what happens when it is lost. Start HayChat on your
+  other computers and check that each of them asks for it when you add or remove a computer, and that
+  the list no longer says that your account's key is on one of them "without a passphrase". Then
+  change it on another computer than before, and do the same again. The others should say that your
+  account has a new passphrase. If your account was on five computers and a new one took the place of
+  your **first** one with an earlier version, do not start HayChat on that first one again: as soon as
+  one of the five places is free it is back in your account without a question, and your other
+  computers say "A device was added to your account", with **Remove it…**.
 - **Messages kept on this computer:** restart HayChat and check that encrypted conversations show
   what they did before. If you like to try more, make a key backup first, because some messages may
   not come back: then Settings → **Storage** → **Delete messages from this device…**, and tell us
@@ -462,8 +473,8 @@ include:
 5. **The time it happened**, with your time zone, so the maintainer can find it in the
    server's log.
 
-Never attach anything from your HayChat folder (`config.json`, `storage.key`, the folders `keys`
-and `cache`) or a key backup (`.hckeys`): they hold your private keys and open your encrypted
+Never attach anything from your HayChat folder (`config.json`, `account.dat`, `storage.key`, the
+folders `keys` and `cache`) or a key backup (`.hckeys`): they hold your private keys and open your encrypted
 messages. The log contains none of them. A settings file (`haychat-settings-….json`) holds no key, but
 shows which servers you use and whom you muted there.
 
