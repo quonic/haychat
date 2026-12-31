@@ -171,8 +171,8 @@ testRoomChainsAreSavedOnceAFrame :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(roomChainTestOfKind(.RequestKey)), requests)
 }
 
-// A client that ends in the ordinary way writes what is due, with and without a message cache, whose
-// thread writes the key stores otherwise.
+// A client that ends in the ordinary way writes what is due, with and without a message cache,
+// whose thread writes the key stores otherwise.
 @(test)
 testRoomChainsAreSavedAtTheEnd :: proc(t: ^testing.T) {
 	roomChainTestBegin(t)
@@ -400,6 +400,7 @@ testRoomChainsNewcomerAsksForTheRest :: proc(t: ^testing.T) {
 	trio := roomChainTestTrio(.Full)
 	defer roomChainTestTrioDeinit(&trio)
 	carol, bob := &trio.carol, &trio.bob
+	carol.roomChainNowOverrideMS = 1_000_000
 	written := writeMany(&trio, COUNT)
 	before := len(roomChainTestOfKind(.KeyEnvelope))
 	aliceAdds(&trio)
@@ -413,9 +414,18 @@ testRoomChainsNewcomerAsksForTheRest :: proc(t: ^testing.T) {
 		roomChainTestDeliverEnvelope(carol, forward, 200 + index)
 	}
 	requests := len(roomChainTestOfKind(.RequestKey))
+	fetches := len(roomChainTestOfKind(.FetchKeys))
 	for one, index in written {
 		roomChainTestDeliverMessage(carol, one.message, 500 + index)
 	}
+	// More could come, until none did for a while. Then the server may have more.
+	State_roomChainsTick(carol)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches)
+	testing.expect_value(t, State_roomChainsNextWaitMS(carol), ROOM_CHAIN_HISTORY_QUIET_MS)
+	carol.roomChainNowOverrideMS += ROOM_CHAIN_HISTORY_QUIET_MS
+	State_roomChainsTick(carol)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 1)
+	testing.expect_value(t, len(roomChainTestOfKind(.RequestKey)), requests)
 	roomChainTestDeliverNoKeys(carol)
 	missing := COUNT - ROOM_CHAIN_FORWARDS_PER_FRAME
 	asked := slice.clone(roomChainTestOfKind(.RequestKey)[requests:], context.temp_allocator)
@@ -430,6 +440,7 @@ testRoomChainsNewcomerAsksForTheRest :: proc(t: ^testing.T) {
 		roomChainTestDeliverEnvelope(carol, kept(roomChainTestLast(.KeyEnvelope)), 300 + index)
 	}
 	expectOpened(t, carol, COUNT)
+	carol.roomChainNowOverrideMS += ROOM_CHAIN_HISTORY_QUIET_MS
 
 	// Whoever comes online is asked for what is still missing.
 	RoomChainRoom_dropSending(State_roomChainRoom(bob, SERVER, ROOM))
@@ -439,4 +450,96 @@ testRoomChainsNewcomerAsksForTheRest :: proc(t: ^testing.T) {
 	requests = len(roomChainTestOfKind(.RequestKey))
 	State_roomChainsPeerOnline(carol, SERVER, ROOM_CHAIN_TEST_ALICE)
 	testing.expect_value(t, len(roomChainTestOfKind(.RequestKey)), requests + 1)
+}
+
+// A newcomer whose chains come live neither fetches them nor asks for them, though messages wait.
+// That has an end, even if they never do. After a new sign-in the client fetches at once.
+@(test)
+testRoomChainsNewcomerWaitsForWhatComes :: proc(t: ^testing.T) {
+	COUNT :: 6
+	STEP_MS :: ROOM_CHAIN_HISTORY_QUIET_MS - 1
+	roomChainTestBegin(t)
+	defer free_all(context.temp_allocator)
+	trio := roomChainTestTrio(.Full)
+	defer roomChainTestTrioDeinit(&trio)
+	carol := &trio.carol
+	carol.roomChainNowOverrideMS = 1_000_000
+	written := writeMany(&trio, COUNT)
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	aliceAdds(&trio)
+	forwards := sentSince(before)
+	roomChainTestCarolJoins(&trio)
+	fetches := len(roomChainTestOfKind(.FetchKeys))
+	requests := len(roomChainTestOfKind(.RequestKey))
+	roomChainTestDeliverEnvelope(carol, forwards[0], 200)
+	for one, index in written {
+		roomChainTestDeliverMessage(carol, one.message, 500 + index)
+	}
+	for forward, index in forwards[1:] {
+		carol.roomChainNowOverrideMS += STEP_MS
+		State_roomChainsTick(carol)
+		roomChainTestDeliverEnvelope(carol, forward, 201 + index)
+	}
+	expectOpened(t, carol, COUNT)
+	carol.roomChainNowOverrideMS += ROOM_CHAIN_HISTORY_QUIET_MS
+	State_roomChainsTick(carol)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches)
+	testing.expect_value(t, len(roomChainTestOfKind(.RequestKey)), requests)
+
+	// One that never comes, while others keep coming.
+	RoomChainRoom_dropSending(State_roomChainRoom(&trio.bob, SERVER, ROOM))
+	roomChainTestSend(&trio.bob, "missing")
+	roomChainTestDeliverEnvelope(&trio.bob, roomChainTestLast(.KeyEnvelope), 300)
+	missing := kept(roomChainTestLast(.SealedMessage))
+	roomChainTestDeliverEnvelope(carol, forwards[0], 301)
+	roomChainTestDeliverMessage(carol, missing, 600)
+	steps := 0
+	for len(roomChainTestOfKind(.FetchKeys)) == fetches && steps < 100 {
+		steps += 1
+		roomChainTestDeliverEnvelope(carol, forwards[0], 301 + steps)
+		carol.roomChainNowOverrideMS += STEP_MS
+		State_roomChainsTick(carol)
+	}
+	testing.expect_value(t, steps, ROOM_CHAIN_HISTORY_WAIT_MAX_MS / STEP_MS + 1)
+
+	// The connection ends while the client waits.
+	reconnect :: proc(trio: ^RoomChainTestTrio) {
+		disconnect(&trio.carol)
+		testApplyConnectedAs(&trio.carol, SERVER, ROOM_CHAIN_TEST_CAROL, false)
+		roomChainTestPin(
+			&trio.carol,
+			roomChainTestBundle(&trio.alice, ROOM_CHAIN_TEST_ALICE),
+			roomChainTestBundle(&trio.bob, ROOM_CHAIN_TEST_BOB),
+		)
+		roomChainTestCarolJoins(trio)
+	}
+	reconnect(&trio)
+	carol.roomChainNowOverrideMS += ROOM_CHAIN_HISTORY_QUIET_MS
+	roomChainTestDeliverEnvelope(carol, forwards[0], 500)
+	fetches = len(roomChainTestOfKind(.FetchKeys))
+	reconnect(&trio)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 1)
+}
+
+// Within one epoch the messages in memory say which chain is newer, not the order in which this
+// client got the chains: whoever was forwarded them got the newest first.
+@(test)
+testRoomChainsForwardsFollowTheMessages :: proc(t: ^testing.T) {
+	COUNT :: 5
+	roomChainTestBegin(t)
+	defer free_all(context.temp_allocator)
+	trio := roomChainTestTrio(.Full)
+	defer roomChainTestTrioDeinit(&trio)
+	alice := &trio.alice
+	written := writeMany(&trio, COUNT)
+	for one, index in written {
+		roomChainTestDeliverMessage(alice, one.message, 500 + index)
+	}
+	slice.reverse(alice.e2ee[0].store.roomChains[:])
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	aliceAdds(&trio)
+	for forward, index in sentSince(before)[:COUNT] {
+		wanted := written[COUNT - 1 - index].key.request.chainID
+		testing.expectf(t, forward.request.chainID == wanted, "expected the newest first: %d", index)
+	}
 }

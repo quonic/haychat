@@ -340,6 +340,14 @@ ROOM_CHAIN_PENDING_ANSWERS_MAX :: 256
 ROOM_CHAIN_FORWARDS_PER_FRAME :: 16
 ROOM_CHAIN_FORWARDS_WAIT_MS :: 5
 
+// A newcomer who is online gets the chains from before they came one by one (#79). While they come,
+// the client neither fetches the room's envelopes nor asks the members, which would bring the same
+// chains again. It does both when none came for ROOM_CHAIN_HISTORY_QUIET_MS, and after
+// ROOM_CHAIN_HISTORY_WAIT_MAX_MS even if they still come: whoever sends them may not have the one
+// that a message needs.
+ROOM_CHAIN_HISTORY_QUIET_MS :: 500
+ROOM_CHAIN_HISTORY_WAIT_MAX_MS :: 10_000
+
 // The chains that this account still has to forward to somebody it added (#79), the next one last.
 // They stay when the connection is lost and go on with the next one. When the client ends they are
 // gone: the newcomer asks the members for every chain that a message needs and that did not come,
@@ -405,6 +413,12 @@ RoomChainRoom :: struct {
 	forwardTurn:      int,
 	// The waiting messages are looked at again at the end of the frame.
 	reopenDue:        bool,
+	// #79: when the last live envelope of a chain from before this account came was here, since
+	// when State_roomChainsFollowUp waits for them to end, and whether it has something to ask
+	// then.
+	historyLiveMS:    i64,
+	historyWaitMS:    i64,
+	historyFollowUp:  bool,
 	// #78: envelopes this session rejected (never opened again), and the chains it retries.
 	rejectedEnvelopes: [dynamic]int,
 	retries:          [dynamic]RoomChainRetry,
@@ -1642,6 +1656,7 @@ State_roomChainsFollowUp :: proc(state: ^State, serverID, roomID: int) {
 			append(&senders, entry.senderId)
 		}
 	}
+	waitsOnScreen := waitsForKey
 	waitsForKey = waitsForKey || len(editChains) > 0
 	// Plaintext messages whose senders' identity keys are not pinned yet (protocol 22).
 	if len(senders) > 0 {
@@ -1655,6 +1670,15 @@ State_roomChainsFollowUp :: proc(state: ^State, serverID, roomID: int) {
 	}
 	room := State_roomChainRoom(state, serverID, roomID)
 	if room.keysFetching {
+		return
+	}
+	if !waitsOnScreen && State_roomChainsHoldsAll(state, serverID, roomID, editChains[:]) {
+		// They are here, and the message sync has not looked at its items again yet: it does so
+		// a few at a time.
+		return
+	}
+	if RoomChainRoom_historyComes(room, State_roomChainsNowMS(state)) {
+		room.historyFollowUp = true
 		return
 	}
 	if !room.keysFetched {
@@ -1681,6 +1705,67 @@ State_roomChainsFollowUp :: proc(state: ^State, serverID, roomID: int) {
 			},
 		)
 	}
+}
+
+// Whether this profile holds every chain of refs, checked or not.
+@(private = "file")
+State_roomChainsHoldsAll :: proc(
+	state: ^State,
+	serverID, roomID: int,
+	refs: []RoomChainRef,
+) -> bool {
+	store := State_roomChainStore(state, serverID)
+	if store == nil {
+		return false
+	}
+	for ref in refs {
+		if _, held := KeyStore_roomChain(
+			store,
+			roomID,
+			ref.epoch,
+			ref.senderUserID,
+			ref.chainID,
+		); !held {
+			return false
+		}
+	}
+	return true
+}
+
+// Whether live envelopes of older chains still come, so that asking has to wait (#79).
+@(private = "file")
+RoomChainRoom_historyComes :: proc(room: ^RoomChainRoom, nowMS: i64) -> bool {
+	quiet := nowMS - room.historyLiveMS
+	if room.historyLiveMS == 0 || quiet < 0 || quiet >= ROOM_CHAIN_HISTORY_QUIET_MS {
+		room.historyLiveMS = 0
+		room.historyWaitMS = 0
+		return false
+	}
+	if room.historyWaitMS == 0 {
+		room.historyWaitMS = nowMS
+	}
+	return nowMS - room.historyWaitMS < ROOM_CHAIN_HISTORY_WAIT_MAX_MS
+}
+
+// A live envelope came: whether its chain is from before this account was a member.
+@(private = "file")
+State_roomChainsNoteHistory :: proc(
+	state: ^State,
+	serverID: int,
+	envelope: common.RoomKeyEnvelope,
+) {
+	log := State_findRoomLog(state, serverID, envelope.roomId)
+	if log != nil &&
+	   log.status == .Verified &&
+	   roomLogMembershipsInclude(
+		   log.memberships[:],
+		   State_selfUserID(state, serverID),
+		   envelope.epoch,
+	   ) {
+		return
+	}
+	room := State_roomChainRoom(state, serverID, envelope.roomId)
+	room.historyLiveMS = State_roomChainsNowMS(state)
 }
 
 // Fetches roomID's envelopes again from the start (the harness's `room-keys ROOM_ID fetch`).
@@ -1723,6 +1808,12 @@ State_roomChainsRequestKey :: proc(state: ^State, serverID, roomID: int, ref: Ro
 		if requested == ref {
 			return
 		}
+	}
+	refs := [1]RoomChainRef{ref}
+	if State_roomChainsHoldsAll(state, serverID, roomID, refs[:]) {
+		// A second copy would not be taken. A held one that is wrong is dropped by the message that
+		// shows it, and asked for then.
+		return
 	}
 	errorMessage := State_sendRoomChainRequest(
 		state,
@@ -1942,6 +2033,12 @@ State_roomChainsTick :: proc(state: ^State) {
 			}
 			if found {
 				room.keysFetched = false
+			}
+			if room.historyFollowUp && !RoomChainRoom_historyComes(&room, now) {
+				room.historyFollowUp = false
+				found = true
+			}
+			if found {
 				append(&due, [2]int{chains.serverID, room.roomID})
 			}
 		}
@@ -1997,7 +2094,11 @@ State_roomChainsNextWaitMS :: proc(state: ^State) -> int {
 			if room.reopenDue {
 				return 0
 			}
-			if wait >= 0 || !State_roomChainsMayForward(state, chains.serverID, &room) {
+			if room.historyFollowUp {
+				wait = wait < 0 ? ROOM_CHAIN_HISTORY_QUIET_MS : wait
+			}
+			if wait == ROOM_CHAIN_FORWARDS_WAIT_MS ||
+			   !State_roomChainsMayForward(state, chains.serverID, &room) {
 				continue
 			}
 			for forwards in room.forwards {
@@ -2365,6 +2466,11 @@ State_receiveRoomKeys :: proc(state: ^State, event: ^ClientTransportRuntimeEvent
 	}
 	serverID := event.serverID
 	page := event.kind == .RoomKeysReceived
+	if !page {
+		for envelope in event.roomKeyEnvelopes {
+			State_roomChainsNoteHistory(state, serverID, envelope)
+		}
+	}
 	State_roomChainsTakeEnvelopes(state, serverID, event.roomKeyEnvelopes[:])
 	for &envelope in event.roomKeyEnvelopes {
 		common.RoomKeyEnvelope_deinit(&envelope)
@@ -2536,10 +2642,7 @@ State_roomChainsForwardHistory :: proc(
 			append(&refs, RoomChainRef{chain.epoch, chain.senderUserID, chain.chainID})
 		}
 	}
-	// Within an epoch the store has them in the order in which they came.
-	slice.stable_sort_by(refs[:], proc(a, b: RoomChainRef) -> bool {
-		return a.epoch < b.epoch
-	})
+	State_roomChainsSortByAge(state, serverID, roomID, refs[:])
 	room := State_roomChainRoom(state, serverID, roomID)
 	for &forwards, index in room.forwards {
 		if forwards.newcomerUserID == newcomerUserID {
@@ -2557,6 +2660,44 @@ State_roomChainsForwardHistory :: proc(
 		&room.forwards,
 		RoomChainForwards{newcomerUserID, State_roomChainsNowMS(state), refs},
 	)
+}
+
+// Sorts refs, which are in the order of the key store, the oldest first. No chain says when it was
+// begun. The messages in memory do for theirs, and they are the newest page or more; the others go
+// by epoch, and within one in the order in which this client got them. A client that was forwarded
+// them itself got them the newest first, so there it is the wrong way round, but not for the newest
+// page.
+@(private = "file")
+State_roomChainsSortByAge :: proc(
+	state: ^State,
+	serverID, roomID: int,
+	refs: []RoomChainRef,
+) {
+	newest := make(map[RoomChainRef]int, context.temp_allocator)
+	if cache := State_roomCache(state, serverID, roomID); cache != nil {
+		for entry in cache.messages {
+			header := entry.security.header
+			ref := RoomChainRef{header.epoch, entry.senderId, header.chainID}
+			newest[ref] = max(newest[ref], entry.id)
+		}
+	}
+	Aged :: struct {
+		ref:       RoomChainRef,
+		messageID: int, // 0: none in memory
+	}
+	aged := make([]Aged, len(refs), context.temp_allocator)
+	for ref, index in refs {
+		aged[index] = {ref, newest[ref]}
+	}
+	slice.stable_sort_by(aged, proc(a, b: Aged) -> bool {
+		if a.messageID != b.messageID {
+			return a.messageID < b.messageID
+		}
+		return a.ref.epoch < b.ref.epoch
+	})
+	for one, index in aged {
+		refs[index] = one.ref
+	}
 }
 
 RoomChainRoom_dropForwards :: proc(room: ^RoomChainRoom) {
@@ -3972,6 +4113,10 @@ State_roomChainsConnectionReset :: proc(state: ^State, serverID: int) {
 		for &room in chains.rooms {
 			room.keysFetching = false
 			room.keysFetched = false
+			// The next session fetches at once.
+			room.historyLiveMS = 0
+			room.historyWaitMS = 0
+			room.historyFollowUp = false
 			room.setupRetry = {}
 			room.deviceRefusedAt = 0
 			// The next session starts with this profile's bundle.
