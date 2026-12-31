@@ -132,6 +132,11 @@ headlessRoomMessageFields :: proc(
 		entry = cached^
 	}
 	fields := headlessRoomSecurity(entry.security, len(entry.sealed) > 0)
+	if entry.security.protection == .Pending &&
+	   entry.security.wait == .Key &&
+	   State_roomKeyNeverComes(state, serverID, entry.roomId, entry.senderId, fields.epoch) {
+		fields.decryptError = "before_device"
+	}
 	return HeadlessHistoryMessageJSON {
 		id = entry.id,
 		senderID = entry.senderId,

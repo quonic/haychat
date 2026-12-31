@@ -68,6 +68,9 @@ StateProcess :: struct {
 	networkWakeData:        rawptr,
 	// Only the real app writes config.json; states built by tests never touch the disk.
 	persistConfig:          bool,
+	// The harness: it writes config.json for a change of the account's devices and their keys,
+	// without which a profile that starts again is another computer, and for nothing else.
+	persistDevices:         bool,
 	// Whether the window has input focus. Only the GUI sets it; a conversation counts as
 	// viewed (marked read, no new badge) only while it is set (read_state.odin).
 	windowFocused:          bool,

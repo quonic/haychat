@@ -203,13 +203,32 @@ headlessPollKeyBackup :: proc(harness: ^HeadlessHarness) {
 
 // Without a second confirmation: the script is the confirmation. The sessions of the old account
 // end without a disconnected event, and the restored one's servers connect as at the start.
+//
+// The computer that wrote the backup stays a device of the account, or is removed with
+// key-import-gone, as the user would say in the window (#86).
 headlessCommandKeyImport :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
+	headlessKeyImport(harness, command, {})
+}
+
+headlessCommandKeyImportGone :: proc(
+	harness: ^HeadlessHarness,
+	command: ^HeadlessParsedCommand,
+) {
+	headlessKeyImport(harness, command, {writerIsGone = true})
+}
+
+@(private = "file")
+headlessKeyImport :: proc(
+	harness: ^HeadlessHarness,
+	command: ^HeadlessParsedCommand,
+	devices: KeyBackupDevices,
+) {
 	state := &harness.state
 	contents: KeyBackupContents
 	defer KeyBackupContents_deinit(&contents)
 	messages, err := headlessReadKeyBackup(command, &contents)
 	if err == .None {
-		err = State_importKeyBackup(state, &contents)
+		err = State_importKeyBackup(state, &contents, devices)
 	}
 	if err != .None {
 		headlessWriteError(harness, command.name, keyBackupErrorText(err))

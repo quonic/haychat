@@ -174,7 +174,12 @@ State_e2eeApplyToPin :: proc(
 		user.status = .Invalid
 	case len(bundles) == 0:
 	case !complete && (answer.unknownDevice || len(pin.known.devices) > 0):
-		// One bundle does not say what the account's other devices have.
+		// One bundle does not say what the account's other devices have. If it verifies, a
+		// warning about an earlier one is over, and what is queued waits for the answer.
+		if !answer.unknownDevice {
+			user.status = .Unknown
+			E2EEUser_clearOffered(user)
+		}
 		State_e2eeAskAgain(state, serverID, userID)
 	case KeyPin_sealingBundle(pin) == nil && len(pin.awaited) == 0:
 		// Nothing that may be used, for instance only keys from before a removal.

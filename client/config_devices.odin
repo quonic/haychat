@@ -32,7 +32,7 @@ ConfigOlderKey :: struct {
 }
 
 // A device of this account that the user knows of. One that is on the account's list and not here
-// was added by somebody else, and the user is told (own_device_notice.odin).
+// was added by somebody else, and the user is told.
 ConfigOwnDevice :: struct {
 	device_key: string, // hex
 	// What the user calls it, on this computer only. "" without a name.

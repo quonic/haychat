@@ -693,7 +693,11 @@ testTheUserSaysWhichComputerGoes :: proc(t: ^testing.T) {
 	learn(&state, TestDeviceAccount_list(account, 2_010))
 	testing.expect_value(t, State_becomeDevice(&state), DeviceChange.TooManyActive)
 	testing.expect(t, !state.config.device.isSet, "expected nothing changed")
+	state.ownDevices.copyServerID = SERVER_A
+	testing.expect_value(t, State_answerCopyQuestion(&state, true), DeviceChange.TooManyActive)
+	testing.expect(t, state.ownDevices.choosing, "expected the user asked which one goes")
 	testing.expect_value(t, State_becomeDevice(&state, {others[1].key}), DeviceChange.Done)
+	testing.expect(t, !state.ownDevices.choosing, "expected the question answered")
 	testing.expect_value(t, State_ownDeviceStanding(&state), OwnDeviceStanding.Active)
 	testing.expect_value(t, len(state.config.device_lists), 1)
 	known := State_ownDeviceLists(&state)

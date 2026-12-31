@@ -7,9 +7,7 @@ import "core:crypto"
 // docs/plan/2026-12-24-multi-device.md). For the account's first computer it is the account key
 // itself, so a profile needs nothing but its config.json. Another computer has a key of its own and
 // is a device because a list signed by the account key says so (common/device_list.odin).
-//
-// Until the package that lets a user add a computer (MD5), only a build for tests has such a key
-// (test_device.odin).
+// The key and the lists are in config.json (config_devices.odin).
 
 // In memory only, part of Config (json:"-").
 ConfigDevice :: struct {

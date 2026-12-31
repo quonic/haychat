@@ -915,8 +915,9 @@ e2eeKeyStateFor :: proc(
 ) -> E2EEKeyState {
 	if hasPin {
 		if awaitsNewKey && !awaitsLists {
+			// Also after an invalid key: only one that verifies ends the wait.
 			#partial switch status {
-			case .Matches, .NoBundle, .Outdated:
+			case .Matches, .NoBundle, .Outdated, .Invalid:
 				return .AwaitingNewKey
 			}
 		}

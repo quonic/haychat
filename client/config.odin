@@ -289,12 +289,6 @@ loadConfig :: proc() -> (config: Config, err: ConfigError) {
 		removeLeftoverTemporaryFiles(keyStoreDir)
 	}
 
-	if !testDeviceLoad(&config, configDir) {
-		Config_deinit(&config)
-		err = {kind = .NoDirectory, path = strings.clone(configDir)}
-		return
-	}
-
 	// Keys that are only in memory are no account: whatever a server or a contact ties to them is
 	// lost when the client ends. Anything else that cannot be saved is made or found again.
 	if shouldPersist && !saveConfig(config) && newKeys {

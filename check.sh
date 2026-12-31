@@ -232,13 +232,10 @@ fault_tests+=,client.testVideoFaultsKnowRepairsByTheirFlag
 odin test client "${test_flags[@]}" -define:HAYCHAT_TEST_FAULTS=true \
 	-define:ODIN_TEST_NAMES="$fault_tests"
 
-# A second computer for an account (#86) exists only in a HAYCHAT_TEST_DEVICE_LISTS build until its
-# last package (client/test_device.odin), for dev/device-proof.sh.
-echo "==> odin test client (HAYCHAT_TEST_DEVICE_LISTS, the test device only)"
-device_tests=client.testDeviceFileIsAbsentFromNormalBuilds
-device_tests+=,client.testDeviceAddWritesAnotherComputer
-odin test client "${test_flags[@]}" -define:HAYCHAT_TEST_DEVICE_LISTS=true \
-	-define:ODIN_TEST_NAMES="$device_tests"
+# An account has several computers (#86) only in a HAYCHAT_TEST_DEVICE_LISTS build until its last
+# package. What a client does then differs in many places, so all of its tests run that way too.
+echo "==> odin test client (HAYCHAT_TEST_DEVICE_LISTS)"
+odin test client "${test_flags[@]}" -define:HAYCHAT_TEST_DEVICE_LISTS=true
 
 echo "==> odin test client/ui"
 odin test client/ui "${test_flags[@]}"

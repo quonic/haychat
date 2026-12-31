@@ -7,7 +7,7 @@ import "core:strings"
 
 // Changes of this account's devices in the running client (#86 MD5,
 // docs/plan/2026-12-24-multi-device.md, sections 5.4, 10 and 12). What they do to the profile is in
-// config_devices.odin, what the user is asked and told in own_device_notice.odin.
+// config_devices.odin.
 //
 // - config.json comes first. Every change is made on a copy of the config, which is saved and only
 //   then used (State_changeDevices). A client that ends anywhere in between starts again either
@@ -90,7 +90,7 @@ deviceNow :: proc() -> u64 {
 // Saves next, a changed copy of the config, and then uses its devices and keys. next then has the
 // old ones, for Config_deinit. False, and nothing has changed, when it cannot be saved.
 State_changeDevices :: proc(state: ^State, next: ^Config) -> bool {
-	if state.persistConfig && !saveConfig(next^) {
+	if (state.persistConfig || state.persistDevices) && !saveConfig(next^) {
 		return false
 	}
 	Config_swapDevices(&state.config, next)
@@ -241,7 +241,6 @@ State_storeOwnLists :: proc(state: ^State, serverID: int) -> bool {
 
 // After this computer changed the account's list: every pin learns it, and every server that is
 // connected gets it.
-@(private = "file")
 State_shareOwnChange :: proc(state: ^State) {
 	lists := Config_deviceListBytes(state.config)
 	for &e2ee in state.e2ee {
@@ -262,8 +261,8 @@ State_shareOwnChange :: proc(state: ^State) {
 // ── Adding and removing ──────────────────────────────────────────
 
 // Makes this computer a device of its own (sections 10.2 and 10.4). removed are devices that the
-// user does not use any more; they make room for it. byItself: the user did not ask for it, and is
-// told (OwnDeviceNotice.BecameDevice).
+// user does not use any more; they make room for it. byItself: the user did not ask for it, so this
+// computer is missing from own_devices, and that is how they are told.
 State_becomeDevice :: proc(
 	state: ^State,
 	removed: []common.DevicePublicKeyBytes = nil,
@@ -286,6 +285,7 @@ State_becomeDevice :: proc(
 		e2ee.ownKeyOutdated = false
 	}
 	state.ownDevices.copyServerID = 0
+	state.ownDevices.choosing = false
 	State_roomChainsDeviceChanged(state)
 	State_reconfigureNetwork(state)
 	return .Done

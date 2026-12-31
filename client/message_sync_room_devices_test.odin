@@ -513,10 +513,11 @@ testMessageSyncRoomComesBackForItsOwnWrap :: proc(t: ^testing.T) {
 // last change that the phone can be done with.
 @(private = "file")
 Before :: struct {
-	byTower: RoomNetChain,
-	asked:   []RoomChainTestSent,
-	text:    string,
-	last:    int,
+	byTower:   RoomNetChain,
+	asked:     []RoomChainTestSent,
+	text:      string,
+	last:      int,
+	inHarness: string, // decryptError of the message in the harness's JSON
 }
 
 @(private = "file")
@@ -548,7 +549,8 @@ syncBeforeThisDevice :: proc(t: ^testing.T, test: ^Test) -> Before {
 	entry := roomNetEntry(&test.net, .Phone, messageID)^
 	text, isPlaceholder, _ := roomMessageDisplay(test.tower, SERVER, entry)
 	testing.expect(t, isPlaceholder, "expected no text of the message")
-	return {byTower, asked, text, last}
+	fields := headlessRoomMessageFields(test.tower, SERVER, entry.message)
+	return {byTower, asked, text, last, fields.decryptError}
 }
 
 // In a From join room nobody gives the phone the keys of what others wrote before it came. The
@@ -568,6 +570,7 @@ testMessageSyncRoomIsDoneWithWhatIsBeforeThisDevice :: proc(t: ^testing.T) {
 		"expected only the tower's chain asked for",
 	)
 	testing.expect_value(t, before.text, ROOM_BEFORE_DEVICE_TEXT)
+	testing.expect_value(t, before.inHarness, "before_device")
 
 	roomNetHold(&test.net, .Phone, before.byTower)
 	State_messageSyncRecheck(test.tower, SERVER, .Room, ROOM)
@@ -586,4 +589,5 @@ testMessageSyncFullHistoryRoomWaitsForKeysFromBefore :: proc(t: ^testing.T) {
 	syncTestExpectStored(t, test.tower, 0, 0, key = KEY)
 	testing.expect_value(t, len(before.asked), 2)
 	testing.expect(t, before.text != ROOM_BEFORE_DEVICE_TEXT, "expected it to wait")
+	testing.expect_value(t, before.inHarness, "no_key")
 }
