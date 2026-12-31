@@ -445,8 +445,8 @@ Locked account key, 176 bytes
   1    1   kdf = 1 (argon2id, version 0x13)
   2    2   zero
   4    12  memory in KiB (65536), passes (3), parallelism (1), 4 bytes each, as in PR #278's header
-  16   8   lockedAt, Unix seconds; at least one more than in the copy it replaces, never 0 and
-           never the greatest number, which nothing could come after (12.2)
+  16   8   lockedAt, Unix seconds; at least one more than in the copy it replaces, or the same at
+           the last date; never 0 and never the greatest number (12.2, "The last date")
   24   16  salt
   40   24  nonce
   64   48  XChaCha20-Poly1305(argon2id(passphrase, salt), nonce, account key seed (32),
@@ -2418,7 +2418,9 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
   the others for everything (`testAnOldFolderIsLockedAgain`), and again after 30 days if nobody had
   one (`passphrase_seek_after`). That is how long the servers keep the question for a computer that
   is off, so asking earlier would add nothing. Until the answer the others take it for a protected
-  one.
+  one. One rare folder waits longer: one that is put back from the 30 days after a question that
+  nobody could answer, and from before the passphrase. It keeps the clear key until they are over,
+  or until the passphrase is changed.
 
 **What a thief finds**
 
