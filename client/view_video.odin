@@ -12,7 +12,7 @@ package client
 // index) and video-monitor-cancel; Settings → Video's video-camera-device (index, -1 for the
 // default), video-preview, video-camera-resolution (0 360p, 1 480p, 2 720p), video-camera-fps
 // (15, 30), video-screen-resolution (0 720p, 1 1080p, 2 native), video-screen-fps (5, 15, 30),
-// video-receive-cameras; Admin → Video's admin-video-camera, admin-video-screen,
+// video-receive-cameras, video-pip-switch; Admin → Video's admin-video-camera, admin-video-screen,
 // admin-video-field (server ID, then the VideoAdminField value), admin-video-save and
 // admin-video-revert (server ID).
 
@@ -501,6 +501,26 @@ viewVideoSettings :: proc(
 	)
 	_ = ui.cutTop(&column, sectionGap)
 
+	pip := Config_videoPip(state.config)
+	videoSettingsLabel(ctx, &column, "Away from the call")
+	pipClicked := adminCheckbox(
+		ctx,
+		&column,
+		ui.idOf("video-pip-switch"),
+		"Show a small picture of the call",
+		pip,
+		true,
+	)
+	_ = ui.cutTop(&column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+	videoSettingsWrapped(
+		ctx,
+		&column,
+		"While you look at another room, a direct message or settings during a call. Drag it to " +
+		"another corner, or click it to go back to the call.",
+		ctx.theme.fgMuted,
+	)
+	_ = ui.cutTop(&column, sectionGap)
+
 	contentH := column.y - top
 	ui.scrollEnd(ctx, scrollID, area)
 	if contentH != videoUI.settingsContentH {
@@ -527,6 +547,8 @@ viewVideoSettings :: proc(
 		State_videoScreenSettingsChanged(state, {resolution = screenResolution, fps = screenFps})
 	case receiveClicked:
 		State_videoSetReceiveCameras(state, !receive)
+	case pipClicked:
+		State_videoSetPip(state, !pip)
 	case previewClicked:
 		if videoUI.previewRunning {
 			State_videoPreviewStop(state)

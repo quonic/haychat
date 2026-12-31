@@ -9,9 +9,10 @@ package client
 //   3. the layout (this file): VideoLayoutState says where each stream is placed. The call
 //      area (view_video.odin) reads it and draws each placement through viewVideoSurface.
 //
-// Pop-out windows and picture-in-picture (follow-ups) are more placements (PopOut, PiP) drawn
-// by another surface: the engine, the wire and the server do not change. Everything here is
-// pure (State in, plain values out), so tests check it without a window.
+// The picture-in-picture (#225, video_pip.odin) is one more placement (PiP), and pop-out windows (a
+// follow-up) will be another (PopOut), drawn by another surface: the engine, the wire and the
+// server do not change. Everything here is pure (State in, plain values out), so tests check it
+// without a window.
 
 import "../common"
 import "core:fmt"
@@ -30,8 +31,9 @@ VIDEO_UNDRAWN_PAUSE_MS :: 2000
 VIDEO_STRIP_SHARE :: f32(0.22)
 VIDEO_STRIP_MAX_HEIGHT :: 120
 
-// Where a stream is shown. PopOut and PiP are reserved for the follow-ups (9.2): nothing makes
-// them yet, and the call area draws only Grid, Stage and Strip.
+// Where a stream is shown. The call area draws Grid, Stage and Strip; PiP is the picture over
+// other rooms and screens (videoLayoutPlacePip). PopOut is reserved for its follow-up (9.2):
+// nothing makes it yet.
 VideoPlacementKind :: enum u8 {
 	Grid,
 	Stage,
@@ -89,6 +91,8 @@ VideoTile :: struct {
 	note:         string,
 	// What the stream says it sends (frames per second), for redraw pacing; 0 unknown.
 	fps:          int,
+	// When the server says that the stream began (0 for one's own).
+	startedAt:    i64,
 }
 
 VIDEO_WATCH_SCREEN_LABEL :: "Watch"
@@ -152,6 +156,7 @@ buildVideoTiles :: proc(
 		tile := VideoTile {
 			key = key,
 			fps = stream.fps,
+			startedAt = stream.startedAt,
 		}
 		name := ""
 		for row in participants {
@@ -411,6 +416,13 @@ videoLayoutPlace :: proc(
 		)
 		stripIndex += 1
 	}
+}
+
+// The only placement while the call area is not on screen: key in the picture-in-picture at rect.
+// What is focused stays, for the way back.
+videoLayoutPlacePip :: proc(layout: ^VideoLayoutState, key: VideoStreamKey, rect: ui.Rect) {
+	clear(&layout.placements)
+	append(&layout.placements, VideoPlacement{key = key, kind = .PiP, rect = rect})
 }
 
 // ── Wanted quality from drawn sizes (design 9.2) ──────────────────

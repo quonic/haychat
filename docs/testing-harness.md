@@ -2373,6 +2373,12 @@ and `admin-video-revert`; "Saved." follows the server's answer. **Current load**
 on scaling), asked for when Server settings opens and every 2 s while it stays open. Give the window
 `SDL_CAMERA_DRIVER=dummy` so Settings → Video lists no real camera.
 
+While the window shows something else than the call's room, `video-pip` is the picture-in-picture
+(#225, `client/view_video_pip.odin`), `video-pip-close` its button, and `video-pip-stream SERVER
+ROOM USER KIND` is drawn with it and says which stream it shows. It appears by itself, so `click-id`
+waits half a second for it as for every such button. Settings → Video's switch is
+`video-pip-switch`.
+
 ```text
 video-source camera pattern:640x360@15
 click-id room-voice 1 1
@@ -2570,9 +2576,11 @@ voice bar (her self view joins the grid), focuses bob's tile and goes back with 
 shares a 1280x720 pattern screen, whose tile offers Watch, which she clicks (the screen is
 focused and drawn); Settings → Video shows her camera's self view; in Server settings → Admin →
 Video she saves a streams-per-room limit one lower (bob must print `video_settings` with it) and
-then the server's own again (bob prints it too); last she looks at her other room for three
-seconds and comes back, and bob's newest camera `video_bitrate` must say `"paused":true` and
-then `"paused":false` (V11).
+then the server's own again (bob prints it too); last she looks at her other room and comes back,
+and bob's newest camera `video_bitrate` must say `"paused":true` and then `"paused":false` (V11).
+The screen she watches is in the picture-in-picture meanwhile (#225): it must not pause before she
+closes that, and must then. In Settings the picture is back, and a click on it goes to the call.
+After her window has closed, one of 800x480 shows bob's camera over their direct conversation.
 Step 17 starts with a settings file (#68,
 [Settings Files in the Window](#settings-files-in-the-window)): alice exports hers, which must hold
 no key, and imports another through its confirmation. The change must be in her `config.json` and

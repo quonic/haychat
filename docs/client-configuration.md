@@ -144,6 +144,7 @@ version has started on a profile, no older one does, so raising it is a breaking
 | `video_camera_resolution` | The largest camera picture to capture: `"360p"` (640×360), `"480p"` (854×480, so a 4:3 camera's 640×480 fits) or `"720p"` (default, 1280×720). The camera's own mode nearest to it that does not exceed it is used where the camera has one (see [Camera](#camera)); the server's video caps always win |
 | `video_camera_fps` | The camera's frame rate: `15` or `30` (default). Another number reads as the nearer of the two |
 | `video_receive_cameras` | Whether the cameras of the voice room you are in play at once (#207, V5): `true` (default, left unset) receives every camera at the small size; `false` asks the server for no camera until you watch one. Screen shares always wait for **Watch** |
+| `video_picture_in_picture` | Whether one stream of the call you are in goes on in a small picture while the window shows something else (#225; Settings → Video): `true` (default, left unset) or `false`, which pauses all video then |
 | `remove_photo_details` | Whether PNG, JPEG, GIF and WebP pictures are uploaded without their location, time, camera and comments (#287; Settings → Files): `true` (default, left unset) or `false`. Read when a file is attached or tried again. Any other value is [an error](#a-config-that-cannot-be-read), so a mistyped `false` does not start the client. See [Files](user-guide.md#files) in the user guide for what is removed and what stays |
 | `picture_auto_load` | Whether pictures in view are downloaded by themselves (#142): `true` (default, left unset) or `false`, which makes every picture wait for the user. The size limit (10 MB as stored) and the rules for Public rooms and direct conversations (`servers[].picture_rooms[]`, `servers[].picture_people[]`) hold as well. Any other value is [an error](#a-config-that-cannot-be-read), so a mistyped `false` does not start the client. In the window it is Settings → General → **Load pictures automatically**. See [Pictures](user-guide.md#pictures) in the user guide |
 | `picture_play_animations` | Whether GIFs play while they are in view and the window is active (#142): `true` or `false`. Unset, the default, it follows the desktop: they play unless it asks for less motion, which the window reads once when it starts (until then, for at most 2 seconds or so, none plays by itself; Linux: the settings portal's `org.freedesktop.appearance` `reduced-motion`, else GNOME's `enable-animations`; Windows: "Animation effects"). In the window it is Settings → General → **Play GIFs**, which always writes the key; take it out to follow the desktop again. Any other value is [an error](#a-config-that-cannot-be-read). See [Pictures](user-guide.md#pictures) in the user guide |
@@ -246,6 +247,7 @@ table above under the same names, and has nothing that is not a preference:
   "voice_mode": "push_to_talk",
   "voice_ptt_key": "F5",
   "video_receive_cameras": true,
+  "video_picture_in_picture": true,
   "servers": [
     {
       "host": "chat.example.com",
@@ -263,7 +265,8 @@ table above under the same names, and has nothing that is not a preference:
 - **In it:** `display_name`; `voice_mode`, `voice_ptt_key`, `voice_ptt_global`,
   `voice_vad_threshold_db`, `voice_input_gain`, `voice_output_volume`, `voice_bitrate`,
   `voice_noise_suppression`, `voice_echo_cancellation`; `video_screen_resolution`,
-  `video_screen_fps`, `video_camera_resolution`, `video_camera_fps`, `video_receive_cameras`; and
+  `video_screen_fps`, `video_camera_resolution`, `video_camera_fps`, `video_receive_cameras`,
+  `video_picture_in_picture`; and
   of each server `host`, `port`, `pinned_server_public_key`, `display_name`, `user_voice[]`, and
   `name` and `short_name` unless they are the automatic ones. An export writes a setting that has
   its default too.

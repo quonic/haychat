@@ -121,6 +121,7 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 		if clickedTab != form.tab {
 			State_selectSettingsTab(state, clickedTab)
 		}
+		State_videoPipSetArea(state, {r.x, column.y, r.w, r.y + r.h - column.y})
 		if form.tab == .Voice {
 			viewVoiceSettings(state, ctx, column)
 			return
