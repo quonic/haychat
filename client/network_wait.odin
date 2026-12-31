@@ -37,7 +37,7 @@ NetworkWaitResult :: enum u8 {
 @(private)
 NetworkPollResult :: enum u8 {
 	Waited,
-	Closed, // one of the sockets is closed, and none has something to read
+	Closed, // the wait ended for a closed socket, and none has something to read
 	Failed,
 }
 
@@ -211,8 +211,9 @@ ClientNetworkWorker_wait :: proc(worker: ^ClientNetworkWorker) -> NetworkWaitRes
 	// Rounded up, or the last part of a millisecond would be a busy loop.
 	timeoutMS := i32((wait + time.Millisecond - 1) / time.Millisecond)
 	result := networkPollSockets(sockets[:], readable, timeoutMS)
-	// A socket closed during the wait can end it before the wake-up does. The next pass drops or
-	// replaces it; one that stays would make a busy loop.
+	// On Windows a socket closed during the wait ends it before the wake-up does. On Linux one that
+	// was closed just before does. The next pass drops or replaces it; one that stays would make a
+	// busy loop on Linux.
 	closedNow := result == .Closed && !worker.closedBefore
 	worker.closedBefore = result == .Closed
 	if result != .Waited && !closedNow {

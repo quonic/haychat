@@ -21,6 +21,9 @@ networkPollSockets :: proc(
 			events = win32.POLLRDNORM,
 		}
 	}
+	// A socket closed during the wait ends it, with POLLNVAL. One that was closed before does not,
+	// as long as another is open: WSAPoll sets POLLNVAL, waits the whole time and returns 0. With
+	// none open it fails at once.
 	count := win32.WSAPoll(raw_data(entries), win32.c_ulong(len(entries)), timeoutMS)
 	if count < 0 {
 		return .Failed

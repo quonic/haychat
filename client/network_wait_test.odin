@@ -8,8 +8,11 @@ import "core:thread"
 import "core:time"
 import "vendor:ENet"
 
-// Longer than any of these tests may take: a wait that ends did so for its reason, and a wake-up
-// that got lost fails its test.
+// The longest wait here. One that ends sooner did so for its reason; one that lasts this long
+// missed what should have ended it, and its test fails.
+@(private = "file")
+LONGEST :: 5 * time.Second
+// Only calculated with, never waited for.
 @(private = "file")
 NEVER :: 10 * time.Minute
 @(private = "file")
@@ -75,7 +78,7 @@ networkWaitTestStart :: proc(t: ^testing.T) -> ^NetworkWaitTest {
 
 	h.worker = new(ClientNetworkWorker)
 	h.worker.transports = h.transports[:]
-	h.worker.longestWait = NEVER
+	h.worker.longestWait = LONGEST
 	h.worker.wakeUp = networkWakeUpOpen()
 	assert(h.worker.wakeUp != nil, "expected a wake-up socket over loopback")
 	return h
@@ -297,10 +300,11 @@ testNetworkWaitTakesItsWakeUp :: proc(t: ^testing.T) {
 	testing.expect_value(t, ClientNetworkWorker_wait(h.worker), NetworkWaitResult.TimedOut)
 }
 
-// A socket closed during the wait means another look at once, but one that stays closed must not
-// make the worker spin.
+// A closed socket must not make the worker spin. poll ends each wait on one at once, so the first
+// means another look and later ones a short sleep. WSAPoll ends a wait only for a socket that is
+// closed during it (the next test), and waits its full time on one that was closed before.
 @(test)
-testNetworkWaitEndsForAClosedSocket :: proc(t: ^testing.T) {
+testNetworkWaitDoesNotSpinOnAClosedSocket :: proc(t: ^testing.T) {
 	h := networkWaitTestStart(t)
 	defer networkWaitTestStop(h)
 	transport := &h.transports[0]
@@ -308,23 +312,56 @@ testNetworkWaitEndsForAClosedSocket :: proc(t: ^testing.T) {
 	defer transport.enetHost.socket = socket
 	// Never opened: the number of a closed one may belong to another test by now.
 	CLOSED :: ENet.Socket(1 << 20)
+	h.worker.longestWait = 50 * time.Millisecond
 
+	expected := [?]NetworkWaitResult{.Woken, .Fallback, .Fallback}
+	when ODIN_OS == .Windows {
+		expected = {.TimedOut, .TimedOut, .TimedOut}
+	}
 	transport.enetHost.socket = CLOSED
-	testing.expect_value(t, ClientNetworkWorker_wait(h.worker), NetworkWaitResult.Woken)
-	testing.expect_value(t, ClientNetworkWorker_wait(h.worker), NetworkWaitResult.Fallback)
-	testing.expect_value(t, ClientNetworkWorker_wait(h.worker), NetworkWaitResult.Fallback)
-
+	for want in expected {
+		testing.expect_value(t, ClientNetworkWorker_wait(h.worker), want)
+	}
 	transport.enetHost.socket = socket
-	h.worker.longestWait = 20 * time.Millisecond
 	testing.expect_value(t, ClientNetworkWorker_wait(h.worker), NetworkWaitResult.TimedOut)
 	transport.enetHost.socket = CLOSED
-	testing.expect_value(t, ClientNetworkWorker_wait(h.worker), NetworkWaitResult.Woken)
+	testing.expect_value(t, ClientNetworkWorker_wait(h.worker), expected[0])
+}
+
+when ODIN_OS == .Windows {
+	// poll does not notice this one.
+	@(test)
+	testNetworkWaitEndsForASocketClosedDuringIt :: proc(t: ^testing.T) {
+		h := networkWaitTestStart(t)
+		defer networkWaitTestStop(h)
+		transport := &h.transports[0]
+		socket := transport.enetHost.socket
+		defer transport.enetHost.socket = socket
+		h.worker.longestWait = time.Second
+
+		// A socket closed before WSAPoll began, on a busy machine, does not end the wait: again.
+		result := NetworkWaitResult.TimedOut
+		for attempt := 0; attempt < 5 && result == .TimedOut; attempt += 1 {
+			address: ENet.Address
+			opened := ENet.socket_create(.DATAGRAM)
+			assert(opened != ENet.SOCKET_NULL, "expected a socket")
+			assert(ENet.address_set_host(&address, "127.0.0.1") == 0, "expected 127.0.0.1")
+			assert(ENet.socket_bind(opened, &address) == 0, "expected the socket to bind")
+			transport.enetHost.socket = opened
+			result = networkWaitTestDuring(h, proc(h: ^NetworkWaitTest) {
+				time.sleep(100 * time.Millisecond)
+				ENet.socket_destroy(h.transports[0].enetHost.socket)
+			})
+		}
+		testing.expect_value(t, result, NetworkWaitResult.Woken)
+	}
 }
 
 @(test)
 testNetworkWaitIsAsLongAsNothingIsDue :: proc(t: ^testing.T) {
 	h := networkWaitTestStart(t)
 	defer networkWaitTestStop(h)
+	h.worker.longestWait = NEVER
 	transport := &h.transports[0]
 	now := time.tick_now()
 	expect :: proc(
@@ -399,6 +436,7 @@ testNetworkWaitSeesWhatAPassLeft :: proc(t: ^testing.T) {
 	due := 0
 	for networkWaitTestReceived(h) < COUNT {
 		result := ClientNetworkWorker_wait(h.worker)
+		testing.expect(t, result != .TimedOut, "expected the wait to end for a packet")
 		due += result == .Due ? 1 : 0
 		ClientNetworkWorker_servicePass(h.worker)
 		networkWaitTestServe(h)
@@ -406,7 +444,8 @@ testNetworkWaitSeesWhatAPassLeft :: proc(t: ^testing.T) {
 	testing.expect(t, due > 0, "expected a pass to leave packets behind")
 }
 
-// The worker's own thread, with no wait that ends by itself: packets, then the stop.
+// The worker's own thread: packets, then the stop. One that it only sees at the end of its wait
+// takes about as long as that.
 @(test)
 testNetworkWorkerLosesNoWakeUp :: proc(t: ^testing.T) {
 	h := networkWaitTestStart(t)
@@ -414,12 +453,16 @@ testNetworkWorkerLosesNoWakeUp :: proc(t: ^testing.T) {
 	worker := h.worker
 	worker.thread = thread.create_and_start_with_data(worker, ClientNetworkWorker_run, context)
 	for round in 1 ..= 300 {
+		sentAt := time.tick_now()
 		networkWaitTestSend(h, 1)
 		for networkWaitTestReceived(h) < u64(round) {
 			networkWaitTestServe(h)
 			time.sleep(10 * time.Microsecond)
 		}
+		took := time.tick_since(sentAt)
+		testing.expectf(t, took < LONGEST / 2, "packet %d was seen after %v", round, took)
 	}
+	stopAt := time.tick_now()
 	for sync.atomic_load(&worker.stopping) == false {
 		ClientNetworkWorker_lock(worker)
 		sleeping := worker.sleeping
@@ -431,15 +474,19 @@ testNetworkWorkerLosesNoWakeUp :: proc(t: ^testing.T) {
 		time.sleep(100 * time.Microsecond)
 	}
 	testing.expect(t, worker.thread == nil, "expected the thread to stop")
+	took := time.tick_since(stopAt)
+	testing.expectf(t, took < LONGEST / 2, "the thread stopped after %v", took)
 }
 
 @(test)
 testNetworkWaitWithoutAWakeUpLooksOften :: proc(t: ^testing.T) {
 	testing.set_fail_timeout(t, TEST_LIMIT)
 	worker := ClientNetworkWorker {
-		longestWait = NEVER,
+		longestWait = LONGEST,
 	}
+	start := time.tick_now()
 	result := ClientNetworkWorker_wait(&worker)
+	took := time.tick_since(start)
 	// Linux waits on no socket at all, Windows sleeps.
 	testing.expectf(
 		t,
@@ -447,4 +494,5 @@ testNetworkWaitWithoutAWakeUpLooksOften :: proc(t: ^testing.T) {
 		"expected a short wait, got %v",
 		result,
 	)
+	testing.expectf(t, took < LONGEST / 2, "the short wait took %v", took)
 }
