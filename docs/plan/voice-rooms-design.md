@@ -393,6 +393,8 @@ Rejected:
   frames above the threshold (default −45 dBFS, configurable, shown against a live level
   meter in Settings) and a hangover of 300 ms (15 frames) below it. While the gate is closed
   the client sends nothing. The last frame of a talk spurt carries `FLAG_END_OF_SPURT`.
+  (Update, issue 35: the first frame of the attack is held back and sent before the one that opens
+  the gate, so a talk spurt keeps its first 20 ms.)
 - **Push-to-talk:** the gate is open only while the PTT key is held. The key is read through
   SDL keyboard events while the window has focus. A global hotkey that works while the
   window is unfocused needs per-platform code (X11 has no portable answer and Wayland needs
