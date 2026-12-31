@@ -84,6 +84,19 @@ State_wipeSignUpForm :: proc(state: ^State) {
 	wipeBuffer(&form.code)
 	wipeBuffer(&form.reason)
 	SignUpForm_setError(form, "")
+	State_takeBackSignUp(state, form.serverID)
+}
+
+// A form that waits for its connection (signUpWaits) is the person's again: what it says now is not
+// what they sent off, so it goes out when they press Sign up once more (#419).
+@(private = "file")
+State_takeBackSignUp :: proc(state: ^State, serverID: int) {
+	index := State_serverConnectionIndex(state^, serverID)
+	if index < 0 || !state.serverConnections[index].signUpWaits {
+		return
+	}
+	state.serverConnections[index].signUpWaits = false
+	state.serverConnections[index].signUp = .Ended
 }
 
 // The form for serverID: another server's leftovers (its code included) are wiped first.
@@ -102,6 +115,7 @@ State_prefillSignUpCode :: proc(state: ^State, serverID: int, code: string) {
 	wipeBuffer(&form.code)
 	append(&form.code, code)
 	SignUpForm_setError(form, "")
+	State_takeBackSignUp(state, serverID)
 }
 
 // What a person typed or pasted as a code, without spaces, tabs, line breaks and dashes, in
@@ -324,6 +338,7 @@ State_signUpReconnect :: proc(state: ^State, serverID: int) {
 	State_retryConnection(state, serverID)
 }
 
+// The server's answer, or the end of the connection: no form waits for it any longer.
 @(private = "file")
 ServerConnection_setSignUp :: proc(
 	connection: ^ServerConnection,
@@ -331,6 +346,7 @@ ServerConnection_setSignUp :: proc(
 	message: string,
 ) {
 	connection.signUp = phase
+	connection.signUpWaits = false
 	delete(connection.signUpMessage)
 	connection.signUpMessage = strings.clone(message)
 }
@@ -354,21 +370,19 @@ State_registrationRequired :: proc(state: ^State, event: ^ClientTransportRuntime
 	if event.registrationRequestStatus == .Pending {
 		phase = .Pending
 	}
+	// #419: the person pressed Sign up already, and the form is as they left it.
+	sendsForm := connection.signUpWaits && phase == .Required
 	ServerConnection_setSignUp(connection, phase, event.message)
-	sendsForm := connection.signUpWaits
-	connection.signUpWaits = false
 	if phase == .Pending {
 		// The code went out with an earlier session; it is not needed again.
 		State_wipeSignUpFormFor(state, event.serverID)
 		State_clearLinkInvite(state, event.serverID)
-	} else {
+	} else if !sendsForm {
 		// A link's invite fills the form again after a rebuilt transport or an ended session.
 		State_refillLinkInvite(state, event.serverID)
 	}
 	State_keepNewPin(state, event)
-	// #419: the person pressed Sign up already. Not when another server's screen took the form
-	// meanwhile: what they typed is gone then, and an Open server would take an empty one.
-	if sendsForm && phase == .Required && state.signUpForm.serverID == event.serverID {
+	if sendsForm {
 		State_submitSignUp(state, event.serverID)
 	}
 }
@@ -415,7 +429,6 @@ State_registrationConnectionChanged :: proc(state: ^State, event: ^ClientTranspo
 		connection.videoSettings = event.videoSettings
 		connection.videoSessionLimits = event.videoSessionLimits
 		connection.signUpRequestStatus = .None
-		connection.signUpWaits = false
 		ServerConnection_setSignUp(connection, .None, "")
 		State_wipeSignUpFormFor(state, event.serverID)
 		// Signed in (Created, or an account that already existed): a link's invite is done.
@@ -439,14 +452,12 @@ State_registrationConnectionChanged :: proc(state: ^State, event: ^ClientTranspo
 			// Check again or Start again could not reach the server: the screen stays, with
 			// the reason (buildSignUpView), and the banner's retry still runs. A form that waits
 			// for the connection does so for as long as the client tries.
-			if connection.signUpWaits && !connection.retryable {
-				connection.signUpWaits = false
-				connection.signUp = .Ended
+			if !connection.retryable {
+				State_takeBackSignUp(state, event.serverID)
 			}
 		}
 	case .Disconnected:
 		if connection.signUp != .None {
-			connection.signUpWaits = false
 			ServerConnection_setSignUp(connection, .None, "")
 			State_wipeSignUpFormFor(state, event.serverID)
 		}

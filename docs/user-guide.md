@@ -216,7 +216,7 @@ the room, instead of signing you in. The rules behind it are in
   also for an expired, revoked or used-up one) stays in the field so you can fix it.
 - **Take your time.** The server stops waiting for the form after a while (10 minutes on most
   servers) or a few codes that were not valid. The screen says so, what you typed stays, and **Sign
-  up** connects again and sends it.
+  up** connects again and sends it. Opening another server clears the form.
 - **Waiting for approval:** the request waits until someone approves it. If that is within those 10
   minutes and the client is open, you are signed in at once; otherwise **Check again** later.
 - **Sign-up declined:** shown with the reason, if one was given, like a ban: the client does not

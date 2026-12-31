@@ -785,6 +785,95 @@ testSignUpWaitsForTheConnection :: proc(t: ^testing.T) {
 		State_serverConnection(&state, 1209).signUp == .Required,
 		"expected the screen to ask again instead",
 	)
+
+	// So did a server that has none: the person only looked at it, and the form is wiped.
+	State_pasteSignUpCode(&state, 1209, REGISTRATION_TEST_CODE)
+	testApplySignUpEnded(&state, 1209, common.REGISTRATION_TIMED_OUT_MESSAGE)
+	testExpectString(t, State_submitSignUp(&state, 1209), "", "the sign-up")
+	State_switchToServer(&state, 77)
+	State_switchToServer(&state, 1209)
+	view = buildSignUpView(&state)
+	testing.expect(
+		t,
+		view.phase == .Ended &&
+		view.showForm &&
+		view.reconnecting &&
+		!view.submitEnabled &&
+		len(state.signUpForm.code) == 0 &&
+		strings.contains(view.text, SIGN_UP_FORM_EMPTY_TEXT) &&
+		!strings.contains(view.text, SIGN_UP_FORM_KEPT_TEXT),
+		"expected an empty form that does not claim to have been kept",
+	)
+	testApplyRegistrationRequired(&state, 1209, .Open)
+	testing.expect(
+		t,
+		len(registrationTestRequests) == 0 &&
+		State_serverConnection(&state, 1209).signUp == .Required,
+		"expected the wiped form not to be sent",
+	)
+
+	// The server that the form waited for declined the request, which wipes it too.
+	State_pasteSignUpCode(&state, 1209, REGISTRATION_TEST_CODE)
+	testApplySignUpEnded(&state, 1209, common.REGISTRATION_TIMED_OUT_MESSAGE)
+	testExpectString(t, State_submitSignUp(&state, 1209), "", "the sign-up")
+	testApplySignUpEnded(
+		&state,
+		1209,
+		common.REGISTRATION_DECLINED_MESSAGE,
+		.RegistrationDeclined,
+	)
+	view = buildSignUpView(&state)
+	testing.expect(
+		t,
+		view.phase == .Declined && view.showStartAgain && len(state.signUpForm.code) == 0,
+		"expected the request declined and the form wiped",
+	)
+	State_signUpReconnect(&state, 1209)
+	testApplyRegistrationRequired(&state, 1209, .Open)
+	testing.expect(
+		t,
+		len(registrationTestRequests) == 0 &&
+		State_serverConnection(&state, 1209).signUp == .Required,
+		"expected Start again to send nothing",
+	)
+}
+
+// #419: what goes out by itself is what the form said when the person pressed Sign up, whatever an
+// invite link has to add.
+@(test)
+testSignUpSendsWhatTheFormSaid :: proc(t: ^testing.T) {
+	testHoldLock(t, &registrationSendBridgeTestMutex, testRegistrationRestore)
+	testRegistrationUseStub(1211)
+	state := testUpdateStateForServer(testRegistrationServer(1211))
+	defer State_deinit(&state)
+	testApplyRegistrationRequired(&state, 1211, .Open)
+	State_setLinkInvite(&state, 1211, REGISTRATION_TEST_CODE)
+	State_refillLinkInvite(&state, 1211)
+	testing.expect(t, len(state.signUpForm.code) > 0, "expected the link's code in the form")
+
+	// They want the plain account, without the link's code.
+	clear(&state.signUpForm.code)
+	testApplySignUpEnded(&state, 1211, common.REGISTRATION_TIMED_OUT_MESSAGE)
+	testExpectString(t, State_submitSignUp(&state, 1211), "", "the sign-up")
+	testApplyRegistrationRequired(&state, 1211, .Open)
+	testing.expect(
+		t,
+		len(registrationTestRequests) == 1 && len(registrationTestRequests[0].code) == 0,
+		"expected the form sent as it was, without a code",
+	)
+
+	// A link opened while a form waits fills in another code. Nothing is sent until they say so.
+	testApplySignUpEnded(&state, 1211, common.REGISTRATION_TIMED_OUT_MESSAGE)
+	testExpectString(t, State_submitSignUp(&state, 1211), "", "the sign-up")
+	State_prefillSignUpCode(&state, 1211, REGISTRATION_TEST_CODE)
+	testApplyRegistrationRequired(&state, 1211, .Open)
+	testing.expect(
+		t,
+		len(registrationTestRequests) == 1 &&
+		State_serverConnection(&state, 1211).signUp == .Required &&
+		len(state.signUpForm.code) > 0,
+		"expected the link's code in the form, and not sent",
+	)
 }
 
 @(test)

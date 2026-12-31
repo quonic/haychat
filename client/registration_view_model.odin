@@ -41,6 +41,7 @@ SIGN_UP_PENDING_TEXT ::
 	"the server, without sending your code again."
 SIGN_UP_ENDED_TEXT :: "The sign-up ended before your account was made"
 SIGN_UP_FORM_KEPT_TEXT :: "What you typed is still here: Sign up connects again and sends it"
+SIGN_UP_FORM_EMPTY_TEXT :: "Sign up connects again and sends the form"
 
 registrationModeText :: proc(mode: common.RegistrationMode) -> string {
 	switch mode {
@@ -109,11 +110,14 @@ buildSignUpView :: proc(state: ^State, allocator := context.temp_allocator) -> (
 				CLIENT_REGISTRATION_ENDED_MESSAGE,
 			)
 			reason = strings.trim_prefix(reason, ": ")
+			// Another server's screen may have wiped it meanwhile.
+			isFilledIn :=
+				form.serverID == serverID && (len(form.code) > 0 || len(form.reason) > 0)
 			view.text = fmt.aprintf(
 				"%s: %s. %s.",
 				SIGN_UP_ENDED_TEXT,
 				len(reason) > 0 ? reason : CLIENT_REGISTRATION_CLOSED_REASON,
-				SIGN_UP_FORM_KEPT_TEXT,
+				isFilledIn ? SIGN_UP_FORM_KEPT_TEXT : SIGN_UP_FORM_EMPTY_TEXT,
 				allocator = allocator,
 			)
 		}
@@ -123,7 +127,8 @@ buildSignUpView :: proc(state: ^State, allocator := context.temp_allocator) -> (
 		view.submitLabel = connection.signUp == .Submitting ? "Signing up…" : "Sign up"
 		view.submitEnabled =
 			connection.signUp != .Submitting &&
-			(connection.status == .Registering || connection.signUp == .Ended)
+			(connection.status == .Registering ||
+					connection.signUp == .Ended && connection.status == .Failed)
 		view.error = formError
 		if connection.signUp == .Refused {
 			view.error = connection.signUpMessage
