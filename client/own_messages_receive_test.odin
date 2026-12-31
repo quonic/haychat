@@ -516,7 +516,7 @@ testWhoseMessagesCount :: proc(t: ^testing.T) {
 	TestDeviceAccount_remove(&net.account, phone.device, 6_000)
 	net.list = TestDeviceAccount_list(net.account, 6_000)
 	OwnTestNet_tellKeys(&net, .A)
-	OwnTestNet_run(&net, 5_000)
+	OwnTestNet_run(&net, 60_000)
 	confirmed := net.confirmed
 	before.to, before.envelope = laptop.device.key, slice.clone(before.envelope)
 	append(&net.mail, before)

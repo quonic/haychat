@@ -20,6 +20,8 @@ import "core:time"
 // - A device without a cursor is new. It gets everything, in parts that say so (SetPart).
 // - Everything goes through every server that both devices are on, because one of them may hold it
 //   back. Taking it twice does nothing.
+// - What another device said is passed on to those that it cannot reach itself. Once it is removed,
+//   its messages are gone, and everybody who is left tells the others everything once more.
 // - An account with one computer has no cursor, no file and sends nothing.
 //
 // The file, own-messages.dat among the key stores, has the numbers, the cursors and what was
@@ -499,13 +501,18 @@ OwnMessages_startDueSets :: proc(own: ^OwnMessages) {
 		if !device.isDue || (since >= 0 && since < OWN_EVERYTHING_INTERVAL_SECONDS) {
 			continue
 		}
-		device.isDue = false
-		device.everythingAt = now
-		own.isChanged = true
-		for &route in own.routes {
-			if route.deviceKey == device.deviceKey {
-				OwnRoute_restart(&route)
-			}
+		OwnMessages_tellEverything(own, &device)
+	}
+}
+
+@(private = "file")
+OwnMessages_tellEverything :: proc(own: ^OwnMessages, device: ^OwnPeerDevice) {
+	device.isDue = false
+	device.everythingAt = e2eeNowUnix()
+	own.isChanged = true
+	for &route in own.routes {
+		if route.deviceKey == device.deviceKey {
+			OwnRoute_restart(&route)
 		}
 	}
 }
@@ -556,10 +563,18 @@ OwnMessages_tidy :: proc(state: ^State, servers: []common.IdentityPublicKeyBytes
 			own.isChanged = true
 		}
 	}
+	isRemoved := false
 	#reverse for device, index in own.devices {
 		if !isActive(active, device.deviceKey) {
 			unordered_remove(&own.devices, index)
-			own.isChanged = true
+			own.isChanged, isRemoved = true, true
+		}
+	}
+	if isRemoved {
+		// What it told this computer was not passed on to those that it reached itself, and the
+		// server has deleted what it had sent them.
+		for &device in own.devices {
+			OwnMessages_tellEverything(own, &device)
 		}
 	}
 	now := e2eeNowUnix()

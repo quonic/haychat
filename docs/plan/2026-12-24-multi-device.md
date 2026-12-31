@@ -2115,7 +2115,8 @@ passphrase (6B), and removing a lost computer (6C). This section grows with each
   own. Part 6C needs this to take back what a stolen computer said.
 - **A computer passes on what it heard,** with the names of those it had it from, because two of the
   account's computers may have no server in common. It does not tell those whom the other one reaches
-  by itself.
+  by itself. **After a removal** each of the others tells the rest everything once more: the server
+  deletes what the removed computer had sent, and nobody else had said that.
 
 **No list of messages, but numbers and cursors**
 

@@ -385,6 +385,42 @@ testARemovedComputerHearsNothingMore :: proc(t: ^testing.T) {
 	}
 }
 
+// What the laptop said is not passed on to the phone, which it reaches itself. If it is removed
+// before the phone has read that, the desktop has to say it.
+@(test)
+testARemovalMakesTheOthersTellEverything :: proc(t: ^testing.T) {
+	net: OwnTestNet
+	OwnTestNet_begin(t, &net)
+	defer OwnTestNet_end(&net)
+	desktop := OwnTestNet_add(&net, "desktop")
+	laptop := OwnTestNet_add(&net, "laptop", withFiles = true)
+	phone := OwnTestNet_add(&net, "phone")
+	OwnTestNet_run(&net, 60_000)
+	OwnTestComputer_disconnect(&net, phone, .A)
+	bob := ownTestContact(OWN_TEST_BOB)
+	OwnTestComputer_meet(&net, laptop, .A, bob)
+	OwnTestNet_run(&net, 60_000)
+	expectPinned("told by the laptop", &net, desktop, .A, bob)
+
+	// The laptop is removed, and with it goes what it has said to the phone.
+	TestDeviceAccount_remove(&net.account, laptop.device, 5_000)
+	net.list = TestDeviceAccount_list(net.account, 5_000)
+	#reverse for mail, index in net.mail {
+		if mail.from == laptop.device.key {
+			delete(mail.envelope)
+			ordered_remove(&net.mail, index)
+		}
+	}
+	OwnTestNet_tellKeys(&net, .A)
+	// Nobody seals anything for the phone before it has a key from after the removal.
+	OwnTestComputer_connect(&net, phone, .A)
+	OwnTestNet_run(&net, 60_000)
+	expectPinned("told by the desktop after the removal", &net, phone, .A, bob)
+	sent := net.sentBy["desktop"]
+	OwnTestNet_run(&net, 2 * 60 * 60_000)
+	testing.expect_value(t, net.sentBy["desktop"], sent)
+}
+
 // A computer that lacks something asks for everything. It gets it at most once an hour, however
 // often it asks.
 @(test)
