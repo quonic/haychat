@@ -907,7 +907,8 @@ in an encrypted room (🔒) video is end-to-end encrypted like the room's voice.
   menu) to show it large with the others in a row under it; click it again, press Esc, or
   choose **Back to grid** to return.
 - **Tile menu** (right-click): **Focus** or **Back to grid**, **Watch** or **Stop watching** for a
-  screen, and for others **Mute for me** and their volume, as on their voice row.
+  screen, and for others **Mute for me** and their volume, as on their voice row. Whoever may kick
+  people also gets **Stop video…** (see [Stopping someone's video](#stopping-someones-video)).
 - **Looking away:** while the window shows another room, a direct conversation or a settings
   screen, one stream of the call goes on in a small picture over it, and your client asks the
   server to stop sending you the others. They come back when you return; voice keeps playing.
@@ -925,6 +926,23 @@ in an encrypted room (🔒) video is end-to-end encrypted like the room's voice.
 - **Less for small pictures:** a small tile is sent fewer frames than a large one.
 - **What the server sees:** who shares, when, the size and frame rate of each stream and the
   size of every frame, also in encrypted rooms; not the pictures there.
+
+### Stopping someone's video
+
+Admins, and accounts with **Kick people** for those who rank below them, can end somebody's camera
+and screen share without removing them: right-click a tile of theirs and choose **Stop video…**. The
+entry is greyed out, and says why, on your own tile, on an admin's and on that of somebody who does
+not rank below you.
+
+- A confirmation opens in Server settings, where you can write a reason. The person reads it.
+- Both their camera and their screen end, and they can share neither for **10 minutes**, in any room
+  and from any of their computers. They stay in voice and can write. You cannot take this back early;
+  stopping them again starts the 10 minutes again.
+- Under their voice buttons the person reads "A moderator stopped your video. You can share again in
+  10 minutes." with your reason, not who it was. When they try earlier, they read it again, with the
+  minutes that are left.
+- Admins find it in the [Moderation Log](#moderation-log).
+- A restart of the server ends the 10 minutes.
 
 ### Settings → Video
 
@@ -1427,13 +1445,13 @@ highest role: a button is greyed out for everyone, and every role, that does not
 
 Admins (only admins) find **Moderation log** in Server settings after **Removed files**. It lists
 everything done to accounts and roles, newest first, by admins and by holders of roles: who made
-or removed an admin, renamed, kicked, banned, unbanned or restricted somebody, gave or took roles,
-and who made, changed, moved or deleted a role, with the time, the reason, and what was different
-before. Names are those of that time, with today's behind them when it changed. Under a ban stand
-the encrypted rooms that could not be changed and still listed the person, also when a moderator
-made the ban: ban them again to retry. Roles that somebody got from an invite code are there too,
-as given by whoever made the code. **Load more** goes back further; nothing is ever deleted
-from it.
+or removed an admin, renamed, kicked, banned, unbanned or restricted somebody or stopped their
+video, gave or took roles, and who made, changed, moved or deleted a role, with the time, the
+reason, and what was different before. Names are those of that time, with today's behind them when
+it changed. Under a ban stand the encrypted rooms that could not be changed and still listed the
+person, also when a moderator made the ban: ban them again to retry. Roles that somebody got from an
+invite code are there too, as given by whoever made the code. **Load more** goes back further;
+nothing is ever deleted from it.
 
 To see one person's part of it, type some of their name into **Search for a person** and click
 them. **What was done to them** and **What they did** switch between the two sides, and **Show
@@ -1562,8 +1580,8 @@ Under the accounts, admins and holders of **Manage roles** see **Roles**: every 
 allows and how many accounts hold it, **New role…**, and **Up**, **Down** and **Edit…** on each.
 
 - The order is a **rank**: the highest role comes first, and people rank by their highest role.
-  Someone who is not an admin can kick, ban, rename or give roles only to people who rank below
-  them. `admin` always comes first.
+  Someone who is not an admin can kick, ban or rename people, stop their video or give them roles
+  only when they rank below them. `admin` always comes first.
 - Move a role with **Up** and **Down**, or click it and use the keyboard: the arrow keys pick
   another role, Alt with the arrow keys moves the picked one, and Enter opens its form. A new role
   starts at the bottom.

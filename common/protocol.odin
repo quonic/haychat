@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 57
+protocolVersion: ProtocolVersion = 58
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -566,6 +566,8 @@ MessageType :: enum {
 	ClientEnvelopeWraps, // ClientEnvelopeWrapsPayload
 	// Protocol 57 (#86, device_protocol.odin): which of an account's devices are online.
 	ServerAccountDevices, // ServerAccountDevicesPayload: to the account's own devices
+	// Protocol 58 (#230): who may kick an account may also stop its video.
+	ClientAdminStopVideo, // ClientAdminStopVideoPayload: KickMembers, ends an account's streams
 }
 
 // Whether a member is a retired placeholder (#33): never sent by either side and refused by
@@ -2136,6 +2138,7 @@ ServerReadMarkerPayload :: struct {
 // Admin actions on accounts (protocol 14). The server checks the requester's right in the
 // database in the same statement as the change. Granting and revoking admin (and restricting,
 // protocol 25) need the admin role. Since protocol 47 (#113) kick, ban and unban, and rename
+// (and since protocol 58 stopping video, which goes by the rules of a kick)
 // need KickMembers, BanMembers or RenameMembers, and, for an account that is not an admin, a
 // rank above the target's: an account's rank is its highest role (RoleSummary.position), and an
 // account without roles ranks below every role. Refusals are ServerProtocolError with a sentence
@@ -2181,6 +2184,8 @@ AdminAction :: enum u8 {
 	SetVideoSettings    = 13,
 	// Protocol 47 (#113): ClientAdminMoveRole.
 	MoveRole            = 14,
+	// Protocol 58 (#230): ClientAdminStopVideo.
+	StopVideo           = 15,
 }
 
 // ClientAdminSetRole: grant (isAdmin true) or revoke the admin role.
@@ -2204,6 +2209,17 @@ ClientAdminRenameUserPayload :: struct {
 // can sign in again at once; its client waits until the user asks. reason is optional
 // (adminReasonIsValid) and owned once decoded.
 ClientAdminKickUserPayload :: struct {
+	userId: int,
+	reason: string,
+}
+
+// ClientAdminStopVideo (protocol 58, #230): ends every stream the account sends, camera and screen,
+// and refuses it new ones for VIDEO_STOP_BLOCK_MINUTES, in every room and from every device of the
+// account. Voice and chat go on. Who may do it to whom, the limit and the reason are a kick's. The
+// answer is the same whether the account was sharing or not, so it tells nobody of streams in rooms
+// they do not see. The sender hears the reason in ServerVideoStreamEnded; a start meanwhile is
+// refused with ServerVideoStartRejected. reason is owned once decoded.
+ClientAdminStopVideoPayload :: struct {
 	userId: int,
 	reason: string,
 }
@@ -2733,6 +2749,11 @@ ClientAdminKickUserPayload_deinit :: proc(payload: ^ClientAdminKickUserPayload) 
 	payload.reason = ""
 }
 
+ClientAdminStopVideoPayload_deinit :: proc(payload: ^ClientAdminStopVideoPayload) {
+	delete(payload.reason)
+	payload.reason = ""
+}
+
 ClientAdminBanUserPayload_deinit :: proc(payload: ^ClientAdminBanUserPayload) {
 	delete(payload.reason)
 	payload.reason = ""
@@ -3121,7 +3142,7 @@ DatabaseMarkReadRequest :: struct {
 // target's) and applies the guards of the action in the same statement as the change, so a role
 // change between a check and the action cannot slip through. isAdmin is for SetRole, nickname
 // (owned; empty keeps the name) and locked for Rename, banned for Ban, and reason (owned,
-// normalized) for Kick and Ban.
+// normalized) for Kick, Ban and StopVideo.
 DatabaseAdminUserRequest :: struct {
 	action:       AdminAction,
 	actorUserId:  int,
@@ -3527,8 +3548,8 @@ DatabaseAdminOutcome :: enum u8 {
 	Applied,
 	NotAdmin, // The requester does not hold the admin role
 	UnknownUser, // No account has the target ID
-	SelfTarget, // Kick, ban, or role revoke aimed at the requester
-	AdminTarget, // Kick or ban aimed at an admin
+	SelfTarget, // Kick, video stop, ban, or role revoke aimed at the requester
+	AdminTarget, // Kick, video stop or ban aimed at an admin
 	LastAdmin, // The revoke would leave the server without an admin
 	NicknameTaken, // Another account holds the new nickname
 	BannedTarget, // Granting the admin role to a banned account

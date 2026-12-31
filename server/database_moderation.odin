@@ -8,10 +8,11 @@ import "pg"
 // moderation_log has one row per action on an account or a role. The statement that makes the
 // change writes it, in the CTE called `logged` of database_admin.odin and database_roles.odin,
 // so that no action can go through without its entry; a refusal writes nothing, and so does a
-// request that changes nothing, except a kick and a ban, which always do something to the
-// account's sessions. The helpers in deploy/sql write theirs with a NULL actor. Any new action
-// on accounts or roles must log itself the same way. The statements that make an account from an
-// invite code log the roles it gives (protocol 51, #303, DATABASE_MODERATION_INVITE_ROLES_*).
+// request that changes nothing, except a kick, a video stop and a ban, which always do something
+// to the account's sessions. The helpers in deploy/sql write theirs with a NULL actor. Any new
+// action on accounts or roles must log itself the same way. The statements that make an account
+// from an invite code log the roles it gives (protocol 51, #303,
+// DATABASE_MODERATION_INVITE_ROLES_*).
 //
 // Two reads, both in pages: the log, or one person's part of it, for admins, and the bans there
 // are for whoever may lift them.
@@ -32,6 +33,7 @@ DATABASE_MODERATION_DELETE_ROLE_SQL :: "11"
 DATABASE_MODERATION_MOVE_ROLE_SQL :: "12"
 DATABASE_MODERATION_SET_ROLES_SQL :: "13"
 DATABASE_MODERATION_INVITE_ROLES_SQL :: "14"
+DATABASE_MODERATION_STOP_VIDEO_SQL :: "15"
 
 // The requester ($1) as actor_user_id and actor_name.
 DATABASE_MODERATION_ACTOR_SQL ::

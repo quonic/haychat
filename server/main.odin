@@ -1972,6 +1972,8 @@ MainRouterState_dispatchApplicationPacket :: proc(
 		MainRouterState_handleClientAdminRenameUser(pm, state, peerID, packet.payload)
 	case .ClientAdminKickUser:
 		MainRouterState_handleClientAdminKickUser(pm, state, peerID, packet.payload)
+	case .ClientAdminStopVideo:
+		MainRouterState_handleClientAdminStopVideo(pm, state, peerID, packet.payload)
 	case .ClientAdminBanUser:
 		MainRouterState_handleClientAdminBanUser(pm, state, peerID, packet.payload)
 	case .ClientAdminListRoles:

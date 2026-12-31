@@ -526,6 +526,7 @@ testMainRouterAdminRefusalsKeepTheSession :: proc(t: ^testing.T) {
 	rename := common.ClientAdminRenameUserPayload{userId = 43, nickname = "taken", locked = true}
 	kick := common.ClientAdminKickUserPayload{userId = ROUTER_ADMIN_TEST_TARGET}
 	ban := common.ClientAdminBanUserPayload{userId = ROUTER_ADMIN_TEST_TARGET, banned = true}
+	stop := common.ClientAdminStopVideoPayload{userId = ROUTER_ADMIN_TEST_TARGET}
 	refusals := [?]Refusal {
 		{.ClientAdminSetRole, setRoleOn, .NotAdmin, "Admin permission required"},
 		{.ClientAdminSetRole, setRoleOn, .UnknownUser, "Unknown user"},
@@ -596,6 +597,27 @@ testMainRouterAdminRefusalsKeepTheSession :: proc(t: ^testing.T) {
 		},
 		{.ClientAdminRenameUser, rename, .SelfTarget, "You cannot rename yourself here"},
 		{.ClientAdminBanUser, ban, .ReasonRequired, "A ban needs a reason"},
+		// Protocol 58 (#230): a video stop, refused where a kick is.
+		{.ClientAdminStopVideo, stop, .UnknownUser, "Unknown user"},
+		{.ClientAdminStopVideo, stop, .SelfTarget, "You cannot stop your own video this way"},
+		{
+			.ClientAdminStopVideo,
+			stop,
+			.AdminTarget,
+			"Remove the admin role before stopping an admin's video",
+		},
+		{
+			.ClientAdminStopVideo,
+			stop,
+			.NotPermitted,
+			"You do not have permission to stop people's video",
+		},
+		{
+			.ClientAdminStopVideo,
+			stop,
+			.Outranked,
+			"You can only stop the video of people who rank below you",
+		},
 	}
 	for refusal in refusals {
 		query, _ := routerAdminTestSend(&h, &clients[0], refusal.messageType, refusal.payload)
@@ -608,6 +630,7 @@ testMainRouterAdminRefusalsKeepTheSession :: proc(t: ^testing.T) {
 		session, _ := MainRouterState_getPeerSession(&h.state, client.peerID)
 		assert(session.isAuthenticated, "expected every session to stay signed in")
 	}
+	assert(len(h.state.video.stops) == 0, "expected no refused stop to block anybody")
 
 	// Malformed requests never reach the database.
 	longReason := strings.repeat("r", common.ADMIN_REASON_MAX_BYTES + 1, context.temp_allocator)
@@ -626,6 +649,12 @@ testMainRouterAdminRefusalsKeepTheSession :: proc(t: ^testing.T) {
 			},
 		},
 		{.ClientAdminKickUser, common.ClientAdminKickUserPayload{userId = 43, reason = longReason}},
+		{
+			.ClientAdminStopVideo,
+			common.ClientAdminStopVideoPayload{userId = 43, reason = longReason},
+		},
+		{.ClientAdminStopVideo, common.ClientAdminStopVideoPayload{userId = 0}},
+		{.ClientAdminStopVideo, common.ClientAdminStopVideoPayload{userId = 43, reason = "a\nb"}},
 		{
 			.ClientAdminBanUser,
 			common.ClientAdminBanUserPayload{userId = -1, banned = true},
@@ -675,7 +704,11 @@ testMainRouterAdminReasonsAreNormalized :: proc(t: ^testing.T) {
 		{"one\u2028[Admin] two", "one [Admin] two"},
 	}
 	for reason in reasons {
-		for messageType in ([]common.MessageType{.ClientAdminBanUser, .ClientAdminKickUser}) {
+		for messageType in ([]common.MessageType {
+				.ClientAdminBanUser,
+				.ClientAdminKickUser,
+				.ClientAdminStopVideo,
+			}) {
 			payload: any = common.ClientAdminBanUserPayload {
 				userId = ROUTER_ADMIN_TEST_TARGET,
 				banned = true,
@@ -685,8 +718,15 @@ testMainRouterAdminReasonsAreNormalized :: proc(t: ^testing.T) {
 				userId = ROUTER_ADMIN_TEST_TARGET,
 				reason = reason[0],
 			}
-			if messageType == .ClientAdminKickUser {
+			stop := common.ClientAdminStopVideoPayload {
+				userId = ROUTER_ADMIN_TEST_TARGET,
+				reason = reason[0],
+			}
+			#partial switch messageType {
+			case .ClientAdminKickUser:
 				payload = kick
+			case .ClientAdminStopVideo:
+				payload = stop
 			}
 			query, request := routerAdminTestSend(&h, &clients[0], messageType, payload)
 			assert(
@@ -701,9 +741,9 @@ testMainRouterAdminReasonsAreNormalized :: proc(t: ^testing.T) {
 	}
 }
 
-// Protocol 47 (#113): a session may ask for ADMIN_REMOVALS_PER_MINUTE kicks, bans and unbans a
-// minute, all counted together, and the next one never reaches the database. Another session has
-// its own, and what else an admin does is not counted.
+// Protocol 47 (#113): a session may ask for ADMIN_REMOVALS_PER_MINUTE kicks, bans, unbans and
+// (protocol 58) video stops a minute, all counted together, and the next one never reaches the
+// database. Another session has its own, and what else an admin does is not counted.
 @(test)
 testMainRouterLimitsKicksAndBans :: proc(t: ^testing.T) {
 	routerTestLock(t)
@@ -718,7 +758,7 @@ testMainRouterLimitsKicksAndBans :: proc(t: ^testing.T) {
 		messageType: common.MessageType,
 		payload:     any,
 	}
-	requests := [3]Request {
+	requests := [4]Request {
 		{
 			.ClientAdminKickUser,
 			common.ClientAdminKickUserPayload{userId = ROUTER_ADMIN_TEST_TARGET},
@@ -728,6 +768,10 @@ testMainRouterLimitsKicksAndBans :: proc(t: ^testing.T) {
 			common.ClientAdminBanUserPayload{userId = ROUTER_ADMIN_TEST_TARGET, banned = true},
 		},
 		{.ClientAdminBanUser, common.ClientAdminBanUserPayload{userId = ROUTER_ADMIN_TEST_TARGET}},
+		{
+			.ClientAdminStopVideo,
+			common.ClientAdminStopVideoPayload{userId = ROUTER_ADMIN_TEST_TARGET},
+		},
 	}
 	for index in 0 ..< common.ADMIN_REMOVALS_PER_MINUTE {
 		request := requests[index % len(requests)]

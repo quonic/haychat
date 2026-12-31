@@ -16,7 +16,8 @@ import "ui"
 // menus offer only actions the client already has. Entries that manage something are shown to
 // whoever holds the permission for them: Edit room… and Delete room… on channels, and Rename…,
 // Make admin / Remove admin, Kick… and Ban… / Unban on accounts (AdminActor_may in
-// role_rank.odin decides those by permission and rank), disabled where the server refuses them.
+// role_rank.odin decides those by permission and rank), and Stop video… on a video tile, disabled
+// where the server refuses them.
 
 ChannelMenuTarget :: struct {
 	serverID: int,
@@ -237,6 +238,8 @@ ContextMenuAction :: enum u8 {
 	PicturesAskHere,
 	// Protocol 54 (#86): who signed the message, when that is worth a word; always disabled.
 	MessageSigner,
+	// Protocol 58 (#230): a video tile's Stop video…, for whoever may kick that person.
+	AdminStopVideo,
 }
 
 // Item keys of the Invite to room… list: this plus the room ID, above every action's value.
@@ -1356,6 +1359,8 @@ State_runUserMenuAction :: proc(
 		State_openAdminConfirm(state, serverID, .Rename, userID)
 	case .AdminKick:
 		State_openAdminConfirm(state, serverID, .Kick, userID)
+	case .AdminStopVideo:
+		State_openAdminConfirm(state, serverID, .StopVideo, userID)
 	case .AdminBan:
 		State_openAdminConfirm(state, serverID, .Ban, userID)
 	case .MakeAdmin:
@@ -1396,7 +1401,8 @@ State_setContextMenuVolume :: proc(state: ^State, volume: f32, persist: bool) ->
 
 // A call area tile's entries (#208): Focus or Back to grid, Watch or Stop watching for a
 // screen (and for a camera while cameras are not received automatically), then for someone
-// else the voice participant's Mute for me and Volume. false when the stream is gone.
+// else the voice participant's Mute for me and Volume, and for whoever may kick that person Stop
+// video… (#230). false when the stream is gone.
 @(private = "file")
 contextMenuAppendVideoTileEntries :: proc(
 	state: ^State,
@@ -1460,6 +1466,19 @@ contextMenuAppendVideoTileEntries :: proc(
 				},
 			)
 		}
+	}
+	controls, known := buildAdminUserControls(state, target.serverID, target.userID)
+	if stop := adminStopVideoControl(controls); found && known && !stop.hidden {
+		append(
+			entries,
+			ContextMenuEntry {
+				action = .AdminStopVideo,
+				label = stop.label,
+				enabled = stop.enabled,
+				danger = true,
+				separatorBefore = true,
+			},
+		)
 	}
 	return found
 }

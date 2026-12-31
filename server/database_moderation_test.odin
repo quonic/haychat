@@ -29,6 +29,7 @@ testModerationActionLiteralsMatchTheEnum :: proc(t: ^testing.T) {
 		.MoveRole    = DATABASE_MODERATION_MOVE_ROLE_SQL,
 		.SetRoles    = DATABASE_MODERATION_SET_ROLES_SQL,
 		.InviteRoles = DATABASE_MODERATION_INVITE_ROLES_SQL,
+		.StopVideo   = DATABASE_MODERATION_STOP_VIDEO_SQL,
 	}
 	for literal, action in literals {
 		assert(
@@ -202,6 +203,11 @@ testModerationLogAgainstPostgreSQL :: proc(t: ^testing.T) {
 				reason = "spam"}, entry = entry(byMod, .Kick, "spam")},
 		{what = "an admin's kick", user = {action = .Kick, actorUserId = admin,
 				targetUserId = bob}, entry = entry(byAdmin, .Kick)},
+		{what = "a video stop", user = {action = .StopVideo, actorUserId = mod,
+				targetUserId = bob, reason = "not here"},
+			entry = entry(byMod, .StopVideo, "not here")},
+		{what = "another one, by an admin", user = {action = .StopVideo, actorUserId = admin,
+				targetUserId = bob}, entry = entry(byAdmin, .StopVideo)},
 		{what = "a ban", user = {action = .Ban, actorUserId = mod, targetUserId = bob,
 				banned = true, reason = "more spam"}, entry = entry(byMod, .Ban, "more spam")},
 		{what = "the same ban again", user = {action = .Ban, actorUserId = mod,

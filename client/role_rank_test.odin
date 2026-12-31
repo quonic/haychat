@@ -302,6 +302,134 @@ testRankDecidesTheMemberMenu :: proc(t: ^testing.T) {
 	testing.expect(t, adminSendBridgeTestCount == 0, "expected nothing sent")
 }
 
+// Protocol 58 (#230): Stop video… in the menu of a video tile, by the rules of the kick, for an
+// admin, a moderator and everybody else; and only there.
+@(test)
+testRankDecidesTheVideoTileMenu :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testHoldLock(t, &adminSendBridgeTestMutex, testAdminRestore)
+	testAdminUseStub()
+	state := rankTestState({.KickMembers})
+	defer State_deinit(&state)
+	// In voice, with a stream of everyone and the own one, whose tile is that of a local stream.
+	index := State_selectedTransportIndexForServerID(state, RANK_TEST_SERVER)
+	transport := &state.serverTransports[index]
+	session := new(VideoSession)
+	session.transport = transport
+	session.serverID = RANK_TEST_SERVER
+	session.roomID = 1
+	session.selfUserID = RANK_TEST_SELF
+	session.allocator = context.allocator
+	transport.video = {session = session, roomID = 1, sessionGeneration = 1}
+	state.video.session = session
+	state.voice.status = .Joined
+	state.voice.serverID = RANK_TEST_SERVER
+	state.voice.roomID = 1
+	state.video.local[.Screen].status = .Starting
+	defer {
+		state.video.local[.Screen].status = .Off
+		state.voice.status = .Idle
+		state.voice.serverID = 0
+		state.voice.roomID = 0
+	}
+	testVideoUIStreams(
+		&state,
+		RANK_TEST_SERVER,
+		1,
+		{userId = RANK_TEST_ADMIN, kind = .Screen},
+		{userId = RANK_TEST_EQUAL, kind = .Screen},
+		{userId = RANK_TEST_LOWER, kind = .Screen},
+		{userId = RANK_TEST_PLAIN, kind = .Screen},
+	)
+
+	open :: proc(state: ^State, userID: int) -> ContextMenuView {
+		State_openContextMenu(
+			state,
+			VideoTileMenuTarget{RANK_TEST_SERVER, 1, userID, .Screen},
+			{10, 10},
+		)
+		return buildContextMenu(state, {})
+	}
+	stop :: proc(state: ^State, userID: int) -> string {
+		view := open(state, userID)
+		assert(view.visible, fmt.tprintf("expected a menu on the tile of user %d", userID))
+		for entry in view.entries {
+			#partial switch entry.action {
+			case .AdminStopVideo:
+				return entry.enabled ? entry.label : fmt.tprintf("%s-", entry.label)
+			case .AdminKick, .AdminBan, .AdminRename, .MemberRoles:
+				return "an entry that is not a tile's"
+			}
+		}
+		return ""
+	}
+	OUTRANKED :: "Stop video (they do not rank below you)-"
+	testExpectString(t, stop(&state, RANK_TEST_LOWER), "Stop video…", "someone lower")
+	testExpectString(t, stop(&state, RANK_TEST_PLAIN), "Stop video…", "someone without a role")
+	testExpectString(t, stop(&state, RANK_TEST_EQUAL), OUTRANKED, "an equal")
+	testExpectString(t, stop(&state, RANK_TEST_ADMIN), OUTRANKED, "an admin, for a moderator")
+	testExpectString(t, stop(&state, RANK_TEST_SELF), "Stop video (this is yours)-", "oneself")
+
+	// It opens the confirmation, and for nobody out of reach.
+	confirm := &state.serverSettings.adminConfirm
+	_ = open(&state, RANK_TEST_EQUAL)
+	_ = State_runContextMenuAction(&state, .AdminStopVideo, {})
+	testing.expect(t, confirm.kind == .None, "expected nothing opened for an equal")
+	_ = open(&state, RANK_TEST_LOWER)
+	_ = State_runContextMenuAction(&state, .AdminStopVideo, {})
+	testing.expect(
+		t,
+		State_serverSettingsVisible(&state) &&
+		confirm.kind == .StopVideo &&
+		confirm.userID == RANK_TEST_LOWER &&
+		adminSendBridgeTestCount == 0,
+		"expected the confirmation in Server settings, and nothing sent yet",
+	)
+
+	// Without the permission there is no entry, and an open confirmation closes.
+	rankTestPermissions(&state, {.BanMembers, .RenameMembers, .ManageRoles, .ManageMessages})
+	testing.expect(t, confirm.kind == .None, "expected the confirmation closed")
+	testExpectString(t, stop(&state, RANK_TEST_PLAIN), "", "other permissions")
+	rankTestPermissions(&state, {})
+	testExpectString(t, stop(&state, RANK_TEST_PLAIN), "", "a plain member")
+	testExpectString(t, stop(&state, RANK_TEST_SELF), "", "a plain member's own")
+
+	// The other menus have none.
+	rankTestPermissions(&state, {.KickMembers})
+	State_openContextMenu(&state, MemberMenuTarget{RANK_TEST_SERVER, RANK_TEST_LOWER}, {10, 10})
+	for entry in buildContextMenu(&state, {}).entries {
+		testing.expect(t, entry.action != .AdminStopVideo, "expected none in the member menu")
+	}
+}
+
+// An admin reaches everyone but another admin and themselves.
+@(test)
+testVideoTileMenuForAnAdmin :: proc(t: ^testing.T) {
+	label :: proc(isSelf, isAdmin: bool) -> AdminControl {
+		actor := AdminActor {
+			isAdmin     = true,
+			permissions = common.SERVER_PERMISSIONS_ALL,
+			isSelf      = isSelf,
+			outranks    = true,
+		}
+		return adminStopVideoControl(
+			adminUserControls(common.UserSummary{id = 9, isAdmin = isAdmin}, actor),
+		)
+	}
+	somebody, admin, oneself := label(false, false), label(false, true), label(true, true)
+	testing.expect(t, somebody.enabled && somebody.label == "Stop video…", "somebody")
+	testing.expect(
+		t,
+		!admin.enabled && admin.label == "Stop video (remove their admin role first)",
+		"another admin",
+	)
+	testing.expect(
+		t,
+		!oneself.enabled && oneself.label == "Stop video (this is yours)",
+		"oneself",
+	)
+}
+
 // A ban needs a reason from everyone but an admin: the field says so, the button waits for one,
 // and neither Enter nor invisible characters get past it.
 @(test)

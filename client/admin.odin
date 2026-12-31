@@ -23,7 +23,8 @@ AdminRequest :: struct {
 	flag:        bool,
 	// Rename: the new name, or empty to change only the lock.
 	nickname:    string,
-	// Kick, ban and (protocol 47) unban: the reason, at most common.ADMIN_REASON_MAX_BYTES.
+	// Kick, video stop, ban and (protocol 47) unban: the reason, at most
+	// common.ADMIN_REASON_MAX_BYTES.
 	reason:      string,
 	// Protocol 23 (roles.odin). SaveRole: roleID (0 creates), roleName and permissions.
 	// DeleteRole: roleID. SetUserRoles: userID and roleIDs[:roleIDCount]. MoveRole (protocol
@@ -71,6 +72,8 @@ ClientServerTransport_sendAdminRequest :: proc(
 		)
 	case .Kick:
 		return ClientServerTransport_adminKickUser(transport, request.userID, request.reason)
+	case .StopVideo:
+		return ClientServerTransport_adminStopVideo(transport, request.userID, request.reason)
 	case .Ban:
 		return ClientServerTransport_adminBanUser(
 			transport,
@@ -267,7 +270,7 @@ validateAdminRequest :: proc(request: AdminRequest) -> string {
 				"and emoji take 2 to 4 bytes)." \
 			)
 		}
-	case .Kick, .Ban:
+	case .Kick, .StopVideo, .Ban:
 		if !common.adminReasonIsValid(request.reason) {
 			return "The reason must be at most 256 bytes long, without control characters."
 		}
@@ -364,6 +367,16 @@ State_sendAdminKickUser :: proc(state: ^State, serverID, userID: int, reason: st
 		state,
 		serverID,
 		AdminRequest{action = .Kick, userID = userID, reason = reason},
+	)
+}
+
+// Ends the camera and the screen the account shares, and keeps it from sharing for
+// common.VIDEO_STOP_BLOCK_MINUTES (protocol 58, #230). reason is as a kick's.
+State_sendAdminStopVideo :: proc(state: ^State, serverID, userID: int, reason: string) -> string {
+	return State_sendAdminRequest(
+		state,
+		serverID,
+		AdminRequest{action = .StopVideo, userID = userID, reason = reason},
 	)
 }
 

@@ -217,6 +217,8 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	{.ClientHeldKeys, 274},
 	{.ClientEnvelopeWraps, 275},
 	{.ServerAccountDevices, 276},
+	// Protocol 58 (#230: a moderator stops somebody's video).
+	{.ClientAdminStopVideo, 277},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -257,6 +259,10 @@ testPayloadEnumWireValuesArePinned :: proc(t: ^testing.T) {
 			"expected AdminAction SetVideoSettings 13, got %d",
 			int(AdminAction.SetVideoSettings),
 		),
+	)
+	assert(
+		int(AdminAction.StopVideo) == 15,
+		fmt.tprintf("expected AdminAction StopVideo 15, got %d", int(AdminAction.StopVideo)),
 	)
 	// Protocol 36 (#89): the video enums carried as numbers in payloads and fragments.
 	assert(
@@ -533,6 +539,20 @@ testAdminPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 	}
 	{
 		encoded, err := cbor.marshal(
+			ClientAdminStopVideoPayload{userId = 7, reason = "not in this room"},
+		)
+		assert(err == nil, "expected ClientAdminStopVideoPayload encoding to succeed")
+		defer delete(encoded)
+		decoded: ClientAdminStopVideoPayload
+		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected video stop decoding")
+		defer ClientAdminStopVideoPayload_deinit(&decoded)
+		assert(
+			decoded.userId == 7 && decoded.reason == "not in this room",
+			fmt.tprintf("expected user 7's video stopped, got %v", decoded),
+		)
+	}
+	{
+		encoded, err := cbor.marshal(
 			ClientAdminBanUserPayload{userId = 7, banned = true, reason = "spam"},
 		)
 		assert(err == nil, "expected ClientAdminBanUserPayload encoding to succeed")
@@ -787,10 +807,12 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// who signs in (#290, handshake.odin: ClientIdentityPayload in ClientAuthRequest in place of
 	// ClientHello's name and device key and the claims, no ServerAuthChallenge, padded answers); 57
 	// tells an account's devices which of them are online (#86, MD5: ServerAccountDevices), took
-	// deviceId off ClientJoinVoice, and lets an account have several devices.
+	// deviceId off ClientJoinVoice, and lets an account have several devices; 58 lets who may kick
+	// an account stop its video (#230: ClientAdminStopVideo, AdminAction.StopVideo and
+	// ModerationAction.StopVideo).
 	assert(
-		protocolVersion == 57,
-		fmt.tprintf("expected protocol version 57 for several devices, got %d", protocolVersion),
+		protocolVersion == 58,
+		fmt.tprintf("expected protocol version 58 for stopping video, got %d", protocolVersion),
 	)
 }
 

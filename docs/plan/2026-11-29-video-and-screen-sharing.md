@@ -614,7 +614,9 @@ numbers move.
   requests alone are not enough. (They did; done in protocol 44, #223: `docs/protocol.md`, Lost
   fragments.)
 - **Hardware encoding** (VA-API, Media Foundation) and **AV1** (dav1d to decode).
-- Per-participant video controls for admins (stop someone's stream), if testers ask for it.
+- Per-participant video controls for admins (stop someone's stream), if testers ask for it. Done in
+  #230 (protocol 58, `docs/protocol.md`, Stopping someone's video): whoever may kick someone ends
+  their camera and screen from the tile's menu, and they can start none for ten minutes.
 
 ## 14. Risks
 

@@ -8,6 +8,7 @@ package client
 
 import "../common"
 import "core:fmt"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 import "ui"
@@ -479,6 +480,54 @@ testVideoTileContextMenu :: proc(t: ^testing.T) {
 	view = buildContextMenu(&state, {})
 	assert(!view.visible, "expected no menu for a stream that is not listed")
 	State_closeContextMenu(&state)
+}
+
+// Protocol 58 (#230): what somebody whose video a moderator stopped reads in the voice bar, and
+// that a share which was to come back after a reconnect is given up with the one refusal.
+@(test)
+testStoppedVideoSaysWhy :: proc(t: ^testing.T) {
+	state := testVideoUIState(427, 2)
+	defer testVideoUIStateEnd(&state)
+	Case :: struct {
+		kind: ClientTransportRuntimeEventKind,
+		text: string,
+	}
+	for testCase in ([?]Case {
+			{
+				.VideoStreamEnded,
+				"A moderator stopped your video. You can share again in 10 minutes. Reason: no",
+			},
+			{
+				.VideoStartRejected,
+				"A moderator stopped your video. You can share again in 9 minutes. Reason: no",
+			},
+		}) {
+		// Both kinds, wanted: running, or on their way back after a re-join.
+		for &local in state.video.local {
+			local.wanted = true
+		}
+		for kind in common.VideoStreamKind {
+			event := ClientTransportRuntimeEvent {
+				kind      = testCase.kind,
+				serverID  = 427,
+				roomID    = 2,
+				videoKind = kind,
+				message   = strings.clone(testCase.text),
+			}
+			State_applyRuntimeEvent(&state, &event)
+			ClientTransportRuntimeEvent_deinit(&event)
+			local := state.video.local[kind]
+			assert(
+				!local.wanted && local.status == .Off && local.sender == nil,
+				fmt.tprintf("expected %v given up after %v", kind, testCase.kind),
+			)
+		}
+		view := buildVoiceBarView(&state)
+		assert(
+			view.showVideo && view.videoError == testCase.text,
+			fmt.tprintf("expected %q in the voice bar, got %q", testCase.text, view.videoError),
+		)
+	}
 }
 
 // ── Voice bar ─────────────────────────────────────────────────────

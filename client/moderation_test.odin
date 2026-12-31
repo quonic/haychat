@@ -909,6 +909,10 @@ testModerationLogRowsSayWhatHappened :: proc(t: ^testing.T) {
 			{{action = .Rename, targetName = "robert"}, "vera unlocked the name of robert"},
 			{{action = .Kick, targetName = "robert"}, "vera kicked robert"},
 			{
+				{action = .StopVideo, targetName = "robert", reason = "not here"},
+				"vera stopped the video of robert|Reason: not here",
+			},
+			{
 				{action = .Ban, targetName = "robert", reason = "spam, again"},
 				"vera banned robert|Reason: spam, again",
 			},
@@ -1005,7 +1009,8 @@ testModerationLogRowsSayWhatHappened :: proc(t: ^testing.T) {
 		}
 		if int(entry.action) <= int(common.ModerationAction.Unrestrict) ||
 		   entry.action == .SetRoles ||
-		   entry.action == .InviteRoles {
+		   entry.action == .InviteRoles ||
+		   entry.action == .StopVideo {
 			entry.targetUserId = MODERATION_TEST_BOB
 			if len(entry.targetName) == 0 {
 				entry.targetName = "bob"
