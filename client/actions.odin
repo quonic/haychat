@@ -1149,6 +1149,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_receiveOwnMessages(state, event.serverID, event.ownMessages)
 	case .OwnMessageAnswered:
 		State_ownMessageAnswered(state, event.serverID, event.ownMessageAnswer)
+	case .AddedByLostAnswered:
 	case .None:
 	}
 }

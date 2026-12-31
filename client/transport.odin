@@ -106,6 +106,9 @@ ClientTransportRuntimeEventKind :: enum {
 	AccountDevicesReceived,
 	OwnMessagesReceived,
 	OwnMessageAnswered,
+	// ServerRemoveAddedByLostResult (protocol 60): the room in roomID, the person in peerUserID and
+	// what became of the request in addedByLostResult.
+	AddedByLostAnswered,
 	// Encrypted rooms (protocol 18, room_log.odin). RoomLogReceived is ServerRoomLog: roomID,
 	// the entries after logAfterVersion in logEntries, the device lists they name in logLists
 	// (both owned), the server's head version in logHeadVersion, and hasOlder set when the server
@@ -295,6 +298,7 @@ ClientTransportRuntimeEvent :: struct {
 	accountDevices:    [dynamic]common.AccountDevice,
 	ownMessages:       common.ServerOwnDeviceMessagesPayload,
 	ownMessageAnswer:  common.ServerOwnDeviceMessageResultPayload,
+	addedByLostResult: common.AddedByLostResult,
 	signInDevice:      common.SignInDevice,
 	signedInName:      string,
 	// RoomLogReceived (protocol 18).
@@ -1837,6 +1841,25 @@ ClientServerTransport_fetchRoomLog :: proc(
 	)
 }
 
+// Protocol 60: asks the server to take userID out of an encrypted room, whom the computer that lost
+// is about let in. The server answers with ServerRemoveAddedByLostResult.
+ClientServerTransport_removeAddedByLost :: proc(
+	transport: ^ClientServerTransport,
+	roomID, userID: int,
+	lost: common.LostDevice,
+) -> bool {
+	encoded := common.encodeLostDevice(lost)
+	return ClientServerTransport_sendEncryptedRuntimeMessage(
+		transport,
+		.ClientRemoveAddedByLost,
+		common.ClientRemoveAddedByLostPayload {
+			roomId = roomID,
+			userId = userID,
+			lost = encoded[:],
+		},
+	)
+}
+
 // Room members (protocol 15). The server checks who may add, remove, leave and list against
 // the room's access mode and answers a refusal with ServerProtocolError.
 ClientServerTransport_addRoomMember :: proc(
@@ -3145,6 +3168,24 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				kind = .OwnMessageAnswered,
 				serverID = transport.serverID,
 				ownMessageAnswer = payload,
+			},
+			true
+
+	case .ServerRemoveAddedByLostResult:
+		payload: common.ServerRemoveAddedByLostResultPayload
+		if cbor.unmarshal(innerPacket.payload, &payload) != nil {
+			return ClientServerTransport_invalidPayloadEvent(
+					transport,
+					"invalid answer to a request about a lost computer",
+				),
+				true
+		}
+		return ClientTransportRuntimeEvent {
+				kind = .AddedByLostAnswered,
+				serverID = transport.serverID,
+				roomID = payload.roomId,
+				peerUserID = payload.userId,
+				addedByLostResult = payload.result,
 			},
 			true
 

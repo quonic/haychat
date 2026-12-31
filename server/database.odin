@@ -1579,6 +1579,8 @@ databaseExecuteRequest :: proc(
 	switch r in request {
 	case common.DatabaseOwnDevicesRequest:
 		return databaseExecuteOwnDevices(conn, r)
+	case common.DatabaseRemoveAddedByLostRequest:
+		return databaseExecuteRemoveAddedByLost(conn, r)
 	case common.DatabaseUserIdentityRequest:
 		return databaseExecuteUserIdentity(conn, r)
 	case common.DatabaseRoomListRequest:
