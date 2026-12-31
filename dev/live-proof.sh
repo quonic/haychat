@@ -336,10 +336,12 @@ SQL_TESTS+=,server.testHistoryWithoutSealedBytesAgainstPostgreSQL
 SQL_TESTS+=,server.testHistoryIDAgainstPostgreSQL
 SQL_TESTS+=,server.testRoomKeysSayHowFarTheyGoAgainstPostgreSQL
 SQL_TESTS+=,server.testJoinedNumberLiesBelowWhatAMemberSeesAgainstPostgreSQL
+SQL_TESTS+=,server.testJoinedNumberLiesBelowTheEditsOfAMessageAgainstPostgreSQL
 SQL_TESTS+=,server.testMessagesGetANewNumberForWhatTheyLoseAgainstPostgreSQL
 SQL_TESTS+=,server.testSealedBytesAreTheStoredOnesEverywhereAgainstPostgreSQL
 SQL_TESTS+=,server.testMessageSyncMigrationNumbersAFilledDatabaseAgainstPostgreSQL
 SQL_TESTS+=,server.testMessageSyncMigrationOnAnEmptyDatabaseAgainstPostgreSQL
+SQL_TESTS+=,server.testJoinedChangeMigrationPutsRowsRightAgainstPostgreSQL
 SQL_TESTS+=,server.testShortNamesMigrationReplacesTheOldCheckAgainstPostgreSQL
 SQL_TESTS+=,server.testNamesOfTwoCharactersAgainstPostgreSQL
 # Files kept for a message report (#316): who gets them, when they are held and when they go, what

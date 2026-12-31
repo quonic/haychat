@@ -159,6 +159,7 @@ DATABASE_MIGRATION_SQL_SHA256 := [?]string {
 	"2269352364a15cff28244cce7538832a5fbbf8aa3bf4ef259584b736aacaec95",
 	"5ea77a1d077651213cab413753dacffd0132c0af65cd0810419f13b02444ce6f",
 	"c8e787b530ed68884a92678e5c2be20ac195152dac4aca79a365c90230e3393b",
+	"69b0054ceac0f2db5b5b64fce0722506b85d9705f89b217e9f7c500baa83a6db",
 }
 
 @(test)
@@ -2873,6 +2874,87 @@ testMessageSyncMigrationNumbersAFilledDatabaseAgainstPostgreSQL :: proc(t: ^test
 			fmt.tprintf("%s: expected %q, got %q", value.what, value.expected, got),
 		)
 	}
+}
+
+// The version that the migration which looks at the edits too (#420) upgrades to.
+@(private = "file")
+JOINED_CHANGE_VERSION :: 37
+
+// #420: message 1 lost its newest edit, so its number is above its other edit's. A member written
+// after that began between the two. The migration puts that row right and leaves every other.
+@(test)
+testJoinedChangeMigrationPutsRowsRightAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, _ := databaseMigrationTestOpen(t, "joined_change_before")
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:MESSAGE_SYNC_VERSION - 1])
+	databaseDefaultRoomTestExec(conn, "fill version 30", MESSAGE_SYNC_TEST_FILL_SQL)
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:JOINED_CHANGE_VERSION - 1])
+	// Message 1 (minute 10) had number 1, its edits 2 and 13; now it has 16. Dave and erin join
+	// from before it, frank between it and the rest, all in the From join room, and dave in the one
+	// with Full history too.
+	databaseDefaultRoomTestExec(
+		conn,
+		"fill version 36",
+		"DELETE FROM chat_message_edits WHERE id = 3; " +
+		"UPDATE chat_messages SET edit_count = 1 WHERE id = 1; " +
+		"INSERT INTO users (nickname) VALUES ('sync-dave'), ('sync-erin'), ('sync-frank'); " +
+		"INSERT INTO room_members (room_id, user_id, joined_at) SELECT room, account, " +
+		"timestamptz '2026-01-01 00:00+00' + minute * interval '1 minute' FROM (VALUES " +
+		"(1, 4, 5), (1, 5, 9), (1, 6, 10), (2, 4, 5)) AS v(room, account, minute)",
+	)
+	BEGIN_SQL ::
+		"SELECT string_agg(room_id || '/' || user_id || ':' || joined_change_id, ' ' " +
+		"ORDER BY room_id, user_id) FROM room_members"
+	expect :: proc(conn: pg.Conn, what, expected: string) {
+		got := databaseMigrationTestValue(conn, BEGIN_SQL)
+		assert(got == expected, fmt.tprintf("%s: expected %q, got %q", what, expected, got))
+	}
+	expect(
+		conn,
+		"before",
+		"1/1:0 1/2:6 1/3:15 1/4:6 1/5:6 1/6:6 2/1:0 2/3:0 2/4:0 3/1:0 3/3:0",
+	)
+	ROWS_SQL ::
+		"SELECT string_agg((to_jsonb(rm) - 'joined_change_id')::text, ',' " +
+		"ORDER BY room_id, user_id) FROM room_members rm"
+	kept := databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL)
+	rows := databaseMigrationTestValue(conn, ROWS_SQL)
+
+	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:JOINED_CHANGE_VERSION])
+	assert(
+		outcome ==
+		DatabaseMigrationOutcome {
+				previousVersion = JOINED_CHANGE_VERSION - 1,
+				version = JOINED_CHANGE_VERSION,
+			},
+		fmt.tprintf("expected only this migration to run, got %v", outcome),
+	)
+	databaseMigrationTestValidationPassesFor(conn, DATABASE_MIGRATIONS[:JOINED_CHANGE_VERSION])
+	assert(
+		databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL) == kept &&
+		databaseMigrationTestValue(conn, ROWS_SQL) == rows,
+		"expected every message and membership as it was",
+	)
+	expect(
+		conn,
+		"after",
+		"1/1:0 1/2:6 1/3:15 1/4:1 1/5:1 1/6:6 2/1:0 2/3:0 2/4:0 3/1:0 3/3:0",
+	)
+
+	// Whoever is written now gets the same from the trigger, or a number that is closer: message 1
+	// no longer has number 1, and there are 16 numbers.
+	databaseDefaultRoomTestExec(
+		conn,
+		"write them again",
+		"UPDATE room_members SET joined_at = joined_at",
+	)
+	expect(
+		conn,
+		"written again",
+		"1/1:1 1/2:6 1/3:16 1/4:1 1/5:1 1/6:6 2/1:0 2/3:0 2/4:0 3/1:0 3/3:0",
+	)
 }
 
 // An empty database starts at 1, and the newest number of nothing is 0.
