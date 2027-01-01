@@ -246,7 +246,6 @@ initConfigHome :: proc() {
 @(require_results)
 loadConfig :: proc() -> (config: Config, err: ConfigError) {
 	initConfigHome()
-	startWaitBegin()
 
 	if !ensureConfigDirExists() {
 		err = {kind = .NoDirectory, path = getConfigDir()}

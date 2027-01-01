@@ -134,6 +134,7 @@ begin :: proc(t: ^testing.T, dir: string, loc := #caller_location) {
 // HayChat's own files go, with the directory. Another profile beside it is not touched.
 @(test)
 testDeletingAProfileLeavesNothing :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc86_delete")
 	defer configTestRemovePathIfExists(root)
 	dir := makeProfile(root)
@@ -154,6 +155,7 @@ testDeletingAProfileLeavesNothing :: proc(t: ^testing.T) {
 // What HayChat did not make stays where it is, and is named.
 @(test)
 testDeletingAProfileKeepsWhatIsNotHayChats :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc86_delete_foreign")
 	defer configTestRemovePathIfExists(root)
 	dir := makeProfile(root, others = true)
@@ -181,6 +183,7 @@ testDeletingAProfileKeepsWhatIsNotHayChats :: proc(t: ^testing.T) {
 // mark's name that HayChat did not write is no mark.
 @(test)
 testNothingIsDeletedThatWasNotBegun :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc86_delete_unasked")
 	defer configTestRemovePathIfExists(root)
 	dir := makeProfile(root, others = true)
@@ -203,6 +206,7 @@ testNothingIsDeletedThatWasNotBegun :: proc(t: ^testing.T) {
 // leads somewhere else when the deletion goes on has nothing deleted there.
 @(test)
 testDeletingAProfileThatIsALink :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc86_delete_linked")
 	defer configTestRemovePathIfExists(root)
 	link := keyBackupTestJoin(root, "haychat")
@@ -244,6 +248,7 @@ testDeletingAProfileThatIsALink :: proc(t: ^testing.T) {
 // another disk.
 @(test)
 testDeletingAProfileFollowsNoLink :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc86_delete_links")
 	defer configTestRemovePathIfExists(root)
 	dir := makeProfile(root)
@@ -298,6 +303,7 @@ testDeletingAProfileFollowsNoLink :: proc(t: ^testing.T) {
 // that only looks like one of HayChat's is somebody else's everywhere.
 @(test)
 testTheCaseOfNamesCountsAsTheSystemHasIt :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc86_delete_case")
 	defer configTestRemovePathIfExists(root)
 	KELVIN :: "\u212a"
@@ -358,6 +364,7 @@ foldersTried: int
 // would get no wait any more.
 @(test)
 testAFolderThatStaysIsNotTried :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc86_delete_stays")
 	defer configTestRemovePathIfExists(root)
 	defer fileWriteTestHook = nil
@@ -396,6 +403,7 @@ dies :: proc(step: FileWriteStep, _: string) -> bool {
 // and leaves nothing. What opens the messages is gone before them.
 @(test)
 testACutOffDeletionGoesOnAtTheNextStart :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc86_delete_crash")
 	defer configTestRemovePathIfExists(root)
 	defer fileWriteTestHook = nil
@@ -473,6 +481,7 @@ profileFiles :: proc(dir: string) -> []string {
 // that names no account deletes no config at all. Once the config is gone the deletion goes on.
 @(test)
 testAnOldMarkDeletesNoOtherAccount :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc86_delete_old_mark")
 	defer configTestRemovePathIfExists(root)
 	dir := makeProfile(root)
@@ -548,6 +557,7 @@ readHeldFile :: proc(path: string) -> (problem: DeleteReadProblem, again: bool) 
 // anything. That says nothing about whose file it is.
 @(test)
 testAStartWaitsForAFileThatAnotherProgramHas :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc86_delete_held")
 	defer configTestRemovePathIfExists(root)
 	defer deleteReadTestHook = nil
@@ -556,6 +566,7 @@ testAStartWaitsForAFileThatAnotherProgramHas :: proc(t: ^testing.T) {
 		begin(t, dir)
 		heldFiles = {{name, .InUse, true, 3}, {}}
 		deleteReadTestHook = readHeldFile
+		startWaitBegin()
 		err := profileDeleteFinish(dir)
 		deleteReadTestHook = nil
 		defer ConfigError_deinit(&err)
@@ -570,6 +581,7 @@ testAStartWaitsForAFileThatAnotherProgramHas :: proc(t: ^testing.T) {
 // it says is no reason to delete the mark or the settings. The next start goes on.
 @(test)
 testAStartDeletesNothingWhenItCannotRead :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	FOR_GOOD :: 1000
 	Case :: struct {
 		held:  [2]HeldFile,
@@ -612,6 +624,7 @@ testAStartDeletesNothingWhenItCannotRead :: proc(t: ^testing.T) {
 		before := len(profileFiles(dir))
 		heldFiles, heldAsked = test.held, 0
 		deleteReadTestHook = readHeldFile
+		startWaitBegin()
 		err := profileDeleteFinish(dir)
 		deleteReadTestHook = nil
 		testing.expect_value(t, heldAsked, test.asked)
@@ -629,6 +642,7 @@ testAStartDeletesNothingWhenItCannotRead :: proc(t: ^testing.T) {
 		os.remove(path)
 		assert(os.make_directory(path) == nil, "expected the directory made")
 		before := len(profileFiles(dir))
+		startWaitBegin()
 		err := profileDeleteFinish(dir)
 		testing.expect_value(t, err.kind, ConfigErrorKind.DeletionUnread)
 		os.remove(path)
@@ -642,6 +656,7 @@ testAStartDeletesNothingWhenItCannotRead :: proc(t: ^testing.T) {
 // left of the profile, or make a new account beside it.
 @(test)
 testAMarkThatCannotBeSeenIsNotNone :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	@(thread_local)
 	hidesFolder: bool
 	Case :: struct {
@@ -680,6 +695,7 @@ testAMarkThatCannotBeSeenIsNotNone :: proc(t: ^testing.T) {
 			isMark := strings.has_suffix(path, PROFILE_DELETE_MARK_NAME)
 			return isMark ? .NotAllowed : .None, false
 		}
+		startWaitBegin()
 		err := profileDeleteFinish(dir)
 		isBegun := profileDeleteIsBegun(dir)
 		deleteLookTestHook, deleteReadTestHook = nil, nil
@@ -699,9 +715,11 @@ testAMarkThatCannotBeSeenIsNotNone :: proc(t: ^testing.T) {
 // Something else with the mark's name is no mark, and a start there is one like any other.
 @(test)
 testAStartWithoutAMarkGoesOn :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc86_delete_no_mark")
 	defer configTestRemovePathIfExists(root)
 	expectNone :: proc(t: ^testing.T, dir, title: string) {
+		startWaitBegin()
 		err := profileDeleteFinish(dir)
 		defer ConfigError_deinit(&err)
 		testing.expectf(t, err.kind == .None, "%s: got %v", title, err)
@@ -756,6 +774,7 @@ expectGoesOn :: proc(
 // is gone too, so HayChat does not start on it.
 @(test)
 testAFileThatCannotBeDeletedIsNamed :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc86_delete_blocked")
 	defer configTestRemovePathIfExists(root)
 	defer fileWriteTestHook = nil
@@ -789,6 +808,7 @@ testAFileThatCannotBeDeletedIsNamed :: proc(t: ^testing.T) {
 // deletion does not count as done.
 @(test)
 testManyOtherFilesDoNotHideOneThatIsLeft :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc86_delete_many")
 	defer configTestRemovePathIfExists(root)
 	defer fileWriteTestHook = nil
@@ -843,6 +863,7 @@ lateFile: string
 // of somebody else's is named as such, and nobody is told of an empty folder.
 @(test)
 testAFileThatComesLateIsNotCalledAnEmptyFolder :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc86_delete_late")
 	defer configTestRemovePathIfExists(root)
 	defer fileWriteTestHook = nil
@@ -886,6 +907,7 @@ testAFileThatComesLateIsNotCalledAnEmptyFolder :: proc(t: ^testing.T) {
 // does not look like two files.
 @(test)
 testAPathWithALineBreakIsShownInOneLine :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	testing.expect_value(t, pathInOneLine("/home/zoë/李明.txt"), "/home/zoë/李明.txt")
 	testing.expect_value(t, pathInOneLine("a\nb\r\x1bc\u0085\u2028"), "a\ufffdb\ufffd\ufffdc\ufffd\ufffd")
 	when ODIN_OS != .Windows {
@@ -905,6 +927,7 @@ testAPathWithALineBreakIsShownInOneLine :: proc(t: ^testing.T) {
 // be deleted, and of many only some.
 @(test)
 testTheNextStartNamesWhatIsLeft :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc86_delete_left")
 	defer configTestRemovePathIfExists(root)
 	defer fileWriteTestHook = nil

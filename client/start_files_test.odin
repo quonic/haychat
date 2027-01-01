@@ -375,3 +375,111 @@ testAHeldStorageKeyIsNotReplaced :: proc(t: ^testing.T) {
 	stop(worker)
 	testing.expect(t, found && again == first, fmt.tprint("expected the same key,", found))
 }
+
+// haychat.lock, which a start takes first. Without it a second client could start as well, and each
+// would write its own key store over the other's. So a start waits for it and then ends, but one
+// that another HayChat has locked is no reason to wait.
+@(test)
+testAStartNeedsTheLockFile :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
+	root := configTestCreateTempDir("hc449_lock")
+	defer configTestRemovePathIfExists(root)
+	dir := keyBackupTestJoin(root, "alice")
+	assert(os.make_directory(dir) == nil, "expected the profile directory")
+	path := profileLockPath(dir, context.temp_allocator)
+	assert(os.write_entire_file(path, "") == nil, "expected the lock file")
+	env := keyBackupTestEnterProfile(dir, locked = false)
+	defer keyBackupTestLeaveProfile(dir, env)
+	defer startTestRelease()
+
+	startTestHold(path)
+	start := time.tick_now()
+	testing.expect_value(t, profileLockTakeForProcess(), ProfileLockResult.InUse)
+	took := time.tick_since(start)
+	startTestRelease()
+	testing.expectf(
+		t,
+		took >= START_WAIT_MAX && took < 3 * START_WAIT_MAX,
+		"expected it to wait, got %v",
+		took,
+	)
+	testing.expect(t, !profileLockHeldByProcess(), "expected no lock")
+	testing.expect_value(t, len(keyBackupTestNames(dir)), 1)
+	err := profileLockInUseError()
+	defer ConfigError_deinit(&err)
+	testing.expect_value(t, ConfigError_failure(err), "FileInUse")
+	text := ConfigError_text(err)
+	testing.expectf(t, strings.contains(text, PROFILE_LOCK_FILE_NAME), "got %s", text)
+
+	// Another HayChat has it: a second open of the file stands in for it.
+	other, result, _ := profileLockAcquire(dir)
+	testing.expect_value(t, result, ProfileLockResult.Acquired)
+	testing.expect_value(
+		t,
+		profileLockTakeForProcess(reportHeld = false),
+		ProfileLockResult.AlreadyRunning,
+	)
+	testing.expect_value(t, startWaitUsed(), 0)
+	profileLockRelease(&other)
+
+	startTestHold(path, shortly = true)
+	testing.expect_value(t, profileLockTakeForProcess(), ProfileLockResult.Acquired)
+	startTestRelease()
+}
+
+// The lock, a deletion's mark and the settings share the one limit.
+@(test)
+testTheLimitBeginsWithTheLock :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
+	root := configTestCreateTempDir("hc449_one_limit")
+	defer configTestRemovePathIfExists(root)
+	dir := keyBackupTestJoin(root, "alice")
+	config := accountTestProfile(dir)
+	Config_deinit(&config)
+	defer deleteReadTestHook = nil
+	for last in ([]string{PROFILE_DELETE_MARK_NAME, "config.json"}) {
+		env := keyBackupTestEnterProfile(dir, locked = false)
+		defer keyBackupTestLeaveProfile(dir, env)
+		mark := keyBackupTestJoin(dir, PROFILE_DELETE_MARK_NAME)
+		if last == PROFILE_DELETE_MARK_NAME {
+			assert(os.write_entire_file(mark, "held") == nil, "expected a mark")
+		}
+		defer os.remove(mark)
+		asked = 0
+		deleteReadTestHook = proc(path: string) -> (problem: DeleteReadProblem, again: bool) {
+			// The lock for a second.
+			if !strings.has_suffix(path, PROFILE_LOCK_FILE_NAME) {
+				return .None, false
+			}
+			asked += 1
+			return asked > 20 ? .None : .InUse, true
+		}
+		testing.expect_value(t, profileLockTakeForProcess(), ProfileLockResult.Acquired)
+		testing.expect_value(t, asked, 21)
+		asked = 0
+		if last == "config.json" {
+			deleteReadTestHook = proc(path: string) -> (problem: DeleteReadProblem, again: bool) {
+				if !strings.has_suffix(path, "config.json") {
+					return .None, false
+				}
+				asked += 1
+				return .InUse, true
+			}
+		} else {
+			deleteReadTestHook = proc(path: string) -> (problem: DeleteReadProblem, again: bool) {
+				if !strings.has_suffix(path, PROFILE_DELETE_MARK_NAME) {
+					return .None, false
+				}
+				asked += 1
+				return .InUse, true
+			}
+		}
+		loaded, err := loadConfig()
+		deleteReadTestHook = nil
+		defer Config_deinit(&loaded)
+		defer ConfigError_deinit(&err)
+		expected := last == "config.json" ? ConfigErrorKind.FileInUse : .DeletionInUse
+		testing.expect_value(t, err.kind, expected)
+		testing.expectf(t, asked == 41, "%s: expected two seconds more, asked %d times", last, asked)
+	}
+}

@@ -45,9 +45,9 @@ file, where in it, and which key is the problem, never its value:
 
 Nor does the client start when **another program has the file open** and lets nobody read it (#449).
 On Windows virus scanners, backups and sync programs do that for a moment; on Linux no program can.
-The same counts for [`account.dat`](#accountdat) and for the [key store](#key-store) of every server
-in `servers[]`: without them the client would take the account's locked key for lost, or contacts
-for new ones. A start waits for these files, 3 seconds for all of them together, and then ends
+The same counts for [`account.dat`](#accountdat), for the [key store](#key-store) of every server
+in `servers[]` and for [`haychat.lock`](#one-client-per-profile): without them the client would take
+the account's locked key for lost, or contacts for new ones, or two clients could run at once. A start waits for these files, 3 seconds for all of them together, and then ends
 without having written anything and names the file (`FileInUse` in place of `ConfigUnreadable`
 below). Do not delete it: start HayChat again when the other program is done. There is no wait for a
 file that is missing, damaged or not allowed.
@@ -514,7 +514,9 @@ A second client on a locked profile does not start and reads or writes nothing i
 
 The operating system releases the lock when the process ends, a crash or `kill -9` included,
 so there is no stale lock to clear and the file holds nothing (deleting it is harmless while
-no client runs). A lock that cannot be taken for another reason, such as a file system without
+no client runs). On Windows another program, a virus scanner for example, can have the file open so
+that HayChat cannot even try. A start [waits for that](#a-config-that-cannot-be-read) and then ends
+(`FileInUse`, #449). A lock that cannot be taken for another reason, such as a file system without
 locks, only logs a warning and the client starts as before. To run two clients as the same
 user, copy the profile directory while no client runs on it. One of the two then becomes a device of
 its own ([Your Computers](user-guide.md#your-computers)).

@@ -26,7 +26,8 @@ ConfigErrorKind :: enum u8 {
 	NotSaved, // the profile has new keys, and they cannot be written to the disk
 	Newer, // a newer HayChat has written the file (CONFIG_VERSION)
 	ReadFailed, // the file is there, or may be, but cannot be read (cause)
-	// another program has path open: this file, account.dat or a key store (start_files.odin)
+	// another program has path open: this file, account.dat, a key store or haychat.lock
+	// (start_files.odin)
 	FileInUse,
 	Empty,
 	UTF16, // as some editors save "Unicode"

@@ -306,5 +306,31 @@ foreach ($f in 'storage.key', 'keys\own-messages.dat') {
 		Expect 'it starts' ([bool]($out -match 'startup_failed|TIMEOUT')) $false
 		Expect 'as it was' (Read "$d\$f") 'secret' }
 }
+# The lock file, which no start may do without: two clients would write over each other's key store.
+Case 'start-held-lock' { param($c, $d)
+	Used $c $d; $lock = "$d\haychat.lock"; Put $lock ''
+	$tree = Tree $d; $text = @{}; foreach ($n in $tree) { if ($n -notlike '*\') { $text[$n] = Read "$d\$n" } }
+	$p = Hold $lock 'None' 60; $clock = [Diagnostics.Stopwatch]::StartNew(); $out = @(Run $c 'held'); $took = $clock.ElapsedMilliseconds; $out
+	Expect 'it says so' ([bool]($out -match '"failure":"FileInUse"') -and [bool]($out -match 'haychat\.lock')) $true
+	Expect 'it waited, once' ($took -gt 2900 -and $took -lt 7000) $true
+	Put "$c\script.ui" "quit`n"
+	$out = @(cmd /c "$Client --ui-script `"$c\script.ui`" --config-dir `"$c`" 2>nul"); $code = $LASTEXITCODE; $out | ForEach-Object { "    | $_" }
+	Expect 'the window too' ($code -eq 1 -and [bool]($out -match '"ok":false,"cmd":"start"') -and [bool]($out -match 'haychat\.lock')) $true
+	$p.Kill(); $p.WaitForExit()
+	Expect 'no other file' (Tree $d) $tree
+	Expect 'every file as it was' (@($tree | Where-Object { $_ -notlike '*\' -and (Read "$d\$_") -cne $text[$_] })) @()
+	$p = Hold $lock 'None' 1.5; $out = @(Run $c 'held for a moment'); $out; $p.WaitForExit()
+	Expect 'it starts' ([bool]($out -match 'startup_failed|TIMEOUT')) $false
+	Expect 'with the lock' ([bool]($out -match 'Could not lock')) $false
+	# A client that runs holds the lock in a way of its own.
+	$i = New-Object Diagnostics.ProcessStartInfo; $i.FileName = (Resolve-Path $Client).Path; $i.WorkingDirectory = (Get-Location).Path
+	$i.Arguments = "--headless --offline --name bob --config-dir `"$c`""; $i.UseShellExecute = $false
+	$i.RedirectStandardInput = $true; $i.RedirectStandardOutput = $true
+	$first = [Diagnostics.Process]::Start($i); Start-Sleep -Milliseconds 1000
+	$clock = [Diagnostics.Stopwatch]::StartNew(); $out = @(Run $c 'beside another one'); $took = $clock.ElapsedMilliseconds; $out
+	Expect 'already running' ([bool]($out -match 'ProfileLocked') -and [bool]($out -match 'exit 3 ')) $true
+	Expect 'at once' ($took -lt 1500) $true
+	Expect 'the first one still runs' $first.HasExited $false
+	$first.StandardInput.Close(); $null = $first.StandardOutput.ReadToEnd(); $first.WaitForExit() }
 "`n$bad failed"
 exit [int]($bad -gt 0)

@@ -22,6 +22,7 @@ useFilesAs :: proc(user: uintptr) {
 // profile that is a file.
 @(test)
 testAFolderThatMayNotBeEnteredEndsAsEver :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc86_delete_no_rights")
 	defer configTestRemovePathIfExists(root)
 	dir := keyBackupTestJoin(root, "alice")

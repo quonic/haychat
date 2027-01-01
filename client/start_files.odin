@@ -35,12 +35,21 @@ StartFileState :: enum u8 {
 	Failed, // For another reason
 }
 
-// A start begins, and waited that long already.
+// A start begins: when it takes the profile's lock (profileLockTakeForProcess), which is the first
+// file that it can have to wait for. Or something has waited that long already.
 startWaitBegin :: proc(waited: time.Duration = 0) {
 	when ODIN_TEST {
 		startWaited = waited
 	} else {
 		sync.atomic_store(&startWaited, waited)
+	}
+}
+
+startWaitUsed :: proc() -> time.Duration {
+	when ODIN_TEST {
+		return startWaited
+	} else {
+		return sync.atomic_load(&startWaited)
 	}
 }
 
@@ -109,7 +118,6 @@ startFileState :: proc(path: string, err: os.Error) -> StartFileState {
 }
 
 // Waits a little, unless the start has waited long enough.
-@(private = "file")
 startWaitStep :: proc() -> bool {
 	waited: time.Duration
 	when ODIN_TEST {

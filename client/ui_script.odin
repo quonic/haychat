@@ -1490,7 +1490,16 @@ uiScriptMain :: proc(args: []string) -> int {
 		return UI_SCRIPT_EXIT_USAGE
 	}
 	// One client per profile (#81), before anything reads or writes it.
-	if profileLockTakeForProcess() == .AlreadyRunning {
+	#partial switch profileLockTakeForProcess() {
+	case .InUse:
+		err := profileLockInUseError()
+		defer ConfigError_deinit(&err)
+		uiScriptWriteJSON(
+			&runner,
+			UIScriptResultJSON{ok = false, cmd = "start", error = ConfigError_text(err)},
+		)
+		return UI_SCRIPT_EXIT_USAGE
+	case .AlreadyRunning:
 		uiScriptWriteJSON(
 			&runner,
 			UIScriptResultJSON{ok = false, cmd = "start", error = PROFILE_LOCK_HELD_MESSAGE},

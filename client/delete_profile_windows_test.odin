@@ -40,6 +40,7 @@ changeRights :: proc(path: string, change: ..string) {
 // would load what is left of the profile, and without one it would make a new account there.
 @(test)
 testAStartRefusesAMarkThatMayNotBeRead :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc86_delete_denied")
 	defer configTestRemovePathIfExists(root)
 	dir := keyBackupTestJoin(root, "alice")
@@ -53,6 +54,7 @@ testAStartRefusesAMarkThatMayNotBeRead :: proc(t: ^testing.T) {
 			os.remove(config)
 		}
 		changeRights(mark, "/deny", "*S-1-1-0:(R)")
+		startWaitBegin()
 		err := profileDeleteFinish(dir)
 		defer ConfigError_deinit(&err)
 		changeRights(mark, "/remove:d", "*S-1-1-0")
@@ -60,6 +62,7 @@ testAStartRefusesAMarkThatMayNotBeRead :: proc(t: ^testing.T) {
 		testing.expect(t, strings.has_suffix(err.path, PROFILE_DELETE_MARK_NAME), err.path)
 		testing.expect_value(t, os.exists(config), hasConfig)
 
+		startWaitBegin()
 		next := profileDeleteFinish(dir)
 		defer ConfigError_deinit(&next)
 		testing.expect_value(t, next.kind, ConfigErrorKind.Deleted)
@@ -71,6 +74,7 @@ testAStartRefusesAMarkThatMayNotBeRead :: proc(t: ^testing.T) {
 // deletes only with what is left of the same time.
 @(test)
 testAStartWaitsForAFileThatIsReallyHeld :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc86_delete_really_held")
 	defer configTestRemovePathIfExists(root)
 	dir := keyBackupTestJoin(root, "alice")
@@ -101,6 +105,7 @@ testAStartWaitsForAFileThatIsReallyHeld :: proc(t: ^testing.T) {
 		first := hold(keyBackupTestJoin(dir, test.first))
 		releaser := thread.create_and_start_with_data(first, releaseAfterOneSecond)
 		start := time.tick_now()
+		startWaitBegin()
 		err := profileDeleteFinish(dir)
 		took := time.tick_since(start)
 		defer ConfigError_deinit(&err)
@@ -112,6 +117,7 @@ testAStartWaitsForAFileThatIsReallyHeld :: proc(t: ^testing.T) {
 			testing.expect(t, strings.has_suffix(err.path, test.good), err.path)
 			testing.expect(t, profileDeleteIsBegun(dir), "expected the mark left")
 			win.CloseHandle(good)
+			startWaitBegin()
 			next := profileDeleteFinish(dir)
 			defer ConfigError_deinit(&next)
 			testing.expect_value(t, next.kind, ConfigErrorKind.Deleted)
