@@ -1883,6 +1883,7 @@ say u1 dm "two $run_tag" t1
 seen+=",\"two $run_tag\""
 shows u1 "$seen" "2 devices: $known, since [0-9-]{10}"
 stop_client u1
+sleep 1.1
 add_device t1 t3
 listed t3
 sleep 1.1
