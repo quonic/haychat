@@ -366,8 +366,8 @@ keyStoreLoadForBackup :: proc(
 }
 
 // Whether another program has a file open that a restore of contents has to go on from: what this
-// computer learned since the backup is in there (keyBackupKeepLearned), and its account's locked key
-// can be newer. Waits only for a moment.
+// computer learned since the backup is in there (keyBackupKeepLearned), and its account's locked
+// key can be newer. Waits only for a moment.
 keyBackupNeedsFileInUse :: proc(
 	contents: ^KeyBackupContents,
 	config: Config,
