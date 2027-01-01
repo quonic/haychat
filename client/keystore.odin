@@ -120,9 +120,10 @@ import "core:strings"
 // key_changed is there when the user accepted this account key here in place of another one. A
 // user with told_by may have nothing else: the server has not been asked for the keys yet.
 //
-// heard_at (#442, keystore_pin_heard.odin) is until when the server has said all that it knows of
-// the account, and heard_late when this computer heard of devices that are dated from before that. An
-// older file has neither: whoever has bundles there was heard of in full at first_seen at least.
+// heard_at (#442, keystore_pin_heard.odin) is until when the server has said all that it knows
+// of the account, and heard_late when this computer heard of devices that are dated from before
+// that. An older file has neither: whoever has bundles there was heard of in full at first_seen at
+// least.
 //
 // The other fields of a user are there once the account has a device list (protocol 50, #86,
 // docs/plan/2026-12-24-multi-device.md 5.6). devices are the merged devices as they are, which are

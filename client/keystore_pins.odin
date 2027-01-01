@@ -65,8 +65,9 @@ KeyPin :: struct {
 	// The user accepted this account key here in place of another one. The account's other devices
 	// are told, so that none of them takes it for the first key it hears of.
 	keyChanged:   bool,
-	// Until when the server has said all that it knows of the account, 0 for never, and which devices
-	// this computer heard of although they are dated from before that (keystore_pin_heard.odin).
+	// Until when the server has said all that it knows of the account, 0 for never, and which
+	// devices this computer heard of although they are dated from before that
+	// (keystore_pin_heard.odin).
 	heardAt:      i64, // Unix seconds
 	heardLate:    [dynamic]KeyPinHeardLate,
 	// In memory only: it said so in this session, and tells of every change since.
