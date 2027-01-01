@@ -1238,6 +1238,10 @@ proof builds one. alice gets three devices, bob two and later a third:
    `kept-messages` has everything from before that, with the names, and nothing from after it.
    `delete-everything` leaves only a file and a link that rosa made in the folder, and names both and
    the key backup. That one and what the link leads to are unchanged.
+22. Somebody adds a computer to tina's account with `device-add-dated`, a hundred days back. uwe's
+   `dm-lines` have the line below the messages that were there, with that date, and after his next
+   message and a restart it stands at the same place. A computer that tina adds while uwe's is off
+   has its line before the next message, without a date (#442).
 
 No client may print a passphrase or a private key.
 
