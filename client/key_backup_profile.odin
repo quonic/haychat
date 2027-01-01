@@ -389,12 +389,18 @@ keyBackupCheckOwnFiles :: proc(
 		return .None
 	}
 	startWaitBegin(START_WAIT_MAX - KEY_BACKUP_FILE_WAIT)
-	if config.lockedKey == {} {
-		state, _ := startFileLook(accountFilePath(profileDir, config))
-		keyBackupUnreadError(state) or_return
-	}
-	unread := Config_unreadKeyStore(config, profileDir)
+	unread: ConfigError
 	defer ConfigError_deinit(&unread)
+	if config.lockedKey == {} {
+		path := accountFilePath(profileDir, config)
+		unread = startFileError(path, startFileLook(path))
+	}
+	if unread.kind == .None {
+		unread = Config_unreadKeyStore(config, profileDir)
+	}
+	if unread.kind != .None {
+		fmt.println("[Warning] Nothing was restored: this cannot be read now:", unread.path)
+	}
 	#partial switch unread.kind {
 	case .FileInUse:
 		return .ProfileFileInUse

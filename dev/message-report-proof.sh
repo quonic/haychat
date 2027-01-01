@@ -623,6 +623,9 @@ estart=$(lines e)
 filed c filed room 1 "$spam" "again"
 told e false "$estart" "client e was not told of the second report"
 again_report=$report_id
+# Being told of it is not having it: the client asks for the list after that, and deletes only what
+# is in there.
+listed e open "$again_report"
 start=$(lines c)
 expect_ok e report-delete "$again_report"
 expect_event c "^\\{\"event\":\"message_deleted\",.*\"messageID\":$spam,.*\"removedByServer\":true\\}$" \

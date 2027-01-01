@@ -29,7 +29,7 @@ What works today:
 | Creating rooms                       | Only for admins and people whose role allows it. If you do not see **+ New room**, ask the maintainer for a room |
 | Reporting a message                  | Works. Right-click a message for **Report message…**. It goes to the people who moderate the room or the server. See [Reporting a message](user-guide.md#reporting-a-message) |
 | Files                                | Works. The paperclip left of the message box (or dropping files on the window) attaches up to four files to a message; **Save…** on a file saves it. Pictures are shown in the message and GIFs play. See [Files](user-guide.md#files) and [Pictures](user-guide.md#pictures) |
-| Changing your password               | Not in the client (there are no passwords: see [Your Identity](#your-identity))                                                                                                                            |
+| Changing your password               | There is no password for signing in (see [Your Identity](#your-identity)). Your account's passphrase is changed in Settings → **Devices** → **Change it…** |
 
 > [!IMPORTANT]
 > Messages are encrypted between your computer and the server. Direct messages are also
@@ -121,7 +121,9 @@ The server **reserves a name for the first account that uses it**. Once you have
 another account, and the name is taken. Add the computer to your account instead. On the first
 one open Settings → **Devices** → **Add a computer…**, and on the second one choose **Restore from
 a key backup…** on the setup screen. When it asks whether the old computer is still in use, answer
-**Yes, keep both** (see [Your computers](user-guide.md#your-computers)).
+**Yes, keep both** (see [Your computers](user-guide.md#your-computers)). The passphrase that **Add a
+computer…** asks for or suggests is [your account's](user-guide.md#the-accounts-passphrase) from then
+on: write it down, because nobody can reset it.
 
 To add, edit, or remove a server later, open **Settings** with the gear button at the bottom
 of the narrow server bar on the left.
@@ -148,7 +150,14 @@ file sealed with a passphrase, and restores it here or on another computer (see
 [Backing up your keys](user-guide.md#backing-up-your-keys)). Make one now: without a backup or a
 second computer, a lost disk means a lost account. The passphrase of your first backup becomes
 [your account's](user-guide.md#the-accounts-passphrase). Write it down, because nobody can reset it.
-The key is then no longer in `config.json` but, locked, in `account.dat` beside it.
+Once HayChat has signed in to a server after that, the key is no longer in `config.json` but,
+locked, in `account.dat` beside it.
+
+**"HayChat did not start", and the message names a file in that folder?** HayChat cannot read the
+file, and does not guess what is in it. Most often a virus scanner, a backup or a sync program has it
+open: wait a moment and start HayChat again. Do not delete the file. Tell us which program it was if
+you find out, and see [A config that cannot be
+read](client-configuration.md#a-config-that-cannot-be-read) if it does not go away.
 
 ### Invite Codes
 
@@ -188,6 +197,7 @@ While the selected server is not connected, a **banner** above the room explains
 | "You were removed from this server"                                | You were kicked; the reason, if any, is shown. The client does not reconnect by itself                                                                                                                          | Press **Retry now** when you want to come back                                                                                                            |
 | "This account is banned from this server"                          | Your account was banned; the reason, if any, is shown                                                                                                                                                            | Ask the maintainer; you can connect again once the ban is lifted                                                                                          |
 | "Too many connections from your network; try again later"          | Many computers with your internet address connected in a short time                                                                                                                                              | Wait; the client tries again by itself. If it stays, tell the maintainer                                                                                  |
+| "HayChat cannot read the file in which it keeps your contacts' keys. Another program may have it open" | A file in the folder `keys` cannot be read now. HayChat does not sign in to this server without it, and tries again by itself | Wait, or close the program that has the file open. Do not delete it; the client's log names it. If it stays, see [A config that cannot be read](client-configuration.md#a-config-that-cannot-be-read) |
 | "The server cannot reach its database right now; …"                | The server runs, but its database does not answer                                                                                                                                                                | Nothing; try again in a moment. If it stays, tell the maintainer                                                                                          |
 
 When the server restarts, every client reconnects on its own; you should not need to do
@@ -310,6 +320,9 @@ try and what to tell us.
   freeze while you can see the window, and which desktop you use.
 - **Encrypted rooms (🔒):** the same in an encrypted room, and when someone is removed from it
   while video runs.
+- **Stop video…:** if you may kick people, right-click somebody's tile → **Stop video…**. Their camera
+  and screen should end and stay off for 10 minutes in every room, and they should stay in voice. Tell
+  us what the stopped person saw.
 - **A long call:** keep a camera and a screen share running for 20 minutes or more, on a laptop
   if you have one. Watch the CPU (Task Manager, `top`) and the fan.
 - **A worse network:** share or watch over Wi-Fi far from the router, or a phone hotspot.

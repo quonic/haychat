@@ -448,9 +448,8 @@ passphrase: an account that has none yet gets the one its first backup is made w
   example, nothing is restored and nothing is changed, and HayChat says so (#449). On Windows it
   waits half a second first. The same counts for an `account.dat` that this client could not use at
   its start. In the window the opened backup and your answers stay, so you only press the button
-  again. If the file becomes unreadable only after that, while the backup's messages are being
-  written, you choose the file and type the passphrase again. Over a damaged key store the
-  backup's is restored.
+  again. If the file becomes unreadable only after that, just before the restore reads it, you choose
+  the file and type the passphrase again. Over a damaged key store the backup's is restored.
 - **What a failure leaves.** Until `config.json` is renamed into place the profile is the old
   one, afterwards it is the restored one; there is nothing between. The restored key stores are
   written first, to `keys.import-<random>` next to `keys`, and the new `config.json` names that
