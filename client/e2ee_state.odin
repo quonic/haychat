@@ -185,6 +185,9 @@ E2EEUser_setOffered :: proc(user: ^E2EEUser, offered: KeyPin) {
 ServerE2EEState :: struct {
 	serverID:           int,
 	store:              KeyStore,
+	// Another program had its file open when it was last to be read: it is not loaded, and there is
+	// no sign-in until it can be (ClientServerTransport.awaitsKeyStore).
+	storeInUse:         bool,
 	users:              [dynamic]E2EEUser,
 	// This session's bundle went out (once per session, design 3.1, and again when the server
 	// says that it holds another one, State_e2eeKeysOutdated).
@@ -335,7 +338,15 @@ State_e2eeEnsureStore :: proc(
 		KeyStore_deinit(&e2ee.store)
 		ServerE2EEState_forgetUsers(e2ee)
 		State_waitForKeyStores(state)
-		e2ee.store = keyStoreLoad(keyStorePath(state.keyStoreDir, fingerprint), serverKey)
+		canRead: bool
+		e2ee.store, canRead = keyStoreLoad(
+			keyStorePath(state.keyStoreDir, fingerprint),
+			serverKey,
+		)
+		e2ee.storeInUse = !canRead
+		if !canRead {
+			return e2ee, false
+		}
 		e2ee.readOnlyShown = false
 		deviceKey, hasKey := Config_deviceKey(state.config)
 		changed := KeyStore_sourcesFollow(&e2ee.store, State_ownDeviceLists(state))
@@ -430,6 +441,11 @@ State_e2eeConnected :: proc(
 		return
 	}
 	State_e2eeConnectionReset(state, serverID)
+	if e2ee.storeInUse {
+		// Taken again since the network thread looked. Nothing goes out without the store.
+		State_waitForKeyStoreInUse(state, serverID)
+		return
+	}
 	State_e2eeSignedIn(state, serverID, device, signedInName)
 	for &user in e2ee.users {
 		// What the server said in the last session is no answer in this one. A warning stays.

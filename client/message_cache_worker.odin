@@ -982,8 +982,8 @@ messageCacheReadStorageKey :: proc(worker: ^MessageCacheWorker) {
 	if worker.storageKeyState != .NotRead {
 		return
 	}
-	data, readErr := os.read_entire_file_from_path(worker.storageKeyPath, context.allocator)
-	if readErr == .Not_Exist {
+	data, state, readErr := startFileRead(worker.storageKeyPath)
+	if state == .Missing {
 		worker.storageKeyState = .Missing
 		return
 	}
@@ -991,7 +991,7 @@ messageCacheReadStorageKey :: proc(worker: ^MessageCacheWorker) {
 		wipeBytes(data)
 		delete(data)
 	}
-	if readErr != nil {
+	if state != .Read {
 		fmt.println("[Warning] storage.key could not be read; messages are not cached:", readErr)
 		worker.storageKeyState = .Unusable
 		return

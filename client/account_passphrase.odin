@@ -140,6 +140,9 @@ State_takeLockedKey :: proc(
 	locked: LockedAccountKey,
 	isFromElsewhere := false,
 ) -> LockedKeyTaken {
+	if !State_lookForLockedKey(state) {
+		return .NotSaved
+	}
 	accountKey, ok := common.identityPublicKeyFromHex(state.config.public_key)
 	if ok && locked != {} && locked == state.config.lockedKey {
 		return .NotNew
@@ -184,6 +187,26 @@ State_takeLockedKey :: proc(
 	}
 	State_saveConfig(state)
 	return .Taken
+}
+
+// account.dat could not be used at the start, and the account's locked key is missing since. If the
+// file can be read by now, its key and its device lists count: what takes the place of the file is
+// then compared with them, so that an older copy never does. False when they could not be kept.
+State_lookForLockedKey :: proc(state: ^State) -> bool {
+	if state.config.lockedKey != {} || !State_keepsProfile(state) {
+		return true
+	}
+	directory := getConfigDir()
+	defer delete(directory)
+	if accountFileCheck(directory, state.config) != .Loaded {
+		return true
+	}
+	next := Config_clone(state.config)
+	defer Config_deinit(&next)
+	accountFileLoad(directory, &next, deviceNow())
+	state.config.lockedKey = next.lockedKey
+	lists := Config_deviceListBytes(next)
+	return State_keepOwnLists(state, lists[:])
 }
 
 // Whether changes of the account and its computers go to the disk.

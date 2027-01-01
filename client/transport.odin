@@ -449,6 +449,9 @@ ClientServerTransport :: struct {
 	// handshake brings the key (ClientServerTransport_pinServerIdentity).
 	renameAccount:             bool,
 	keyStoreDir:               string,
+	// The key store of the pinned server could not be read, because another program has it open. It
+	// is looked at before every attempt to connect, and there is none until it can be read.
+	awaitsKeyStore:            bool,
 	// While connection.status is Registering: a ClientRegister is waiting for its answer, and
 	// whether the last answer was Pending (a lost session then waits for Check again).
 	registerInFlight:          bool,

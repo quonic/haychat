@@ -327,6 +327,7 @@ State_startNetwork :: proc(
 	for &transport in state.serverTransports {
 		if server, ok := State_serverConfig(state, transport.serverID); ok {
 			transport.renameAccount = State_e2eeWantsRename(state, server^)
+			transport.awaitsKeyStore = State_e2eeServer(state, server.id).storeInUse
 			delete(transport.keyStoreDir)
 			transport.keyStoreDir = strings.clone(state.keyStoreDir)
 		}

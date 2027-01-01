@@ -246,6 +246,7 @@ initConfigHome :: proc() {
 @(require_results)
 loadConfig :: proc() -> (config: Config, err: ConfigError) {
 	initConfigHome()
+	startWaitBegin()
 
 	if !ensureConfigDirExists() {
 		err = {kind = .NoDirectory, path = getConfigDir()}
@@ -265,7 +266,7 @@ loadConfig :: proc() -> (config: Config, err: ConfigError) {
 	defer delete(path)
 	found: bool
 	shouldPersist := false
-	config, found, err = readConfigFile(path)
+	config, found, err = readConfigFile(path, isStart = true)
 
 	when ODIN_OS == .Linux {
 		legacyPath := getLegacyLinuxConfigPath()
@@ -304,8 +305,22 @@ loadConfig :: proc() -> (config: Config, err: ConfigError) {
 		shouldPersist = true
 	}
 	now := u64(max(time.time_to_unix(time.now()), 1))
-	if _, changed := accountFileLoad(configDir, &config, now); changed {
+	accountState, changed := accountFileLoad(configDir, &config, now, isStart = true)
+	if changed {
 		shouldPersist = true
+	}
+	// Without one of these the client would take its account or its contacts for new ones.
+	inUse := ""
+	if accountState == .InUse {
+		inUse = strings.clone(accountFilePath(configDir, config))
+	} else {
+		inUse = Config_keyStoreInUse(config, configDir)
+	}
+	if len(inUse) > 0 {
+		Config_deinit(&config)
+		err = {kind = .FileInUse, path = inUse}
+		fmt.eprintfln("[Error] %s", ConfigError_text(err))
+		return
 	}
 	if Config_ensureDeviceList(&config, now) {
 		shouldPersist = true

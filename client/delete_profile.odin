@@ -656,6 +656,7 @@ ProfileDeletion_entry :: proc(
 profileDeleteFinish :: proc(profileDir: string) -> (err: ConfigError) {
 	waited: time.Duration
 	account, isBegun, refusal := profileDeleteMark(profileDir, &waited)
+	startWaitBegin(waited) // The start goes on with what is left of it.
 	if refusal.kind != .None || !isBegun {
 		return refusal
 	}

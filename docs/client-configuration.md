@@ -43,6 +43,15 @@ file, where in it, and which key is the problem, never its value:
   `account_key_locked` says that the account has a passphrase; then `device_private_key` has to be
   there.
 
+Nor does the client start when **another program has the file open** and lets nobody read it (#449).
+On Windows virus scanners, backups and sync programs do that for a moment; on Linux no program can.
+The same counts for [`account.dat`](#accountdat) and for the [key store](#key-store) of every server
+in `servers[]`: without them the client would take the account's locked key for lost, or contacts
+for new ones. A start waits for these files, 3 seconds for all of them together, and then ends
+without having written anything and names the file (`FileInUse` in place of `ConfigUnreadable`
+below). Do not delete it: start HayChat again when the other program is done. There is no wait for a
+file that is missing, damaged or not allowed.
+
 Nor does the client start when it made new keys, for a new profile or one without encryption keys,
 and cannot save them, because the folder is read-only or the disk is full: an account made with keys
 that are only in memory would be lost when the client ends (`ConfigNotSaved` in place of
@@ -349,7 +358,9 @@ Without the passphrase nobody can use it, HayChat included.
   of them answers. Settings → Devices says that it is missing, and takes the key from a key backup
   too. When HayChat has to write a
   new one, and the one that is there is of another account or cannot be read, that one is kept: it
-  becomes `account.dat.kept-` and 32 characters.
+  becomes `account.dat.kept-` and 32 characters. Before that it looks once more: if the file can be
+  read by then, its key counts like any other, and an older one does not replace it. Nothing is
+  written while [another program has the file open](#a-config-that-cannot-be-read).
 - **A restored key backup replaces it.** The new one is `account.import-<random>` until `config.json`
   names it, like the [key stores](#key-backups), and then takes the place of `account.dat`, whatever
   account that was of. A backup of version 1 to 3 has none, so over another account `account.dat` is
@@ -621,6 +632,13 @@ marked again as their messages open, and encrypted rooms' member logs are verifi
 the start and their chains fetched again; it does not lose messages, because they are sealed to
 the encryption key in `config.json`.
 
+Only a file that is not there is a new, empty key store. While
+[another program has it open](#a-config-that-cannot-be-read), HayChat does not start. If that
+happens later, between the start and the sign-in, the client does not sign in to that server: it
+says why, looks again at every attempt to connect, and signs in once it has read the file. Without
+it a server could name another key for a contact you have verified, and you would get no warning
+(#449).
+
 **Going back to a client from before protocol 50** is not safe with a file of format 7 or newer.
 Such a client does not write the file, but it also finds no pins in it, since the keys of an account
 are in `bundles` now, where it does not look. So while it runs it takes every account's identity key
@@ -634,7 +652,10 @@ hashes of what there is to say of the key stores, the names and the locked key i
 [`account.dat`](#accountdat), requests that are not sent yet, and how far each other computer has
 been told on each server. It is not there with only one computer. Deleting it, or damage to it, does
 no harm: the client tells the others everything once more. It belongs to this computer's own key, so
-a copied or restored profile starts a new one. The computer that gets a key of its own with the
+a copied or restored profile starts a new one. A file that is there but cannot be read, because
+another program has it open for example, is not replaced: the client tells the others nothing and
+takes nothing from them until it can read it, which it tries every two seconds, and the servers keep
+what is waiting. The computer that gets a key of its own with the
 account's passphrase goes on with it.
 
 ## Message Cache
@@ -674,7 +695,9 @@ at the top of `client/message_cache_format.odin`.
   on in a new file, the damaged part is saved as `….damaged`, and its messages are fetched from the
   server the next time they are shown. A file that does not belong to this profile, account or
   conversation, or whose header is damaged, is moved aside as `….unreadable-1`; so is every file
-  when `storage.key` is lost, since they cannot be opened without it. Each logs a `[Warning]`.
+  when `storage.key` is lost, since they cannot be opened without it. Each logs a `[Warning]`. A
+  `storage.key` that is there but cannot be read is never replaced by a new one: no messages are kept
+  then until HayChat is started again.
 - **How long these copies stay.** A week from when they were made, because a message that is
   deleted later may be in them; the client looks when it starts, for every server, and every hour.
   Copy them somewhere else if you want to keep them, under another name if that is in the same

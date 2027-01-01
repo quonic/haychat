@@ -1400,6 +1400,9 @@ State_applyKeyBackup :: proc(
 	if len(profileDir) == 0 {
 		return .ProfileWriteFailed
 	}
+	if !State_lookForLockedKey(state) {
+		return .ProfileWriteFailed
+	}
 	wasRunning := state.networkWorker != nil
 	State_disconnectAll(state)
 	// The cache may be moved away: its files are closed, and the key stores written.

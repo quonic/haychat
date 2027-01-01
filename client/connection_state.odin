@@ -338,6 +338,9 @@ State_connectionEstablished :: proc(state: ^State, event: ^ClientTransportRuntim
 	}
 	State_requestDirectStateAfterConnect(state, event.serverID)
 	State_e2eeConnected(state, event.serverID, event.signInDevice, event.signedInName)
+	if State_e2eeServer(state, event.serverID).storeInUse {
+		return // it connects again
+	}
 	// After the key store is loaded: messages queued for a key fetch again (protocol 17).
 	State_directRequestQueuedKeys(state, event.serverID)
 	State_roomChainsConnected(state, event.serverID)
@@ -503,6 +506,16 @@ State_retryConnection :: proc(state: ^State, serverID: int) {
 	ClientNetworkWorker_unlock(state.networkWorker)
 	if !configInvalid {
 		State_serverConnection(state, serverID).status = .Connecting
+	}
+}
+
+// Connects again once the server's key store can be read, which another program has open.
+State_waitForKeyStoreInUse :: proc(state: ^State, serverID: int) {
+	if index := State_selectedTransportIndexForServerID(state^, serverID); index >= 0 {
+		ClientNetworkWorker_lock(state.networkWorker)
+		state.serverTransports[index].awaitsKeyStore = true
+		ClientNetworkWorker_unlock(state.networkWorker)
+		State_retryConnection(state, serverID)
 	}
 }
 

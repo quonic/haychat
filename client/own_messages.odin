@@ -33,6 +33,7 @@ import "core:time"
 
 OWN_MESSAGES_FILE_NAME :: "own-messages.dat"
 OWN_MESSAGES_SAVE_INTERVAL_MS :: 1_000
+OWN_MESSAGES_READ_AGAIN_MS :: 2_000
 
 // Room for the part of a set beside every item.
 @(private = "file")
@@ -116,6 +117,8 @@ OwnPeerDevice :: struct {
 OwnMessages :: struct {
 	isLoaded:   bool,
 	path:       string, // owned; empty: in memory only
+	// The file is there and could not be read: when it is tried again. 0: that has not happened.
+	readNextMS: i64,
 	// From here on in the file.
 	deviceKey:  common.DevicePublicKeyBytes,
 	kinds:      bit_set[common.OwnItemKind;u64],
