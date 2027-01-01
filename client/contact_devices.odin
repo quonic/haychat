@@ -9,7 +9,8 @@ import "core:strings"
 // grey line in the direct conversation when one was added or removed, and when each came in the
 // dialog that compares keys. Nothing here warns or asks: a contact could do nothing about it.
 
-// The times are what the person's own computers said. Texts are temporary.
+// The times are what the person's own computers said, or when this one heard of the device, if that
+// does not fit what it knew (keystore_pin_heard.odin). Texts are temporary.
 ContactDeviceLine :: struct {
 	at:        i64, // Unix seconds
 	lineID:    int, // Negative, the same for the same change as long as the devices are the same
@@ -21,7 +22,7 @@ ContactDeviceLine :: struct {
 // that computer was there from the start. Nor is the key that it gets when the account is protected
 // with a passphrase: it is still the same computer, and which one that is was decided when this
 // computer first heard of it (common.KnownDeviceLists.successor). A device that says later that it
-// came then has its line. Without a pin there are none.
+// came then has its line. Without a pin there are none. No device goes before it came.
 contactDeviceLines :: proc(
 	state: ^State,
 	serverID, userID: int,
@@ -40,13 +41,26 @@ contactDeviceLines :: proc(
 		if device.deviceKey == accountDevice {
 			continue
 		}
+		addedAt := contactDeviceTime(device.addedAt)
+		if heardAt := KeyPin_heardLateAt(pin^, device.deviceKey); heardAt != 0 {
+			addedAt = heardAt
+		}
 		if !wasLeft || device.deviceKey != after.deviceKey {
+			text := fmt.aprintf("%s added a device.", name, allocator = allocator)
+			if day, _ := contactDeviceOtherDay(pin^, device); len(day) > 0 {
+				text = fmt.aprintf(
+					"%s added a device, dated %s.",
+					name,
+					day,
+					allocator = allocator,
+				)
+			}
 			append(
 				&lines,
 				ContactDeviceLine {
-					at = contactDeviceTime(device.addedAt),
+					at = addedAt,
 					lineID = -(2 * index + 1),
-					text = fmt.aprintf("%s added a device.", name, allocator = allocator),
+					text = text,
 				},
 			)
 		}
@@ -54,7 +68,7 @@ contactDeviceLines :: proc(
 			append(
 				&lines,
 				ContactDeviceLine {
-					at = contactDeviceTime(device.removedAt),
+					at = max(contactDeviceTime(device.removedAt), addedAt),
 					lineID = -(2 * index + 2),
 					text = fmt.aprintf("%s removed a device.", name, allocator = allocator),
 					isRemoval = true,
@@ -68,8 +82,30 @@ contactDeviceLines :: proc(
 	return lines
 }
 
-// Any number can be signed as a time.
+// Two clocks that differ by less say the same of a day.
 @(private = "file")
+CONTACT_DEVICE_CLOCKS_SECONDS :: 24 * 60 * 60
+
+// The day that a device is dated, and the one on which this computer heard of it, if those are not
+// the same, or "". Nothing says why: the contact's clock may be wrong or this one's, a server may
+// have been slow to tell, or somebody who has the account's key wrote the date. All of that looks
+// the same from here.
+@(private = "file")
+contactDeviceOtherDay :: proc(
+	pin: KeyPin,
+	device: common.DeviceEntry,
+) -> (
+	dated: string,
+	heard: string,
+) {
+	heardAt := KeyPin_heardLateAt(pin, device.deviceKey)
+	if heardAt - contactDeviceTime(device.addedAt) < CONTACT_DEVICE_CLOCKS_SECONDS {
+		return "", ""
+	}
+	return messageDeviceDate(device.addedAt), messageDeviceDate(u64(heardAt))
+}
+
+// Any number can be signed as a time.
 contactDeviceTime :: proc(seconds: u64) -> i64 {
 	return i64(min(seconds, u64(max(i64))))
 }
@@ -177,7 +213,8 @@ State_deviceTitleInText :: proc(
 }
 
 // "3 devices: since 2026-05-12, since 2026-11-30, since 2027-01-03", for the dialog that compares
-// keys, or "" for an account that has never said which it has.
+// keys, or "" for an account that has never said which it has. A device whose date does not fit has
+// the day on which this computer heard of it too: "since 2026-03-03 (known here since 2026-12-31)".
 contactDevicesText :: proc(
 	state: ^State,
 	serverID, userID: int,
@@ -202,6 +239,9 @@ contactDevicesText :: proc(
 		if day := messageDeviceDate(device.addedAt); len(day) > 0 {
 			fmt.sbprintf(&builder, "%ssince %s", separator, day)
 			separator = ", "
+		}
+		if _, heard := contactDeviceOtherDay(pin^, device); len(heard) > 0 {
+			fmt.sbprintf(&builder, " (known here since %s)", heard)
 		}
 	}
 	return strings.to_string(builder)

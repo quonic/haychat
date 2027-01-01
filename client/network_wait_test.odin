@@ -197,6 +197,29 @@ testNetworkWaitEndsWithAPacket :: proc(t: ^testing.T) {
 	testing.expect_value(t, networkWaitTestReceived(h), 1)
 }
 
+// What a pass finds came since the one before, and is noted as of that: a computer that slept in
+// between heard nothing from the server meanwhile. Without an answer the time stays.
+@(test)
+testNetworkWorkerNotesWhenTheServerWasHeard :: proc(t: ^testing.T) {
+	h := networkWaitTestStart(t)
+	defer networkWaitTestStop(h)
+	transport := &h.transports[0]
+	ClientNetworkWorker_servicePass(h.worker)
+	BEFORE_THE_SLEEP :: 1_000
+	ENet.peer_ping(transport.enetPeer)
+	ENet.host_flush(transport.enetHost)
+	for heard := transport.heardAt; transport.heardAt == heard; {
+		networkWaitTestServe(h)
+		h.worker.passedAt = BEFORE_THE_SLEEP
+		ClientNetworkWorker_servicePass(h.worker)
+		time.sleep(time.Millisecond)
+	}
+	testing.expect_value(t, transport.heardAt, BEFORE_THE_SLEEP)
+	testing.expect(t, h.worker.passedAt > BEFORE_THE_SLEEP, "expected the pass's own time noted")
+	ClientNetworkWorker_servicePass(h.worker)
+	testing.expect_value(t, transport.heardAt, BEFORE_THE_SLEEP)
+}
+
 @(test)
 testNetworkWaitEndsForWhatAnotherThreadLeaves :: proc(t: ^testing.T) {
 	Case :: struct {

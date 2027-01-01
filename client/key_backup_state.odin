@@ -1466,6 +1466,8 @@ State_disconnectAll :: proc(state: ^State) {
 		defer ClientTransportRuntimeEvent_deinit(&event)
 		State_connectionLost(state, &event)
 	}
+	// The caller may put other key stores in their place.
+	State_e2eeSaveDueStores(state)
 }
 
 // Builds state again from config, as at the start of the process, and keeps what belongs to the

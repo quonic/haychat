@@ -551,6 +551,37 @@ testWordsOfOneComputerAreJoined :: proc(t: ^testing.T) {
 	testing.expect_value(t, pin.sources[0], only)
 }
 
+// The words in the key stores follow the new key, also in a store that is to be written already.
+@(test)
+testWordsFollowTheKeyInAStoreThatIsDue :: proc(t: ^testing.T) {
+	SERVER :: 1601
+	for isDue in ([]bool{false, true}) {
+		_, serverKey, _ := common.generateIdentityKeyPair()
+		servers := make([dynamic]Server, 0, 1, context.temp_allocator)
+		append(&servers, testServer(SERVER, serverKey))
+		state := testStateWithServers(servers)
+		defer State_deinit(&state)
+		e2ee, loaded := State_e2eeEnsureStore(&state, SERVER)
+		assert(loaded, "expected a key store")
+		account, _ := Config_deviceKey(state.config)
+		contact := ownTestContact(OWN_TEST_BOB)
+		pin := KeyPin_init(OWN_TEST_BOB, TestDeviceAccount_key(contact), 1)
+		append(&pin.sources, KeyPinSource{deviceKey = account, vouchedAt = 100})
+		KeyStore_setPin(&e2ee.store, pin)
+
+		next := Config_clone(state.config)
+		defer Config_deinit(&next)
+		assert(Config_leaveAccountKey(&next, 1_800_000_000) == .None, "expected another key")
+		e2ee.saveDue = isDue
+		assert(State_changeDevices(&state, &next), "expected the config taken")
+		current, _ := Config_deviceKey(state.config)
+		assert(current != account, "expected a key of its own")
+		testing.expect_value(t, e2ee.store.pins[0].sources[0].deviceKey, current)
+		testing.expect(t, e2ee.saveDue, "expected the store written")
+	}
+	free_all(context.temp_allocator)
+}
+
 // What was queued goes on when the first computer gets its key: what it had to say itself, also
 // over a restart, and what was for it by the old one.
 @(test)

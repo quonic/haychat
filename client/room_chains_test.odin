@@ -2364,7 +2364,7 @@ testKeyStoreKeepsRoomChains :: proc(t: ^testing.T) {
 	data, ok := keyStoreEncode(store)
 	assert(ok, "expected the store to encode")
 	defer delete(data)
-	assert(strings.contains(string(data), `"format": 14`), "expected format 14")
+	assert(strings.contains(string(data), `"format": 15`), "expected format 15")
 	parsed := keyStoreParse(data, serverKey)
 	defer KeyStore_deinit(&parsed)
 	got, found := KeyStore_roomChain(&parsed, 5, 3, 2, chain.chainID)

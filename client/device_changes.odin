@@ -103,9 +103,9 @@ State_changeDevices :: proc(state: ^State, next: ^Config) -> bool {
 	if state.config.account_key_successor != next.account_key_successor {
 		// If the client ends before that is written, it is done again when the stores are read.
 		for &e2ee in state.e2ee {
-			e2ee.saveDue ||=
-				KeyStore_sourcesFollow(&e2ee.store, State_ownDeviceLists(state)) &&
-				e2ee.store.writable
+			// Also for a store that is to be written already.
+			changed := KeyStore_sourcesFollow(&e2ee.store, State_ownDeviceLists(state))
+			e2ee.saveDue ||= changed && e2ee.store.writable
 		}
 	}
 	State_ownFactsChanged(state)

@@ -2177,6 +2177,9 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"dm-plain", 1, 0, .Required, "dm-plain USER_ID [--attach BLOB]... TEXT...",
 		"sends a signed plaintext direct message through the Send without encryption switch, " +
 		"only when encryption is not possible", headlessCommandDirectPlain},
+	{"dm-lines", 1, 0, .None, "dm-lines USER_ID",
+		"what a direct conversation shows of what is loaded, with the lines that nobody wrote, and " +
+		"what the key dialog says of the other one's devices", headlessCommandDirectLines},
 	{"dm-history", 1, 1, .None, "dm-history USER_ID [BEFORE_MESSAGE_ID]",
 		"requests a page of a direct conversation; it arrives as a direct_history event",
 		headlessCommandDirectHistory},
@@ -2356,6 +2359,9 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"device-add", 0, 0, .Required, "device-add DIRECTORY",
 		"writes what a copy of this profile becomes on another computer into a new directory, " +
 		"and puts its key on the account's device list", headlessCommandDeviceAdd},
+	{"device-add-dated", 1, 0, .Required, "device-add-dated SECONDS DIRECTORY",
+		"device-add with another day on the list (Unix seconds), as somebody can write it who has " +
+		"the account's key", headlessCommandDeviceAddDated},
 	{"device-remove", 1, 0, .None, "device-remove KEY",
 		"takes a device off the account's list, by its key or the start of it",
 		headlessCommandDeviceRemove},

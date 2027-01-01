@@ -155,6 +155,8 @@ State_e2eeApplyToPin :: proc(
 	answer := KeyPin_takeKeys(pin, e2ee.store.serverPublicKey, bundles, lists, complete)
 	if answer.changed {
 		State_e2eeSaveStore(state, e2ee)
+	} else if answer.heard && e2ee.store.writable {
+		e2ee.saveDue = true
 	}
 	if answer.learned {
 		State_e2eeShareLists(state, pin.known.accountKey)
@@ -224,6 +226,7 @@ State_e2eeShareLists :: proc(state: ^State, accountKey: common.IdentityPublicKey
 			continue
 		}
 		learned := false
+		State_e2eeHeardUntil(state, to.serverID) // What KeyPin_learnFrom goes by
 		for &from in state.e2ee {
 			if from.serverID == to.serverID {
 				continue

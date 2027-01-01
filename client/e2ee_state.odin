@@ -233,6 +233,8 @@ ServerE2EEState :: struct {
 	readOnlyShown:      bool,
 	// The store has something new that can wait for the end of the frame (State_e2eeSaveLater).
 	saveDue:            bool,
+	// When the pins' heardAt moves up next while the session lasts (State_e2eeNowMS).
+	heardDueMS:         i64,
 	// It has something from another computer of the account, whose message is confirmed once it is
 	// written (own_messages_receive.odin).
 	toldChanged:        bool,
@@ -284,6 +286,7 @@ State_e2eeServer :: proc(state: ^State, serverID: int) -> ^ServerE2EEState {
 }
 
 State_removeServerE2EE :: proc(state: ^State, serverID: int) {
+	State_e2eeHeardUntil(state, serverID)
 	State_e2eeSaveDueStores(state)
 	State_ownMessagesReset(state, serverID)
 	if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
@@ -500,6 +503,8 @@ State_e2eeConnectionReset :: proc(state: ^State, serverID: int) {
 		return
 	}
 	e2ee := &state.e2ee[index]
+	State_e2eeHeardUntil(state, serverID)
+	e2ee.heardDueMS = State_e2eeNowMS(state) + KEY_PIN_HEARD_STEP_SECONDS * 1_000
 	e2ee.published = false
 	e2ee.publishedAgain = false
 	e2ee.ownListsDiffer = false
@@ -513,6 +518,9 @@ State_e2eeConnectionReset :: proc(state: ^State, serverID: int) {
 		user.digestWanted = false
 		user.listsFetching = false
 		clear(&user.unknownSigners)
+	}
+	for &pin in e2ee.store.pins {
+		pin.isCurrent = false
 	}
 	e2ee.listUploadUserID = 0
 	e2ee.listUploadDueMS = 0
@@ -780,6 +788,7 @@ State_e2eeReceiveKeyDigests :: proc(
 	}
 	fetch := make([dynamic]int, 0, 4)
 	defer delete(fetch)
+	heard := false
 	for ids in ([2][]int{missingUserIDs, outdatedUserIDs}) {
 		for userID in ids {
 			if user, found := ServerE2EEState_findUser(e2ee, userID); found {
@@ -799,6 +808,7 @@ State_e2eeReceiveKeyDigests :: proc(
 		matches := KeyPin_matchesDigest(pin^, digest)
 		if matches {
 			KeyPin_allServed(pin)
+			heard |= KeyPin_heardWhole(pin)
 		}
 		if matches &&
 		   KeyPin_sealingBundle(pin) != nil &&
@@ -815,6 +825,9 @@ State_e2eeReceiveKeyDigests :: proc(
 	}
 	State_e2eeMarkWithoutBundle(state, serverID, e2ee, missingUserIDs, outdatedUserIDs, &fetch)
 	State_e2eeKeysAnswered(state, e2ee)
+	if heard && e2ee.store.writable {
+		e2ee.saveDue = true
+	}
 	if len(fetch) > 0 {
 		State_e2eeRequestUserKeys(state, serverID, fetch[:])
 	}
@@ -1197,6 +1210,7 @@ State_e2eeTrustNewKey :: proc(state: ^State, serverID, userID: int, verified := 
 	user.offered.verified = verified
 	user.offered.firstSeen = e2eeNowUnix()
 	user.offered.keyChanged = true
+	user.offered.isCurrent = false // The offer may be from an earlier session
 	KeyStore_setPin(&e2ee.store, user.offered)
 	KeyStore_settleTakenBack(&e2ee.store)
 	user.offered = {}

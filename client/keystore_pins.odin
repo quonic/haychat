@@ -65,6 +65,13 @@ KeyPin :: struct {
 	// The user accepted this account key here in place of another one. The account's other devices
 	// are told, so that none of them takes it for the first key it hears of.
 	keyChanged:   bool,
+	// Until when the server has said all that it knows of the account, 0 for never, and which
+	// devices this computer heard of although they are dated from before that
+	// (keystore_pin_heard.odin).
+	heardAt:      i64, // Unix seconds
+	heardLate:    [dynamic]KeyPinHeardLate,
+	// In memory only: it said so in this session, and tells of every change since.
+	isCurrent:    bool,
 	// What the account's other devices said of this account key (keystore_pin_sources.odin).
 	sources:      [dynamic]KeyPinSource,
 	known:        common.KnownDeviceLists,
@@ -88,17 +95,21 @@ KeyPin_deinit :: proc(pin: ^KeyPin) {
 	KeyPin_forgetKEMKeys(pin)
 	common.KnownDeviceLists_deinit(&pin.known)
 	delete(pin.sources)
+	delete(pin.heardLate)
 	delete(pin.bundles)
 	delete(pin.awaited)
 	pin^ = {}
 }
 
-// A copy without the ML-KEM keys in memory.
+// A copy without what is in memory only.
 KeyPin_clone :: proc(pin: KeyPin) -> KeyPin {
 	clone := pin
 	clone.known = common.KnownDeviceLists_clone(pin.known)
 	clone.sources = make([dynamic]KeyPinSource, 0, len(pin.sources))
 	append(&clone.sources, ..pin.sources[:])
+	clone.heardLate = make([dynamic]KeyPinHeardLate, 0, len(pin.heardLate))
+	append(&clone.heardLate, ..pin.heardLate[:])
+	clone.isCurrent = false
 	clone.bundles = make([dynamic]KeyPinBundle, 0, len(pin.bundles))
 	for bundle in pin.bundles {
 		copied := bundle
@@ -301,24 +312,28 @@ KeyPinAnswer :: struct {
 	unknownDevice: bool,
 	learned:       bool, // a list that was not known
 	changed:       bool, // the pin has to be saved
+	heard:         bool, // KeyPin.heardAt changed, which can be saved later
 }
 
 // Takes in what a server says about the pin's account: bundles, whose identityPublicKey has to be
 // the pinned account key, and device lists. complete says that these are all the bundles that the
 // server has of the account, so the ML-KEM key of any other device is not used until the server has
-// its bundle again.
+// its bundle again. fromElsewhere says that the lists are not from the pin's own server, which can
+// have ended its session before: then heardAt counts, as in KeyPin_learnFrom.
 KeyPin_takeKeys :: proc(
 	pin: ^KeyPin,
 	serverKey: common.IdentityPublicKeyBytes,
 	bundles: []common.UserKeyBundle,
 	lists: [][]u8,
 	complete: bool,
+	fromElsewhere := false,
 ) -> (
 	answer: KeyPinAnswer,
 ) {
 	// Before the lists are learned: otherwise those that a bundle names but that are no longer
 	// newest are dropped at once (KnownDeviceLists_hold).
 	before := KeyPin_listsInFull(pin^)
+	devicesBefore := slice.clone(pin.known.devices[:], context.temp_allocator)
 	KeyPin_holdLists(pin, bundles)
 	for list in lists {
 		isNew, err := common.KnownDeviceLists_learn(&pin.known, list)
@@ -327,6 +342,10 @@ KeyPin_takeKeys :: proc(
 			continue
 		}
 		answer.learned ||= isNew
+	}
+	if answer.learned {
+		isLive := pin.isCurrent && !fromElsewhere
+		KeyPin_noteHeardLate(pin, devicesBefore, isLive ? e2eeNowUnix() : pin.heardAt)
 	}
 	served := make([dynamic]common.DevicePublicKeyBytes, 0, len(bundles), context.temp_allocator)
 	for &bundle in bundles {
@@ -366,6 +385,9 @@ KeyPin_takeKeys :: proc(
 	answer.changed |= KeyPin_settle(pin)
 	// A list whose name was known may be here in full again, because a bundle names it.
 	answer.changed ||= answer.learned || !slice.equal(before[:], KeyPin_listsInFull(pin^)[:])
+	if complete && !answer.refused && !answer.unknownDevice && len(pin.awaited) == 0 {
+		answer.heard = KeyPin_heardWhole(pin)
+	}
 	return answer
 }
 
@@ -374,6 +396,7 @@ KeyPin_takeKeys :: proc(
 KeyPin_learnFrom :: proc(pin: ^KeyPin, other: KeyPin) -> (learned: bool) {
 	other := other
 	knew := common.KnownDeviceLists_accountKeyIsRemoved(&pin.known)
+	devicesBefore := slice.clone(pin.known.devices[:], context.temp_allocator)
 	for list in other.known.lists {
 		if !list.isNewest ||
 		   common.KnownDeviceLists_has(&pin.known, common.deviceListName(list.hash)) {
@@ -384,6 +407,7 @@ KeyPin_learnFrom :: proc(pin: ^KeyPin, other: KeyPin) -> (learned: bool) {
 	}
 	if learned {
 		common.KnownDeviceLists_followSuccessor(&pin.known, knew, &other.known)
+		KeyPin_noteHeardLate(pin, devicesBefore, pin.heardAt, other.heardLate[:])
 		KeyPin_settle(pin)
 	}
 	return learned
@@ -397,11 +421,13 @@ KeyPin_learnFrom :: proc(pin: ^KeyPin, other: KeyPin) -> (learned: bool) {
 //   nothing of it.
 // - Of each device the keys that were signed later. Of two with the same time this pin's stay.
 // - The lists that the keys name, in full, and the wait for those that either one lacks.
+// - When the account was last heard of in full: the later time, as the pin has both parts now.
 //
-// The user ID, the mark "verified", what other devices said, and the times stay this pin's.
+// The user ID, the mark "verified", what other devices said, and the other times stay this pin's.
 KeyPin_catchUp :: proc(pin: ^KeyPin, other: KeyPin) {
 	other := other
 	knew := common.KnownDeviceLists_accountKeyIsRemoved(&pin.known)
+	devicesBefore := slice.clone(pin.known.devices[:], context.temp_allocator)
 	// Everything before the lists: which of them stay in full depends on the devices that count and
 	// on their keys (KeyPin_holdLists).
 	common.mergeDeviceEntries(&pin.known.devices, other.known.devices[:])
@@ -422,6 +448,8 @@ KeyPin_catchUp :: proc(pin: ^KeyPin, other: KeyPin) {
 	for list in other.known.lists {
 		common.KnownDeviceLists_learn(&pin.known, list.data)
 	}
+	KeyPin_noteHeardLate(pin, devicesBefore, pin.heardAt, other.heardLate[:])
+	pin.heardAt = max(pin.heardAt, other.heardAt)
 	for awaited in other.awaited {
 		KeyPin_awaitLists(pin, awaited.deviceKey, {awaited.name})
 	}

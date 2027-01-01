@@ -70,6 +70,15 @@ HeadlessDeviceToldJSON :: struct {
 	told:         []HeadlessDeviceWordJSON,
 }
 
+// A direct conversation as the window shows it, without the details of the messages.
+HeadlessDirectLinesJSON :: struct {
+	ok:      bool,
+	cmd:     string,
+	userID:  int,
+	lines:   []string, // With "* " before what nobody wrote
+	devices: string, // What the dialog that compares keys says of the peer's devices
+}
+
 HeadlessOwnMessagesJSON :: struct {
 	ok:      bool,
 	cmd:     string,
@@ -222,6 +231,29 @@ headlessUseAccountKey :: proc(
 // ── The devices ──────────────────────────────────────────────────
 
 headlessCommandDeviceAdd :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
+	headlessAddDevice(harness, command, command.args[0], deviceNow())
+}
+
+// What somebody can do who has the account's key: the day on the list is any that they like.
+headlessCommandDeviceAddDated :: proc(
+	harness: ^HeadlessHarness,
+	command: ^HeadlessParsedCommand,
+) {
+	addedAt, ok := headlessParseNumber(command.args[0])
+	if !ok || addedAt <= 0 {
+		headlessWriteError(harness, command.name, "usage: device-add-dated SECONDS DIRECTORY")
+		return
+	}
+	headlessAddDevice(harness, command, command.args[1], u64(addedAt))
+}
+
+@(private = "file")
+headlessAddDevice :: proc(
+	harness: ^HeadlessHarness,
+	command: ^HeadlessParsedCommand,
+	directory: string,
+	addedAt: u64,
+) {
 	state := &harness.state
 	if !Config_canSignLists(state.config) {
 		// The copy is written with the key open, which the harness alone does.
@@ -236,14 +268,14 @@ headlessCommandDeviceAdd :: proc(harness: ^HeadlessHarness, command: ^HeadlessPa
 		Config_openAccountKey(&state.config, &job.privateKey)
 	}
 	defer Config_closeAccountKey(&state.config)
-	key, errorText := State_writeCopyAsDevice(state, command.args[0])
+	key, errorText := State_writeCopyAsDevice(state, directory, addedAt)
 	if len(errorText) > 0 {
 		headlessWriteError(harness, command.name, errorText)
 		return
 	}
 	headlessWriteJSON(
 		harness,
-		HeadlessDeviceChangeJSON{true, command.name, headlessDeviceHex(key), command.args[0]},
+		HeadlessDeviceChangeJSON{true, command.name, headlessDeviceHex(key), directory},
 	)
 }
 
@@ -254,6 +286,7 @@ headlessCommandDeviceAdd :: proc(harness: ^HeadlessHarness, command: ^HeadlessPa
 State_writeCopyAsDevice :: proc(
 	state: ^State,
 	dir: string,
+	addedAt: u64,
 ) -> (
 	deviceKey: common.DevicePublicKeyBytes,
 	errorText: string,
@@ -263,7 +296,7 @@ State_writeCopyAsDevice :: proc(
 	}
 	copied := Config_clone(state.config)
 	defer Config_deinit(&copied)
-	if err := Config_becomeDevice(&copied, deviceNow()); err != .None {
+	if err := Config_becomeDevice(&copied, addedAt); err != .None {
 		return {}, fmt.tprintf("the device cannot be added: %v", err)
 	}
 	if own, ok := Config_deviceKey(state.config); ok {
@@ -430,6 +463,28 @@ headlessCommandDeviceTold :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 	}
 	answer.told = words[:]
 	headlessWriteJSON(harness, answer)
+}
+
+headlessCommandDirectLines :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
+	state := &harness.state
+	userID, ok := headlessParseNumber(command.args[0])
+	if !ok || userID <= 0 {
+		headlessWriteError(harness, command.name, "usage: dm-lines USER_ID")
+		return
+	}
+	openPeerID := state.selected_dm_peer_id
+	defer state.selected_dm_peer_id = openPeerID
+	state.selected_dm_peer_id = userID
+	view := buildDirectConversationView(state)
+	lines := make([]string, len(view.lines), context.temp_allocator)
+	for line, index in view.lines {
+		lines[index] = line.isEvent ? fmt.tprintf("* %s", line.content) : line.content
+	}
+	devices := contactDevicesText(state, state.selected_server_id, userID)
+	headlessWriteJSON(
+		harness,
+		HeadlessDirectLinesJSON{true, command.name, userID, lines, devices},
+	)
 }
 
 headlessCommandOwnMessages :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {

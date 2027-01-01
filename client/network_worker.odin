@@ -35,6 +35,8 @@ ClientNetworkWorker :: struct {
 	longestWait:       time.Duration,
 	wakeUp:            Maybe(ENet.Socket),
 	closedBefore:      bool,
+	// When the last pass began, in Unix seconds: the worker's own.
+	passedAt:          i64,
 	// Called on the worker thread, without the mutex held, after a pass queued new events.
 	onEventQueued:     NetworkWorkerEventQueuedProc,
 	onEventQueuedData: rawptr,
@@ -55,6 +57,7 @@ ClientNetworkWorker_start :: proc(
 	worker.onEventQueuedData = onEventQueuedData
 	worker.events = make([dynamic]ClientTransportRuntimeEvent)
 	worker.longestWait = NETWORK_WORKER_MAX_WAIT
+	worker.passedAt = time.time_to_unix(time.now())
 	worker.wakeUp = networkWakeUpOpen()
 	// The worker allocates the events and transport strings that the UI thread later frees,
 	// so it must use the same allocator. The thread package gives it its own temp allocator.
@@ -113,6 +116,7 @@ ClientNetworkWorker_servicePass :: proc(worker: ^ClientNetworkWorker) {
 	ClientNetworkWorker_resolveDueAddresses(worker)
 	queued := false
 	sync.mutex_lock(&worker.mutex)
+	beganAt := time.time_to_unix(time.now())
 	for index in 0 ..< len(worker.transports) {
 		transport := &worker.transports[index]
 		_ = ClientServerTransport_sendEnvelopeParts(transport)
@@ -124,11 +128,27 @@ ClientNetworkWorker_servicePass :: proc(worker: ^ClientNetworkWorker) {
 			append(&worker.events, event)
 			queued = true
 		}
+		ClientServerTransport_noteHeard(transport, worker.passedAt)
 	}
+	worker.passedAt = beganAt
 	ClientNetworkWorker_unlock(worker)
 
 	if queued && worker.onEventQueued != nil {
 		worker.onEventQueued(worker.onEventQueuedData)
+	}
+}
+
+// Notes that something came from the server since passedAt, when the pass before this one began:
+// ENet has an answer to every ping, two in a second. It is not noted as of now, because a computer
+// that was asleep reads only now what came just before that.
+@(private = "file")
+ClientServerTransport_noteHeard :: proc(transport: ^ClientServerTransport, passedAt: i64) {
+	if !ClientServerTransport_isConnected(transport) || transport.enetPeer == nil {
+		return
+	}
+	if transport.enetPeer.lastReceiveTime != transport.heardENetMS {
+		transport.heardENetMS = transport.enetPeer.lastReceiveTime
+		transport.heardAt = passedAt
 	}
 }
 

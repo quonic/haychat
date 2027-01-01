@@ -1004,6 +1004,13 @@ people you mean.
   conversation at the time when it happened. You have nothing to do. The dialog **Verify
   encryption…** says how many devices the person has and since when. The server cannot make one up:
   their account's key signs the list. If you want to be sure, ask them whether it was them.
+- **"<name> added a device, dated 2026-03-03."** The device has an older date, but your computer knew
+  this person after that day, and did not know of the device. So the line stands where your computer
+  heard of it, and **Verify encryption…** has both days: "since 2026-03-03 (known here since
+  2026-12-31)". A clock that was wrong, theirs or yours, is enough for that, and so is a server that
+  told your computer late. It can also be somebody who has the key of their account and does not want
+  the new device to be noticed. If you did not expect it, ask them, but not in a message: call them, or
+  ask when you meet.
 - **"This computer was set up from a backup of …"** in a conversation: a computer that starts from a
   [key backup](#backing-up-your-keys) knows your contacts' computers as of the day of the file. The
   line goes with the next message from that person, or when one of your other computers knows more.
