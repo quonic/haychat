@@ -478,6 +478,44 @@ testAnOlderLockedKeyReplacesNoneThatWasNotRead :: proc(t: ^testing.T) {
 	testing.expect(t, slice.equal(keyBackupTestReadFile(path), before), "expected the file kept")
 }
 
+// account.dat was read at the start, and cannot be read when a newer locked key comes. It may be
+// fine, so it stays where it is and nothing takes its place. The newer one is taken when it comes
+// again.
+@(test)
+testANewLockedKeyMovesNoFileAwayThatCannotBeRead :: proc(t: ^testing.T) {
+	test: PassphraseTest
+	PassphraseTest_init(t, &test, "hc449_newer_key")
+	defer PassphraseTest_deinit(&test)
+	PassphraseTest_lock(&test)
+	state := &test.state
+	older := state.config.lockedKey
+	newer := accountTestLock(state.config, deviceNow() + 1_000, "another passphrase")
+	path := keyBackupTestJoin(test.dir, ACCOUNT_FILE_NAME)
+	before := keyBackupTestReadFile(path)
+	names := len(keyBackupTestNames(test.dir))
+
+	@(thread_local)
+	problems: DeleteReadProblem
+	defer deleteReadTestHook = nil
+	for problem in ([]DeleteReadProblem{.InUse, .NotAllowed}) {
+		problems = problem
+		deleteReadTestHook = proc(path: string) -> (problem: DeleteReadProblem, again: bool) {
+			return strings.has_suffix(path, ACCOUNT_FILE_NAME) ? problems : .None, true
+		}
+		taken := State_takeLockedKey(state, newer, isFromElsewhere = true)
+		deleteReadTestHook = nil
+		testing.expect_value(t, taken, LockedKeyTaken.NotSaved)
+		testing.expect(t, state.config.lockedKey == older, "expected the older one still here")
+		same := slice.equal(keyBackupTestReadFile(path), before)
+		testing.expect(t, same, "expected the file as it was")
+		testing.expect_value(t, len(keyBackupTestNames(test.dir)), names)
+	}
+
+	taken := State_takeLockedKey(state, newer, isFromElsewhere = true)
+	testing.expect_value(t, taken, LockedKeyTaken.Taken)
+	testing.expect(t, accountFileIsCurrent(test.dir, state.config), "expected the newer one there")
+}
+
 // What the account's computers told each other is not begun anew because the file cannot be read.
 // Nothing is told or taken in meanwhile, and nothing of it is lost.
 @(test)

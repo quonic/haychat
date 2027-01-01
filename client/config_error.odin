@@ -239,7 +239,8 @@ ConfigError_advice :: proc(err: ConfigError) -> string {
 			"to another computer. Do not delete the file."
 	case .FileUnread:
 		return "Check that the disk is there and that you may read and change the file, then " +
-			"start HayChat again. Do not delete the file."
+			"start HayChat again. Do not delete the file. If it is lost for good, move it away: " +
+			"HayChat then starts without what was in it."
 	case .Deleted:
 		return "You asked for that before HayChat was closed. When you start it again, it is new " +
 			"here and has no account."

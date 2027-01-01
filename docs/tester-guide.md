@@ -150,6 +150,12 @@ second computer, a lost disk means a lost account. The passphrase of your first 
 [your account's](user-guide.md#the-accounts-passphrase). Write it down, because nobody can reset it.
 The key is then no longer in `config.json` but, locked, in `account.dat` beside it.
 
+**"HayChat did not start", and the message names a file in that folder?** HayChat cannot read the
+file, and does not guess what is in it. Most often a virus scanner, a backup or a sync program has it
+open: wait a moment and start HayChat again. Do not delete the file. Tell us which program it was if
+you find out, and see [A config that cannot be
+read](client-configuration.md#a-config-that-cannot-be-read) if it does not go away.
+
 ### Invite Codes
 
 A server may let people join only with an invite code. Then, instead of the rooms, the client
