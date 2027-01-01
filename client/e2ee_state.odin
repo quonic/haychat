@@ -227,6 +227,8 @@ ServerE2EEState :: struct {
 	readOnlyShown:      bool,
 	// The store has something new that can wait for the end of the frame (State_e2eeSaveLater).
 	saveDue:            bool,
+	// When the pins' heardAt moves up next while the session lasts (State_e2eeNowMS).
+	heardDueMS:         i64,
 	// It has something from another computer of the account, whose message is confirmed once it is
 	// written (own_messages_receive.odin).
 	toldChanged:        bool,
@@ -278,6 +280,7 @@ State_e2eeServer :: proc(state: ^State, serverID: int) -> ^ServerE2EEState {
 }
 
 State_removeServerE2EE :: proc(state: ^State, serverID: int) {
+	State_e2eeHeardUntil(state, serverID)
 	State_e2eeSaveDueStores(state)
 	State_ownMessagesReset(state, serverID)
 	if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
@@ -485,6 +488,8 @@ State_e2eeConnectionReset :: proc(state: ^State, serverID: int) {
 		return
 	}
 	e2ee := &state.e2ee[index]
+	State_e2eeHeardUntil(state, serverID)
+	e2ee.heardDueMS = State_e2eeNowMS(state) + KEY_PIN_HEARD_STEP_SECONDS * 1_000
 	e2ee.published = false
 	e2ee.publishedAgain = false
 	e2ee.ownListsDiffer = false

@@ -473,6 +473,10 @@ ClientServerTransport :: struct {
 	// Counts established sessions; ClientServerTransport_connected bumps it. A voice binding
 	// made for one session is dead in every later one (voice_network.odin).
 	sessionGeneration:         u64,
+	// When the last packet of this session came, in Unix seconds, and ENet's time of it
+	// (ClientServerTransport_noteHeard). Under the worker lock.
+	heardAt:                   i64,
+	heardENetMS:               u32,
 	// The session's generation when a holder of the worker lock last left it, 0 without one: what
 	// the transfer worker knows of (network_wait.odin).
 	notedSession:              u64,

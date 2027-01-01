@@ -339,6 +339,10 @@ State_e2eeTick :: proc(state: ^State) -> (changed: bool) {
 			e2ee.published = false
 			State_e2eePublish(state, e2ee.serverID)
 		}
+		if State_e2eeNowMS(state) >= e2ee.heardDueMS {
+			e2ee.heardDueMS = State_e2eeNowMS(state) + KEY_PIN_HEARD_STEP_SECONDS * 1_000
+			State_e2eeHeardUntil(state, e2ee.serverID)
+		}
 		if e2ee.heldKeysDue {
 			State_sendHeldKeys(state, e2ee.serverID)
 		}

@@ -1882,7 +1882,12 @@ sleep 1.1
 say u1 dm "two $run_tag" t1
 seen+=",\"two $run_tag\""
 shows u1 "$seen" "2 devices: $known, since [0-9-]{10}"
+# Its key store knows until when the server was there: an old date in that session would be noticed.
+ended=$(date +%s)
 stop_client u1
+heard=$(grep -hoE '"heard_at": ?[0-9]+' "$work_dir"/profile-u1/haychat/keys/*.json | grep -oE '[0-9]+$' |
+	sort -n | tail -n 1)
+((heard >= ended - 2)) || fail "u1 heard the server until $heard and ended at $ended"
 sleep 1.1
 add_device t1 t3
 listed t3

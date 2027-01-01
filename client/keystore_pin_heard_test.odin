@@ -104,6 +104,16 @@ HeardTest_add :: proc(test: ^HeardTest, addedAt: i64) -> TestDevice {
 	return TestDeviceAccount_add(&test.account, u64(addedAt))
 }
 
+// The account's next list has another date for the device.
+@(private = "file")
+HeardTest_date :: proc(test: ^HeardTest, added: TestDevice, addedAt: i64) {
+	for &device in test.account.devices {
+		if device.deviceKey == added.key {
+			device.addedAt = u64(addedAt)
+		}
+	}
+}
+
 // A server's whole answer about Bob, with everything that his account has now.
 @(private = "file")
 HeardTest_answer :: proc(test: ^HeardTest, serverID := SERVER_A, lists: ..[]u8) {
@@ -175,6 +185,23 @@ HeardTest_away :: proc(test: ^HeardTest, days: i64, serverID := SERVER_A) {
 	pin.firstSeen = min(pin.firstSeen, pin.heardAt)
 }
 
+// The server was heard of last at this time.
+@(private = "file")
+HeardTest_packet :: proc(test: ^HeardTest, at: i64, serverID := SERVER_A) {
+	index := State_selectedTransportIndexForServerID(test.state, serverID)
+	test.state.serverTransports[index].heardAt = at
+}
+
+// The store as it is in the file.
+@(private = "file")
+HeardTest_heardOnDisk :: proc(test: ^HeardTest) -> i64 {
+	store := &State_e2eeServer(&test.state, SERVER_A).store
+	read := keyStoreLoad(strings.clone(store.path), store.serverPublicKey)
+	defer KeyStore_deinit(&read)
+	pin, _ := KeyStore_pin(&read, BOB)
+	return pin.heardAt
+}
+
 @(private = "file")
 dayOf :: proc(at: i64) -> string {
 	return strings.clone(messageDeviceDate(u64(at)), context.temp_allocator)
@@ -238,6 +265,26 @@ testADeviceThatIsDatedBackHasItsLineWhereItWasHeardOf :: proc(t: ^testing.T) {
 	lines := buildDirectConversationView(&test.state).lines
 	testing.expect_value(t, lines[len(lines) - 1].messageID, lineID)
 	testing.expect_value(t, KeyPin_heardLateAt(HeardTest_pin(&test)^, stranger.key), heardAt)
+
+	// With an even earlier date it has another text, and the same place.
+	earlier := HeardTest_pin(&test).heardLate[0].heardAt - 5 * DAY
+	HeardTest_pin(&test).heardLate[0].heardAt = earlier
+	dated -= 50 * DAY
+	HeardTest_date(&test, stranger, dated)
+	HeardTest_answer(&test)
+	said = fmt.tprintf("* Bob added a device, dated %s.", dayOf(dated))
+	testing.expect_value(t, len(HeardTest_pin(&test).heardLate), 1)
+	testing.expect_value(t, KeyPin_heardLateAt(HeardTest_pin(&test)^, stranger.key), earlier)
+	expectTranscript(
+		t,
+		&test,
+		"an even earlier date",
+		"message 11",
+		"message 12",
+		said,
+		"message 13",
+	)
+	HeardTest_pin(&test).heardLate[0].heardAt = heardAt
 
 	assert(State_openVerifyDialog(&test.state, SERVER_A, BOB), "expected the dialog")
 	testing.expect_value(
@@ -304,6 +351,202 @@ testADatedDeviceIsHeardOfInALongSession :: proc(t: ^testing.T) {
 	expectTranscript(t, &test, "live", "message 11", "message 12", "message 13", said)
 }
 
+// A session lasted for days, and then somebody dates a device into it. However it ended, the next
+// one knows that there was no such device. After a crash an hour of it is not known at most.
+@(test)
+testADeviceCannotBeDatedIntoTheLastSession :: proc(t: ^testing.T) {
+	for end in ([]string{"the client's exit", "a lost connection", "a crash"}) {
+		test: HeardTest
+		HeardTest_init(&test, "hc442_last_session")
+		defer HeardTest_deinit(&test)
+		test.state.e2eeNowOverrideMS = 1_000
+		State_e2eeConnectionReset(&test.state, SERVER_A)
+		HeardTest_answer(&test)
+		HeardTest_pin(&test).heardAt = test.now - 5 * DAY
+		saved, reason := KeyStore_save(&State_e2eeServer(&test.state, SERVER_A).store)
+		assert(saved, reason)
+		HeardTest_packet(&test, test.now - 60)
+		switch end {
+		case "a lost connection":
+			testApplyDisconnected(&test.state, SERVER_A)
+			State_e2eeSaveDueStores(&test.state)
+		case "a crash":
+			for minutes in ([]i64{59, 61}) {
+				test.state.e2eeNowOverrideMS = 1_000 + minutes * 60_000
+				State_e2eeTick(&test.state)
+				State_e2eeSaveDueStores(&test.state)
+				expected := minutes > 60 ? test.now - 60 : test.now - 5 * DAY
+				testing.expect_value(t, HeardTest_heardOnDisk(&test), expected)
+			}
+			HeardTest_pin(&test).isCurrent = false // Nothing moves at the end
+		}
+		HeardTest_restart(&test)
+		testing.expectf(
+			t,
+			HeardTest_pin(&test).heardAt == test.now - 60,
+			"%s: expected the last packet's time, got %d",
+			end,
+			HeardTest_pin(&test).heardAt - test.now,
+		)
+		HeardTest_add(&test, test.now - 4 * DAY)
+		HeardTest_answer(&test)
+		said := fmt.tprintf("* Bob added a device, dated %s.", dayOf(test.now - 4 * DAY))
+		expectTranscript(t, &test, end, "message 11", "message 12", "message 13", said)
+	}
+	free_all(context.temp_allocator)
+}
+
+// The computer slept for two days, and the sessions end only when it wakes up. What Bob added
+// meanwhile has its date, whichever server tells of it first.
+@(test)
+testASleepIsNoTimeInWhichTheServerWasHeard :: proc(t: ^testing.T) {
+	for first in ([]int{SERVER_A, SERVER_B}) {
+		test: HeardTest
+		HeardTest_init(&test, "hc442_sleep")
+		defer HeardTest_deinit(&test)
+		testApplyConnectedAs(&test.state, SERVER_B, SELF, false)
+		for serverID in ([]int{SERVER_A, SERVER_B}) {
+			HeardTest_answer(&test, serverID)
+			HeardTest_pin(&test, serverID).heardAt = test.now - 6 * DAY
+			HeardTest_packet(&test, test.now - 5 * DAY, serverID)
+		}
+		added := HeardTest_add(&test, test.now - 4 * DAY)
+		// The first one is connected again before the other one's end is noticed.
+		State_e2eeConnectionReset(&test.state, first)
+		HeardTest_answer(&test, first)
+		for serverID in ([]int{SERVER_A, SERVER_B}) {
+			pin := HeardTest_pin(&test, serverID)
+			testing.expect(t, len(pin.known.devices) == 2, "expected the device known")
+			testing.expect_value(t, KeyPin_heardLateAt(pin^, added.key), 0)
+		}
+		expectTranscript(
+			t,
+			&test,
+			"added in the sleep",
+			"message 11",
+			"message 12",
+			"* Bob added a device.",
+			"message 13",
+		)
+	}
+	free_all(context.temp_allocator)
+}
+
+// The server of the conversation has been there for five days and said nothing of a device. Another
+// one, where nobody looked for two weeks, has a list with it that is dated into that time.
+@(test)
+testAnotherServerCannotDateADeviceIntoASession :: proc(t: ^testing.T) {
+	test: HeardTest
+	HeardTest_init(&test, "hc442_other_server")
+	defer HeardTest_deinit(&test)
+	defer free_all(context.temp_allocator)
+	testApplyConnectedAs(&test.state, SERVER_B, SELF, false)
+	HeardTest_answer(&test)
+	HeardTest_answer(&test, SERVER_B)
+	HeardTest_pin(&test).heardAt = test.now - 5 * DAY
+	HeardTest_packet(&test, test.now - 1)
+	HeardTest_away(&test, 14, SERVER_B)
+	HeardTest_add(&test, test.now - 4 * DAY)
+	HeardTest_answer(&test, SERVER_B)
+	said := fmt.tprintf("* Bob added a device, dated %s.", dayOf(test.now - 4 * DAY))
+	expectTranscript(t, &test, "told", "message 11", "message 12", "message 13", said)
+
+	// Two pins that heard of it at different times: the one that tells has the earlier one.
+	a := KeyPin_clone(HeardTest_pin(&test)^)
+	b := KeyPin_init(BOB, a.known.accountKey)
+	defer KeyPin_deinit(&a)
+	defer KeyPin_deinit(&b)
+	a.heardLate[0].heardAt = test.now - 2 * DAY
+	b.heardAt = test.now - DAY
+	assert(KeyPin_learnFrom(&b, a), "expected the list learned")
+	testing.expect_value(t, len(b.heardLate), 1)
+	testing.expect_value(t, b.heardLate[0].heardAt, test.now - 2 * DAY)
+}
+
+// Only a pin that a server speaks for in this session is current: not a copy, and not one that the
+// user accepted, which may have been offered in an earlier one. Nor does the packet of a session
+// count that the client has not heard of yet.
+@(test)
+testAPinIsCurrentOnlyInItsSession :: proc(t: ^testing.T) {
+	test: HeardTest
+	HeardTest_init(&test, "hc442_current")
+	defer HeardTest_deinit(&test)
+	defer free_all(context.temp_allocator)
+	HeardTest_answer(&test)
+	pin := HeardTest_pin(&test)
+	assert(pin.isCurrent, "expected a whole answer")
+	copied := KeyPin_clone(pin^)
+	testing.expect(t, !copied.isCurrent, "expected a copy to know nothing of the session")
+	KeyPin_deinit(&copied)
+
+	pin.heardAt = test.now - DAY
+	HeardTest_packet(&test, test.now)
+	index := State_selectedTransportIndexForServerID(test.state, SERVER_A)
+	test.state.serverTransports[index].sessionGeneration += 1
+	State_e2eeConnectionReset(&test.state, SERVER_A)
+	testing.expect_value(t, pin.heardAt, test.now - DAY)
+	test.state.serverTransports[index].sessionGeneration -= 1
+
+	test.account = testDeviceAccount(BOB)
+	HeardTest_answer(&test)
+	State_e2eeConnectionReset(&test.state, SERVER_A)
+	assert(State_e2eeTrustNewKey(&test.state, SERVER_A, BOB), "expected the new key accepted")
+	testing.expect(t, !HeardTest_pin(&test).isCurrent, "expected no session for the new key")
+}
+
+// This computer's clock went back. The line stands after everything that was said before.
+@(test)
+testALineIsNotBeforeTheLastTimeThatWasHeard :: proc(t: ^testing.T) {
+	test: HeardTest
+	HeardTest_init(&test, "hc442_clock_back")
+	defer HeardTest_deinit(&test)
+	defer free_all(context.temp_allocator)
+	HeardTest_answer(&test)
+	HeardTest_away(&test, -3)
+	added := HeardTest_add(&test, test.now - DAY)
+	HeardTest_answer(&test)
+	testing.expect_value(
+		t,
+		KeyPin_heardLateAt(HeardTest_pin(&test)^, added.key),
+		test.now + 3 * DAY,
+	)
+}
+
+// The caller of State_disconnectAll puts other key stores in the place of these.
+@(test)
+testNothingIsLeftToWriteWhenEverySessionEnds :: proc(t: ^testing.T) {
+	test: HeardTest
+	HeardTest_init(&test, "hc442_disconnect_all")
+	defer HeardTest_deinit(&test)
+	defer free_all(context.temp_allocator)
+	HeardTest_answer(&test)
+	HeardTest_pin(&test).heardAt = test.now - 5 * DAY
+	HeardTest_packet(&test, test.now - 60)
+	State_disconnectAll(&test.state)
+	testing.expect_value(t, HeardTest_heardOnDisk(&test), test.now - 60)
+	testing.expect(t, !State_e2eeServer(&test.state, SERVER_A).saveDue, "expected it written")
+}
+
+// Nobody writes a time from before 1970, so a file with one is not trusted.
+@(test)
+testAKeyStoreWithANegativeTimeIsNotWritten :: proc(t: ^testing.T) {
+	test: HeardTest
+	HeardTest_init(&test, "hc442_negative")
+	defer HeardTest_deinit(&test)
+	defer free_all(context.temp_allocator)
+	HeardTest_answer(&test)
+	store := &State_e2eeServer(&test.state, SERVER_A).store
+	for heardAt in ([]i64{1, -1, min(i64)}) {
+		HeardTest_pin(&test).heardAt = heardAt
+		data, encoded := keyStoreEncode(store^)
+		assert(encoded, "expected the store to encode")
+		defer delete(data)
+		read := keyStoreParse(data, store.serverPublicKey)
+		defer KeyStore_deinit(&read)
+		testing.expectf(t, read.writable == (heardAt > 0), "%d: got %v", heardAt, read.writable)
+	}
+}
+
 // Nobody was here for two weeks. What Bob added meanwhile stands at its date, between the messages
 // of that time. Only what is dated from before that is as new as the day on which it is heard of.
 @(test)
@@ -350,11 +593,7 @@ testALineStaysWhenItsDeviceIsDatedBackLater :: proc(t: ^testing.T) {
 	added := HeardTest_add(&test, test.now - 7 * DAY)
 	HeardTest_answer(&test)
 	dated := test.now - 200 * DAY
-	for &device in test.account.devices {
-		if device.deviceKey == added.key {
-			device.addedAt = u64(dated)
-		}
-	}
+	HeardTest_date(&test, added, dated)
 	HeardTest_answer(&test)
 	said := fmt.tprintf("* Bob added a device, dated %s.", dayOf(dated))
 	expected := [?]string{"message 11", "message 12", said, "message 13"}
@@ -499,13 +738,7 @@ testTheLastWholeAnswerIsWrittenOnceAnHour :: proc(t: ^testing.T) {
 	HeardTest_answer(&test)
 	State_e2eeSaveDueStores(&test.state)
 	e2ee := State_e2eeServer(&test.state, SERVER_A)
-	onDisk :: proc(store: ^KeyStore) -> i64 {
-		read := keyStoreLoad(strings.clone(store.path), store.serverPublicKey)
-		defer KeyStore_deinit(&read)
-		pin, _ := KeyStore_pin(&read, BOB)
-		return pin.heardAt
-	}
-	testing.expect(t, onDisk(&e2ee.store) >= test.now, "expected the first answer's time")
+	testing.expect(t, HeardTest_heardOnDisk(&test) >= test.now, "expected the first answer's time")
 
 	for minutes in ([]i64{59, 61}) {
 		State_e2eeConnectionReset(&test.state, SERVER_A)
@@ -518,7 +751,7 @@ testTheLastWholeAnswerIsWrittenOnceAnHour :: proc(t: ^testing.T) {
 		testing.expect_value(t, e2ee.saveDue, minutes > 60)
 		testing.expect(t, pin.isCurrent, "expected the server to have said everything")
 		State_e2eeSaveDueStores(&test.state)
-		written := onDisk(&e2ee.store)
+		written := HeardTest_heardOnDisk(&test)
 		testing.expectf(
 			t,
 			minutes > 60 ? written >= test.now : written == earlier,
@@ -528,6 +761,18 @@ testTheLastWholeAnswerIsWrittenOnceAnHour :: proc(t: ^testing.T) {
 			earlier,
 		)
 	}
+
+	// An answer with nothing new but the time.
+	State_e2eeConnectionReset(&test.state, SERVER_A)
+	HeardTest_pin(&test).heardAt = test.now - DAY
+	HeardTest_answer(&test)
+	testing.expect(t, e2ee.saveDue, "expected the answer's time to be written")
+	State_e2eeSaveDueStores(&test.state)
+	testing.expect(t, HeardTest_heardOnDisk(&test) >= test.now, "expected the answer's time")
+	// The same later in the session writes nothing: its time moves up by itself.
+	HeardTest_pin(&test).heardAt = test.now - DAY
+	HeardTest_answer(&test)
+	testing.expect(t, !e2ee.saveDue, "expected nothing written for an answer in the session")
 
 	// A clock that was ahead is not kept.
 	pin := HeardTest_pin(&test)

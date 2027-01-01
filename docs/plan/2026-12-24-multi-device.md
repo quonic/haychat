@@ -2149,11 +2149,17 @@ Whoever has the account's key can sign any date. Before #442 a device that was d
 oldest loaded message had no line at all, so the one sign that contacts get of somebody else's
 computer could be left out by whoever added it.
 
-- **The pin knows when the server last said everything** (`KeyPin.heardAt`): with a whole answer, or
-  with the digest at a sign-in. As long as that session lasts, the server tells of every change, so
-  until now counts. A device that is dated before that and was not there came later than it says. The
-  pin notes when it heard of it (`KeyPin.heardLate`), and its line stands there. Every other device has
-  its line at its date, also for somebody who was away for two weeks.
+- **The pin knows until when the server has said everything** (`KeyPin.heardAt`): with a whole answer,
+  or with the digest at a sign-in. As long as that session lasts, the server tells of every change, so
+  `heardAt` follows it to its end. A device that is dated before that and was not there came later than
+  it says. The pin notes when it heard of it (`KeyPin.heardLate`), and its line stands there. Every
+  other device has its line at its date, also for somebody who was away for two weeks.
+- **A session ends with its last packet,** and not when this computer notices. After a laptop's sleep
+  it notices at the wake-up, and what Bob added meanwhile would look late. ENet has an answer from the
+  server twice a second. The network thread notes the time of the pass before the one that reads it,
+  because a packet that came just before the sleep is read after it.
+- **An honest device that came in a session's last moments** and is heard of in the next one has its
+  line at the time at which it was heard of, and without a date if that was within 24 hours.
 - **The line says "Bob added a device, dated 2026-03-03."** and the dialog "since 2026-03-03 (known
   here since 2026-12-31)". Nothing says what is behind it, because the client cannot know. The date is
   there only if it is 24 hours or more before the time at which this computer heard of the device. With
@@ -2163,15 +2169,20 @@ computer could be left out by whoever added it.
   device an earlier date, the line stays at the one it had: otherwise somebody could add a device with
   the right date and then take its line away with a second list. A removal never stands above the
   line of the addition.
-- **It is written at most once an hour** for each server. `heardAt` goes up in steps of an hour, and a
-  digest that agrees writes the key store only when it does (`KEY_PIN_HEARD_STEP_SECONDS`).
+- **How often the key store is written for it.** When a session begins, only for contacts of whom the
+  file's time is an hour old or more (`KEY_PIN_HEARD_STEP_SECONDS`): once for all whose digests agree,
+  and once for every answer with keys. While it lasts, once an hour for all contacts of the server
+  together. And once when it ends, also with the client's exit.
 - **Who knew nothing before sees nothing new.** The first pin of an account, one that comes after the
   old one was removed, and a changed key that the user accepted begin without late devices. The
   account key and the device that went on in its place (`successor`) never are.
 - **Pins from before key store format 15** have `first_seen` as their `heardAt`. What they know stays
   as it was, and what comes with a date from before that is new.
 - **Several servers.** A list that one server tells counts for the pins of the others. The place is
-  the one that the first of them noted.
+  the one that the first of them noted. If that one noted nothing, because nobody had looked there for
+  two weeks, each of the others goes by its own server, up to the last packet from it: a device that is
+  dated into a session with a server that said nothing of it is late there. It is not "up to now": after
+  a sleep one server can be back before the end of the other one's session is noticed.
 - **A restore** keeps this computer's entries and adds the backup's for devices that it did not know. In
   a new profile the pins are as in the backup, and so is `heardAt`: what came since is at its date.
 - **The user's other computers** tell each other lists and not `heardLate`. Each one goes by what it
@@ -2179,13 +2190,13 @@ computer could be left out by whoever added it.
 - **A wrong clock.** The contact's clock is late by more than it took this computer to hear of the
   device: the line stands where it was heard of, with the date if it is a day or more. This computer's
   clock is ahead: lines of devices that come meanwhile stand below the newer messages until that time
-  has come, and after the clock is right again the next whole answer sets `heardAt` back. This
+  has come, and after the clock is right again the next whole answer or digest sets `heardAt` back. This
   computer's clock is behind: the line stands too far up, or the date fits and has the last word, as it
   always had before.
 - **What it does not do.** A conversation that begins after the client heard of the device has no line,
-  as before. A date between the last time that is stored and the end of that session is believed: the
-  store has the last whole answer and not the end of the session. A removal that is dated back is
-  where its date says, but not above the addition. A server can hold a list back and bring it later:
+  as before. A date from a time when this computer was not connected is believed, and after a crash or
+  a power cut so is one from the last hour before it. A removal that is dated back is where its date
+  says, but not above the addition. A server can hold a list back and bring it later:
   then the line has a date, and nothing is wrong with the device. And the line does not say who added it.
 
 **The server and the harness**
@@ -3639,9 +3650,9 @@ Nothing of this plan is missing. After it come:
   everything already.
 - Old messages of a computer that was simply replaced have the warning too, for everybody whose
   computer did not have them before (5.5).
-- Whoever has an account's key can date a new device into the time after a contact's computer last had
-  a whole answer. Its line then stands there and not at the end, if the contact's computer was off or
-  ran for long since that answer (12.1).
+- Whoever has an account's key can date a new device into a time when a contact's computer was off.
+  Its line then stands there and not at the end. After a crash or a power cut the last hour before it
+  counts as such a time (12.1).
 
 ### 19.5 For whoever goes on
 

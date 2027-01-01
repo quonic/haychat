@@ -5,9 +5,10 @@ import "../common"
 // When this computer heard of a contact's devices (#442). An account signs the day on which each of
 // its devices came, and whoever has its key can sign any. So a pin keeps two things of its own:
 //
-// - when the server last said all that it knows of the account, and the pin had it
+// - until when the server has said all that it knows of the account, and the pin had it
 //   (KeyPin.heardAt). The account's digest at a sign-in says so, or an answer with all its keys. As
-//   long as that session lasts the server tells of every change (KeyPin.isCurrent).
+//   long as that session lasts the server tells of every change (KeyPin.isCurrent), so heardAt
+//   follows its last packet: once an hour, and when it ends (State_e2eeHeardUntil).
 // - of each device whose date is from before that, when it was heard of (KeyPin.heardLate). Its
 //   line in the conversation stands there, and not where its date would put it: the user has read
 //   on from there, and there may be no message from that time at all.
@@ -15,7 +16,8 @@ import "../common"
 // A device with a date from after that came while this computer was not looking, and its date is as
 // good as any. Those that were there when the pin was made are nothing new either.
 
-// heardAt goes up in steps of this, and is written with each: at most once an hour for a server.
+// The key store is written for heardAt no sooner than this after the last time, except when a
+// session ends.
 KEY_PIN_HEARD_STEP_SECONDS :: 60 * 60
 
 KeyPinHeardLate :: struct {
@@ -27,12 +29,39 @@ KeyPinHeardLate :: struct {
 // changed, which the caller writes when it suits. It goes back too, when the clock was ahead.
 KeyPin_heardWhole :: proc(pin: ^KeyPin) -> (changed: bool) {
 	now := e2eeNowUnix()
+	wasCurrent := pin.isCurrent
 	pin.isCurrent = true
-	if pin.heardAt <= now && now - pin.heardAt < KEY_PIN_HEARD_STEP_SECONDS {
+	if pin.heardAt <= now &&
+	   (wasCurrent || now - pin.heardAt < KEY_PIN_HEARD_STEP_SECONDS) {
 		return false
 	}
 	pin.heardAt = now
 	return true
+}
+
+// Moves heardAt of the pins that are current up to the last packet of the server's session. Not to
+// now: when a computer wakes up, its sessions end only then, and it heard nothing while it slept.
+State_e2eeHeardUntil :: proc(state: ^State, serverID: int) {
+	index := State_e2eeServerIndex(state^, serverID)
+	connectionIndex := State_serverConnectionIndex(state^, serverID)
+	transportIndex := State_selectedTransportIndexForServerID(state^, serverID)
+	if index < 0 || connectionIndex < 0 || transportIndex < 0 {
+		return
+	}
+	ClientNetworkWorker_lock(state.networkWorker)
+	transport := &state.serverTransports[transportIndex]
+	heardAt, session := transport.heardAt, transport.sessionGeneration
+	ClientNetworkWorker_unlock(state.networkWorker)
+	if session != state.serverConnections[connectionIndex].sessionGeneration {
+		return // The worker is in the next session already
+	}
+	e2ee := &state.e2ee[index]
+	for &pin in e2ee.store.pins {
+		if pin.isCurrent && pin.heardAt < heardAt {
+			pin.heardAt = heardAt
+			e2ee.saveDue ||= e2ee.store.writable
+		}
+	}
 }
 
 // When this computer heard of a device whose date is from before it knew the account without it, or

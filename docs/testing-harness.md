@@ -1241,7 +1241,8 @@ proof builds one. alice gets three devices, bob two and later a third:
 22. Somebody adds a computer to tina's account with `device-add-dated`, a hundred days back. uwe's
    `dm-lines` have the line below the messages that were there, with that date, and after his next
    message and a restart it stands at the same place. A computer that tina adds while uwe's is off
-   has its line before the next message, without a date (#442).
+   has its line before the next message, without a date. The key store of uwe's client has the time at
+   which that client ended as the last one at which the server was heard (#442).
 
 No client may print a passphrase or a private key.
 

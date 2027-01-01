@@ -226,6 +226,7 @@ State_e2eeShareLists :: proc(state: ^State, accountKey: common.IdentityPublicKey
 			continue
 		}
 		learned := false
+		State_e2eeHeardUntil(state, to.serverID) // What KeyPin_learnFrom goes by
 		for &from in state.e2ee {
 			if from.serverID == to.serverID {
 				continue
