@@ -76,6 +76,11 @@ ClientConnectionStatus :: enum u8 {
 	Registering,
 }
 
+// Why there is no sign-in while the server's key store cannot be read.
+KEY_STORE_UNREAD_MESSAGE ::
+	"HayChat cannot read the file in which it keeps your contacts' keys. Another program may have " +
+	"it open"
+
 ClientConnectFailureKind :: enum u8 {
 	None,
 	Unreachable, // Timeouts, resolution failures, dropped connections: retried
@@ -280,6 +285,7 @@ ClientServerTransport_pinServerIdentity :: proc(
 		transport.transport.peerTrustState = .Trusted
 		// This profile may have signed in here before: the server was removed and added again.
 		if len(transport.keyStoreDir) > 0 {
+			// The window's thread reads it again and waits for one that cannot be read.
 			store := keyStoreLoad(
 				keyStorePath(transport.keyStoreDir, transport.pinnedServerFingerprint),
 				serverPublicKey,
@@ -402,6 +408,15 @@ ClientServerTransport_startConnect :: proc(
 ) {
 	ClientServerTransport_clearSessionRuntimeState(transport)
 	transport.hasRejectedServerKey = false
+
+	if transport.awaitsKeyStore {
+		path := keyStorePath(transport.keyStoreDir, transport.pinnedServerFingerprint)
+		defer delete(path)
+		if look, _ := startFileLook(path, waits = false); look == .InUse || look == .Failed {
+			return ClientServerTransport_connectFailed(transport, now, KEY_STORE_UNREAD_MESSAGE)
+		}
+		transport.awaitsKeyStore = false
+	}
 
 	// Fresh ephemeral X25519 and ML-KEM-768 keys per attempt keep sessions independent.
 	if !ClientServerTransport_newEphemeralKeys(transport) {

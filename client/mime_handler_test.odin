@@ -248,6 +248,7 @@ testSchemeRegistrationFoundWindows :: proc(t: ^testing.T) {
 @(test)
 testSchemeRegistrationRunsOnlyWhatIsOptional :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
+		testSkipped("only on Linux")
 		return
 	}
 	dir, dirErr := os.make_directory_temp("", "haychat-scheme-*", context.temp_allocator)

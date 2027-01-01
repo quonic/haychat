@@ -1112,37 +1112,64 @@ KeyStore_refuseWrites :: proc(store: ^KeyStore, reason: string) {
 	}
 }
 
-// Loads the store at path for serverPublicKey. A missing file is an empty, writable store;
-// path "" is a store kept in memory only. Takes ownership of path.
-keyStoreLoad :: proc(path: string, serverPublicKey: common.IdentityPublicKeyBytes) -> KeyStore {
-	if len(path) == 0 || !os.exists(path) {
-		return KeyStore {
-			loaded = true,
-			serverPublicKey = serverPublicKey,
-			path = path,
-			writable = true,
-		}
+// Loads the store at path for serverPublicKey. Only a missing file is an empty, writable store;
+// path "" is a store kept in memory only. Takes ownership of path. One that was read and is damaged
+// is used read-only. Not ok: the file is there and cannot be read, because another program has it
+// open for instance, so nobody knows what is in it, and store is not loaded.
+keyStoreLoad :: proc(
+	path: string,
+	serverPublicKey: common.IdentityPublicKeyBytes,
+) -> (
+	store: KeyStore,
+	ok: bool,
+) #optional_ok {
+	data: []u8
+	state := StartFileState.Missing
+	if len(path) > 0 {
+		data, state, _ = startFileRead(path)
 	}
-	data, readErr := os.read_entire_file_from_path(path, context.allocator)
-	if readErr != nil {
-		store := KeyStore {
+	switch state {
+	case .Read:
+	case .Missing:
+		store = {
 			loaded          = true,
 			serverPublicKey = serverPublicKey,
 			path            = path,
+			writable        = true,
 		}
-		KeyStore_refuseWrites(&store, "the key store file could not be read")
-		return store
+		return store, true
+	case .InUse, .Failed:
+		delete(path)
+		return {}, false
 	}
 	defer {
 		wipeBytes(data)
 		delete(data)
 	}
-	store := keyStoreParse(data, serverPublicKey)
+	store = keyStoreParse(data, serverPublicKey)
 	store.path = path
 	if !store.writable {
 		fmt.printfln("[Warning] Key store %s is used read-only: %s", path, store.loadError)
 	}
-	return store
+	return store, true
+}
+
+// What there is to say of a key store of the servers in config that is there and cannot be read,
+// also after waiting for it; kind .None without one. The caller frees it.
+Config_unreadKeyStore :: proc(config: Config, profileDir: string) -> ConfigError {
+	directory := keyStoreDirForProfile(profileDir, config)
+	defer delete(directory)
+	for server in config.servers {
+		if len(server.pinned_server_fingerprint) == 0 {
+			continue
+		}
+		path := keyStorePath(directory, server.pinned_server_fingerprint)
+		defer delete(path)
+		if err := startFileError(path, startFileLook(path)); err.kind != .None {
+			return err
+		}
+	}
+	return {}
 }
 
 // The file's bytes for store. The caller frees them.

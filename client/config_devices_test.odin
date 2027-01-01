@@ -446,6 +446,7 @@ rc7Config :: proc(config: Config) -> string {
 testTheFirstStartOfAnOlderProfile :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
 		_ = t
+		testSkipped("only on Linux")
 		return
 	}
 	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})

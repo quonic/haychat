@@ -426,6 +426,7 @@ testKeyStoreRoundTripsAndRefusesToOverwriteWhatItCannotRead :: proc(t: ^testing.
 testKeyStoreFileIsWrittenAtomicallyAndNeverOverwrittenWhenUnreadable :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
 		_ = t
+		testSkipped("only on Linux")
 		return
 	}
 	tempDir := configTestCreateTempDir("hc_client_key_store")

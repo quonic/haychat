@@ -185,6 +185,12 @@ E2EEUser_setOffered :: proc(user: ^E2EEUser, offered: KeyPin) {
 ServerE2EEState :: struct {
 	serverID:           int,
 	store:              KeyStore,
+	// Its file was there and could not be read, because another program had it open for instance:
+	// it is not loaded, and there is no sign-in until it can be
+	// (ClientServerTransport.awaitsKeyStore).
+	storeUnread:        bool,
+	// How many sessions in a row ended for that, for the time to the next one.
+	storeUnreadEnds:    int,
 	users:              [dynamic]E2EEUser,
 	// This session's bundle went out (once per session, design 3.1, and again when the server
 	// says that it holds another one, State_e2eeKeysOutdated).
@@ -335,7 +341,16 @@ State_e2eeEnsureStore :: proc(
 		KeyStore_deinit(&e2ee.store)
 		ServerE2EEState_forgetUsers(e2ee)
 		State_waitForKeyStores(state)
-		e2ee.store = keyStoreLoad(keyStorePath(state.keyStoreDir, fingerprint), serverKey)
+		canRead: bool
+		e2ee.store, canRead = keyStoreLoad(
+			keyStorePath(state.keyStoreDir, fingerprint),
+			serverKey,
+		)
+		e2ee.storeUnread = !canRead
+		if !canRead {
+			return e2ee, false
+		}
+		e2ee.storeUnreadEnds = 0
 		e2ee.readOnlyShown = false
 		deviceKey, hasKey := Config_deviceKey(state.config)
 		changed := KeyStore_sourcesFollow(&e2ee.store, State_ownDeviceLists(state))

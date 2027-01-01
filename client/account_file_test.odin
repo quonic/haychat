@@ -158,21 +158,21 @@ testAccountFileFormat :: proc(t: ^testing.T) {
 	// file: whoever takes the lists checks their signatures.
 	for length in 0 ..< len(data) {
 		assert(os.write_entire_file(path, data[:length]) == nil, "expected it cut")
-		testing.expect_value(t, accountFileCheck(dir, config), AccountFileState.Unreadable)
+		testing.expect_value(t, accountFileCheck(dir, config), AccountFileState.Damaged)
 	}
 	longer := slice.concatenate([][]u8{data, {0}}, context.temp_allocator)
 	assert(os.write_entire_file(path, longer) == nil, "expected it longer")
-	testing.expect_value(t, accountFileCheck(dir, config), AccountFileState.Unreadable)
+	testing.expect_value(t, accountFileCheck(dir, config), AccountFileState.Damaged)
 	for index in 0 ..< 223 {
 		changed := slice.clone(data, context.temp_allocator)
 		changed[index] ~= 1
 		assert(os.write_entire_file(path, changed) == nil, "expected it changed")
-		testing.expectf(t, accountFileCheck(dir, config) == .Unreadable, "byte %d", index)
+		testing.expectf(t, accountFileCheck(dir, config) == .Damaged, "byte %d", index)
 	}
 	testing.expect(t, !accountFileIsCurrent(dir, config), "expected it seen")
 	os.remove(path)
 	assert(os.make_directory(path) == nil, "expected a directory")
-	testing.expect_value(t, accountFileCheck(dir, config), AccountFileState.Unreadable)
+	testing.expect_value(t, accountFileCheck(dir, config), AccountFileState.Unread)
 }
 
 // What is in the way is never overwritten: another account's file, and one that cannot be read.
@@ -193,8 +193,8 @@ testAccountFileKeepsWhatIsNotItsOwn :: proc(t: ^testing.T) {
 		copied := Config_clone(config)
 		defer Config_deinit(&copied)
 		copied.lockedKey = {}
-		state, changed := accountFileLoad(dir, &copied, 1_800_000_000)
-		testing.expect_value(t, state, index == 0 ? AccountFileState.OtherAccount : .Unreadable)
+		state, changed, _ := accountFileLoad(dir, &copied, 1_800_000_000)
+		testing.expect_value(t, state, index == 0 ? AccountFileState.OtherAccount : .Damaged)
 		testing.expect(t, !changed && copied.lockedKey == {}, "expected nothing of it taken")
 		testing.expect(t, accountFileSave(dir, config), "expected the own one written")
 		testing.expect(t, accountFileIsCurrent(dir, config), "expected the own one")

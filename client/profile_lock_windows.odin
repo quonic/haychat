@@ -30,7 +30,14 @@ profileLockAcquirePath :: proc(
 		nil,
 	)
 	if handle == win.INVALID_HANDLE_VALUE {
-		return {}, .Failed, fmt.tprintf("cannot open %s: error %d", path, win.GetLastError())
+		openErr := win.GetLastError()
+		switch openErr {
+		case win.ERROR_SHARING_VIOLATION:
+			return {}, .InUse, "" // not HayChat, which shares the file with everybody
+		case win.ERROR_ACCESS_DENIED:
+			return {}, .NotAllowed, ""
+		}
+		return {}, .Failed, fmt.tprintf("cannot open %s: error %d", path, openErr)
 	}
 	// Byte-range locks belong to the handle, so a second handle in this process conflicts
 	// with the first just as another process would (the tests rely on it).

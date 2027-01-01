@@ -1199,8 +1199,8 @@ State_keyBackupCancel :: proc(state: ^State) {
 	}
 	if form.phase == .Unlocking {
 		ui.wipePassword(&form.importPassphrase)
-		setResult(form, &form.importError, "")
 	}
+	setResult(form, &form.importError, "")
 	KeyBackupConfirmation_deinit(&form.confirmation)
 	form.phase = .Idle
 }
@@ -1217,6 +1217,14 @@ State_keyBackupToggleAccepted :: proc(state: ^State) {
 State_keyBackupConfirm :: proc(state: ^State) {
 	form := &state.keyBackup
 	if form.phase != .Confirming || !keyBackupIsAnswered(form.confirmation) {
+		return
+	}
+	// Everything that was typed and answered stays, for the next try.
+	setResult(form, &form.importError, "")
+	profileDir := State_profileDir(state)
+	err := keyBackupCheckOwnFiles(&form.confirmation.contents, state.config, profileDir)
+	if err != .None {
+		setResult(form, &form.importError, keyBackupErrorText(err))
 		return
 	}
 	devices: KeyBackupDevices
@@ -1244,9 +1252,9 @@ State_keyBackupConfirm :: proc(state: ^State) {
 		State_keyBackupRestore(state, &contents, devices)
 		return
 	}
-	job, err := State_keyBackupNewStagingJob(state, .Stage, &contents)
-	if err != .None {
-		State_keyBackupConfirmedFailed(state, err)
+	job, jobErr := State_keyBackupNewStagingJob(state, .Stage, &contents)
+	if jobErr != .None {
+		State_keyBackupConfirmedFailed(state, jobErr)
 		return
 	}
 	job.devices = devices
@@ -1398,6 +1406,11 @@ State_applyKeyBackup :: proc(
 	profileDir := strings.clone(State_profileDir(state))
 	defer delete(profileDir)
 	if len(profileDir) == 0 {
+		return .ProfileWriteFailed
+	}
+	// Before the sessions end. Each file is looked at again when it is read.
+	keyBackupCheckOwnFiles(contents, state.config, profileDir) or_return
+	if keyBackupIsSameAccount(contents, state.config) && !State_lookForLockedKey(state) {
 		return .ProfileWriteFailed
 	}
 	wasRunning := state.networkWorker != nil

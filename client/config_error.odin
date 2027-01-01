@@ -26,6 +26,10 @@ ConfigErrorKind :: enum u8 {
 	NotSaved, // the profile has new keys, and they cannot be written to the disk
 	Newer, // a newer HayChat has written the file (CONFIG_VERSION)
 	ReadFailed, // the file is there, or may be, but cannot be read (cause)
+	// another program has path open: this file, account.dat, a key store or haychat.lock
+	// (start_files.odin)
+	FileInUse,
+	FileUnread, // one of these files, but not this one, cannot be read for another reason (cause)
 	Empty,
 	UTF16, // as some editors save "Unicode"
 	ZeroByte, // no text has one: a part of the file was lost
@@ -98,6 +102,21 @@ ConfigError_text :: proc(err: ConfigError, allocator := context.temp_allocator) 
 			err.path,
 			allocator = allocator,
 		)
+	case .FileInUse:
+		return fmt.aprintf(
+			"HayChat did not start: another program has the file %s open, and HayChat cannot do " +
+			"without it. Nothing was changed",
+			err.path,
+			allocator = allocator,
+		)
+	case .FileUnread:
+		return fmt.aprintf(
+			"HayChat did not start: it cannot use the file %s (%s), and cannot do without it. " +
+			"Nothing was changed",
+			err.path,
+			startFileCauseText(err.cause),
+			allocator = allocator,
+		)
 	case .Deleted:
 		return strings.clone(
 			"HayChat has finished deleting everything that it had on this computer",
@@ -147,10 +166,10 @@ ConfigError_text :: proc(err: ConfigError, allocator := context.temp_allocator) 
 	}
 	what: string
 	switch err.kind {
-	case .None, .NoDirectory, .NotSaved, .Newer:
+	case .None, .NoDirectory, .NotSaved, .Newer, .FileInUse, .FileUnread:
 	case .Deleted, .NotDeleted, .NotTheDeleted, .DeletionInUse, .DeletionUnread:
 	case .ReadFailed:
-		what = os.error_string(err.cause)
+		what = startFileCauseText(err.cause)
 	case .Empty:
 		what = "it is empty"
 	case .UTF16:
@@ -214,6 +233,13 @@ ConfigError_advice :: proc(err: ConfigError) -> string {
 	case .Newer:
 		return "Start the newer HayChat, or update this one. Do not delete the file: it holds " +
 			"your account's keys."
+	case .FileInUse:
+		return "Wait a moment, close the other program if you know which one it is, and start " +
+			"HayChat again. Often it is a virus scanner, a backup or a program that copies files " +
+			"to another computer. Do not delete the file."
+	case .FileUnread:
+		return "Check that the disk is there and that you may read and change the file, then " +
+			"start HayChat again. Do not delete the file."
 	case .Deleted:
 		return "You asked for that before HayChat was closed. When you start it again, it is new " +
 			"here and has no account."
@@ -308,6 +334,10 @@ ConfigError_failure :: proc(err: ConfigError) -> string {
 	#partial switch err.kind {
 	case .NoDirectory, .NotSaved:
 		return "ConfigNotSaved"
+	case .FileInUse:
+		return "FileInUse"
+	case .FileUnread:
+		return "FileUnreadable"
 	case .Newer:
 		return "ConfigNewer"
 	case .Deleted:
@@ -319,9 +349,30 @@ ConfigError_failure :: proc(err: ConfigError) -> string {
 }
 
 // Reads the config file at path. found is false when there is none. On an error config is empty
-// and nothing on the disk has changed.
-readConfigFile :: proc(path: string) -> (config: Config, found: bool, err: ConfigError) {
-	data, readErr := os.read_entire_file_from_path(path, context.allocator)
+// and nothing on the disk has changed. isStart: waits for one that cannot be read now
+// (start_files.odin).
+readConfigFile :: proc(
+	path: string,
+	isStart := false,
+) -> (
+	config: Config,
+	found: bool,
+	err: ConfigError,
+) {
+	data: []u8
+	readErr: os.Error
+	if isStart {
+		state: StartFileState
+		data, state, readErr = startFileRead(path)
+		#partial switch state {
+		case .InUse:
+			return {}, true, startFileError(path, state, readErr)
+		case .Missing:
+			return {}, false, {}
+		}
+	} else {
+		data, readErr = os.read_entire_file_from_path(path, context.allocator)
+	}
 	if readErr != nil {
 		if readErr == os.General_Error.Not_Exist {
 			// A link to a file that is not there now, on a disk that is not mounted say, is a

@@ -299,7 +299,9 @@ OWN_MESSAGES_VERSION :: 1
 OWN_MESSAGES_COUNT_MAX :: 1_000_000
 
 // The state, with its file read the first time and whenever this computer has another device key.
-// False without a device key.
+// False without a device key. Only a file that is not there, or is damaged, is begun anew. Also
+// false while there is one that cannot be read, because another program has it open, say: then
+// nothing is told or taken in, the servers keep what the others sent, and it is tried again.
 State_ownMessages :: proc(state: ^State) -> (own: ^OwnMessages, ok: bool) {
 	own = &state.ownMessages
 	deviceKey := Config_deviceKey(state.config) or_return
@@ -307,18 +309,33 @@ State_ownMessages :: proc(state: ^State) -> (own: ^OwnMessages, ok: bool) {
 	   (own.deviceKey == deviceKey || OwnMessages_followOwnKey(own, state, deviceKey)) {
 		return own, true
 	}
+	nowMS := State_e2eeNowMS(state)
+	if nowMS < own.readNextMS {
+		return nil, false
+	}
+	path := ""
+	data: []u8
+	fileState := StartFileState.Missing
+	if len(state.keyStoreDir) > 0 {
+		separator := "\\" when ODIN_OS == .Windows else "/"
+		path = strings.concatenate({state.keyStoreDir, separator, OWN_MESSAGES_FILE_NAME})
+		err: os.Error
+		data, fileState, err = startFileRead(path, waits = false)
+		if fileState == .InUse || fileState == .Failed {
+			if own.readNextMS == 0 {
+				fmt.println("[Warning] The account's other computers have to wait:", path, err)
+			}
+			own.readNextMS = nowMS + OWN_MESSAGES_READ_AGAIN_MS
+			delete(path)
+			return nil, false
+		}
+	}
 	// The sessions go on: they are the servers' and not the file's.
 	sessions := own.sessions
 	own.sessions = nil
 	OwnMessages_deinit(own)
-	path := ""
-	if len(state.keyStoreDir) > 0 {
-		separator := "\\" when ODIN_OS == .Windows else "/"
-		path = strings.concatenate({state.keyStoreDir, separator, OWN_MESSAGES_FILE_NAME})
-	}
 	isKnown := false
-	if data, err := os.read_entire_file_from_path(path, context.allocator);
-	   len(path) > 0 && err == nil {
+	if fileState == .Read {
 		isKnown =
 			OwnMessages_decode(own, data) &&
 			(own.deviceKey == deviceKey || OwnMessages_followOwnKey(own, state, deviceKey))
@@ -336,7 +353,6 @@ State_ownMessages :: proc(state: ^State) -> (own: ^OwnMessages, ok: bool) {
 	own.path = path
 	own.sessions = sessions
 	own.isLoaded = true
-	nowMS := State_e2eeNowMS(state)
 	own.contactsMS, own.headsMS = nowMS, nowMS
 	return own, true
 }

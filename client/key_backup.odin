@@ -168,6 +168,8 @@ KeyBackupError :: enum u8 {
 	FileBlocked, // An older file there is open, or may not be replaced
 	// Putting one into a profile
 	ProfileWriteFailed,
+	ProfileFileInUse, // Another program has a file open that this profile is to go on from
+	ProfileFileUnread, // Such a file cannot be read for another reason
 	StorageKeyUnusable,
 	BackupChanged,
 	OutOfMemory,
@@ -237,6 +239,16 @@ keyBackupErrorText :: proc(err: KeyBackupError) -> string {
 		)
 	case .ProfileWriteFailed:
 		return "The restored keys could not be saved. This profile was not changed."
+	case .ProfileFileInUse:
+		return(
+			"Another program has a file of this profile open, and HayChat has to read it first. " +
+			"This profile was not changed. Try again in a moment." \
+		)
+	case .ProfileFileUnread:
+		return(
+			"HayChat has to read a file of this profile first, and cannot. Check that the disk is " +
+			"there and that you may read HayChat's files. This profile was not changed." \
+		)
 	case .StorageKeyUnusable:
 		return(
 			"This profile's storage.key cannot be used, so the backup's messages cannot be kept " +

@@ -1105,20 +1105,21 @@ testFlashesAreCountedOnAThread :: proc(t: ^testing.T) {
 					playTestSend(&test, messageID, level, 100 * time.Millisecond)
 				}
 			}
-			_ = playTestDraw(&test)
+			// The thread may have answered before this returns, and then it is shown already.
+			isShown := playTestDraw(&test)
 			assert(
-				counting.asked && counting.worker.thread != nil,
+				counting.asked != isShown && counting.worker.thread != nil,
 				"expected the count asked for and its thread running",
 			)
 			if step == 11 {
 				break // the state goes while it counts
 			}
 			began := time.tick_now()
-			for !PictureFlashWorker_counted(counting.worker) {
+			for !isShown && !PictureFlashWorker_counted(counting.worker) {
 				assert(time.tick_since(began) < time.Minute, "expected an answer")
 				time.sleep(time.Millisecond)
 			}
-			shown += int(playTestDraw(&test))
+			shown += int(isShown || playTestDraw(&test))
 			State_updatePlayingPictures(&test.state, true, test.now)
 			test.now = time.tick_add(test.now, 100 * time.Millisecond)
 		}

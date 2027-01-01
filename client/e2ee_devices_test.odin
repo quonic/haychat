@@ -875,6 +875,7 @@ testSignInNumbersAreStoredAndThenConfirmed :: proc(t: ^testing.T) {
 testSignInNumbersNeedAStoreThatIsWritten :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
 		_ = t
+		testSkipped("only on Linux")
 		return
 	}
 	bridgesBegin(t)

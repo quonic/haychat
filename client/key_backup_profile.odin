@@ -46,6 +46,8 @@ import "core:time"
 
 KEY_BACKUP_STAGING_PREFIX :: "keys.import-"
 KEY_BACKUP_RETIRED_PREFIX :: "keys.old-"
+// A restore waits that long for a file that another program has open. It is the window's thread.
+KEY_BACKUP_FILE_WAIT :: 500 * time.Millisecond
 
 // The directories of a profile that an import replaces as a whole.
 KeyBackupPart :: enum u8 {
@@ -270,7 +272,7 @@ keyBackupCollectInto :: proc(
 		if keyBackupHasStoreOf(contents, fingerprint) {
 			continue // the copy in memory is at least as new
 		}
-		store := keyStoreLoadForBackup(path, fingerprint)
+		store, _ := keyStoreLoadForBackup(path, fingerprint)
 		if !store.writable {
 			KeyStore_deinit(&store)
 			return .StoreUnreadable, fmt.tprint(path)
@@ -342,19 +344,64 @@ serverFingerprintMatches :: proc(key: common.IdentityPublicKeyBytes, fingerprint
 }
 
 // Loads a key store file by its name alone: the server's key is the one inside, which must have
-// the fingerprint the file is named after.
+// the fingerprint the file is named after. Without an error but with an empty store there is none
+// that can be used. An error is for one that cannot be read, also after what startWaitBegin left
+// to wait.
 @(private = "file")
-keyStoreLoadForBackup :: proc(path, fingerprint: string) -> KeyStore {
-	data, readErr := os.read_entire_file_from_path(path, context.allocator)
-	if readErr != nil {
-		return {}
+keyStoreLoadForBackup :: proc(
+	path, fingerprint: string,
+) -> (
+	store: KeyStore,
+	err: KeyBackupError,
+) {
+	data, state, _ := startFileRead(path)
+	if state != .Read {
+		return {}, keyBackupUnreadError(state)
 	}
 	defer common.wipeAndDeleteBytes(&data)
 	key, keyOK := keyStoreFileServerKey(data)
 	if !keyOK || !serverFingerprintMatches(key, fingerprint) {
-		return {}
+		return {}, .None
 	}
-	return keyStoreParse(data, key)
+	return keyStoreParse(data, key), .None
+}
+
+@(private = "file")
+keyBackupUnreadError :: proc(state: StartFileState) -> KeyBackupError {
+	#partial switch state {
+	case .InUse:
+		return .ProfileFileInUse
+	case .Failed:
+		return .ProfileFileUnread
+	}
+	return .None
+}
+
+// An error while a file cannot be read that a restore of contents has to go on from: what this
+// computer learned since the backup is in there (keyBackupKeepLearned), and its account's locked
+// key can be newer. Waits only for a moment.
+keyBackupCheckOwnFiles :: proc(
+	contents: ^KeyBackupContents,
+	config: Config,
+	profileDir: string,
+) -> KeyBackupError {
+	if !keyBackupIsSameAccount(contents, config) {
+		return .None
+	}
+	startWaitBegin(START_WAIT_MAX - KEY_BACKUP_FILE_WAIT)
+	if config.lockedKey == {} {
+		state, _ := startFileLook(accountFilePath(profileDir, config))
+		keyBackupUnreadError(state) or_return
+	}
+	unread := Config_unreadKeyStore(config, profileDir)
+	defer ConfigError_deinit(&unread)
+	#partial switch unread.kind {
+	case .FileInUse:
+		return .ProfileFileInUse
+	case .FileUnread:
+		return .ProfileFileUnread
+	}
+	return .None
 }
 
 // Whether a backup may be written to path: anywhere but inside the profile directory, where a
@@ -825,20 +872,45 @@ keyBackupTakeBackStaged :: proc(
 // What the restored key stores say of cache files, made true of the ones the profile will have:
 // the backup's, those of them that arrived, or this computer's own, which stay. In the last case
 // the account is the same, and this computer's own stores also know what happened since the backup
-// (keyBackupKeepLearned).
+// (keyBackupKeepLearned). If another program has one of those open nobody knows what would be
+// lost. It ends then before it has changed anything, contents included: the user may try again.
 @(private = "file")
 keyBackupSettleCacheFiles :: proc(
 	contents: ^KeyBackupContents,
 	profileDir: string,
 	current, next: Config,
 	cacheChange: KeyBackupCacheChange,
-) {
+) -> KeyBackupError {
 	staged := committedStagingPath(profileDir, next, .MessageCache)
 	defer delete(staged)
 	keys := keyStoreDirForProfile(profileDir, current)
 	defer delete(keys)
 	accountKey, _ := common.identityPublicKeyFromHex(next.public_key)
-	for &store in contents.stores {
+	olds := make([]KeyStore, len(contents.stores))
+	defer {
+		for &old in olds {
+			KeyStore_deinit(&old)
+		}
+		delete(olds)
+	}
+	if cacheChange == .Keep {
+		startWaitBegin(START_WAIT_MAX - KEY_BACKUP_FILE_WAIT)
+		for store, index in contents.stores {
+			fingerprint := common.fingerprintToHex(
+				common.fingerprintIdentityPublicKey(store.serverPublicKey),
+			)
+			defer delete(fingerprint)
+			path := keyStorePath(keys, fingerprint)
+			defer delete(path)
+			err: KeyBackupError
+			olds[index], err = keyStoreLoadForBackup(path, fingerprint)
+			if err != .None {
+				fmt.println("[Warning] Nothing was restored: this cannot be read now:", path)
+				return err
+			}
+		}
+	}
+	for &store, index in contents.stores {
 		keyBackupDatePins(&store, accountKey, contents.createdAt)
 		// The config has these words by now (keyBackupMakeDevice), and they are used on the store
 		// again when it is read: another file may have brought back what they took away.
@@ -876,17 +948,15 @@ keyBackupSettleCacheFiles :: proc(
 			KeyStore_dropUnusedNames(&store)
 		case .Keep:
 			clear(&store.cacheFiles)
-			path := keyStorePath(keys, fingerprint)
-			defer delete(path)
-			old := keyStoreLoadForBackup(path, fingerprint)
-			defer KeyStore_deinit(&old)
+			old := &olds[index]
 			append(&store.cacheFiles, ..old.cacheFiles[:])
 			for entry in old.names {
 				KeyStore_setName(&store, entry.kind, entry.id, entry.name)
 			}
-			keyBackupKeepLearned(&store, &old, contents.createdAt)
+			keyBackupKeepLearned(&store, old, contents.createdAt)
 		}
 	}
+	return .None
 }
 
 // A contact may have removed a device since the backup was made, at madeAt, and a dishonest server
@@ -1098,7 +1168,7 @@ keyBackupInstall :: proc(
 	} else if keyBackupIsSameAccount(contents, current) {
 		cacheChange = .Keep
 	}
-	keyBackupSettleCacheFiles(contents, profileDir, current, made, cacheChange)
+	keyBackupSettleCacheFiles(contents, profileDir, current, made, cacheChange) or_return
 	keyBackupStageStores(contents, profileDir, made, cacheChange) or_return
 	configPath := joinPath(profileDir, "config.json")
 	defer delete(configPath)

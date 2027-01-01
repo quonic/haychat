@@ -699,6 +699,13 @@ nameScanSource :: proc(scan: ^NameScan, path, source: string) -> bool {
 
 @(test)
 testNamesInSentences :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows {
+		// The test program is built on Linux, and the source is not where it runs.
+		if !os.exists(#directory) {
+			log.warn("skipped: the source is not on this computer; the test on Linux reads it")
+			return
+		}
+	}
 	arena: virtual.Arena
 	assert(virtual.arena_init_growing(&arena) == nil, "expected an arena for the syntax trees")
 	defer virtual.arena_destroy(&arena)

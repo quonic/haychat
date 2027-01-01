@@ -654,8 +654,9 @@ ProfileDeletion_entry :: proc(
 // another one's key. One that cannot be read now says nothing about that, and the next start goes
 // on.
 profileDeleteFinish :: proc(profileDir: string) -> (err: ConfigError) {
-	waited: time.Duration
+	waited := startWaitUsed()
 	account, isBegun, refusal := profileDeleteMark(profileDir, &waited)
+	startWaitBegin(waited) // The start goes on with what is left of it.
 	if refusal.kind != .None || !isBegun {
 		return refusal
 	}

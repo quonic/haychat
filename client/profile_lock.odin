@@ -14,6 +14,7 @@ package client
 // window_raise.odin) and reports the held lock only when none answers.
 
 import "core:fmt"
+import "core:os"
 import "core:strings"
 
 PROFILE_LOCK_FILE_NAME :: "haychat.lock"
@@ -24,6 +25,13 @@ ProfileLockResult :: enum {
 	Acquired,
 	// Another open of the lock file (another process, or another lock in this one) holds it.
 	AlreadyRunning,
+	// Another program, not HayChat, has the lock file open and shares it with nobody. Only on
+	// Windows, where a virus scanner can do that for a moment. Two clients could run if one began
+	// meanwhile without the lock, so none may (#449).
+	InUse,
+	// HayChat may not open the lock file. Only on Windows, where a scanner can refuse a file for a
+	// moment; whoever may not write this one for good cannot save a profile either.
+	NotAllowed,
 	// The lock file could not be opened or locked for another reason (detail says why).
 	Failed,
 }
@@ -54,6 +62,16 @@ profileLockAcquire :: proc(
 	detail: string,
 ) {
 	path := profileLockPath(profileDir, context.temp_allocator)
+	when ODIN_TEST {
+		if deleteReadTestHook != nil {
+			#partial switch problem, _ := deleteReadTestHook(path); problem {
+			case .InUse:
+				return {}, .InUse, ""
+			case .NotAllowed:
+				return {}, .NotAllowed, ""
+			}
+		}
+	}
 	return profileLockAcquirePath(path)
 }
 
@@ -72,14 +90,16 @@ processProfileLock: ProfileLock
 
 // Takes this process's lock on the current profile directory (getConfigDir, after
 // --config-dir), creating the directory first. AlreadyRunning means another client uses the
-// profile and this one must not start. A lock that cannot be taken for another reason (a file
-// system without locks) is only a warning: the client runs as it did before #81. Calling it
-// again once the lock is held returns Acquired. With reportHeld false the caller reports
-// AlreadyRunning itself (profileLockReportHeld).
+// profile and this one must not start. Nor may it after InUse and NotAllowed, which come once the
+// file was waited for: START_WAIT_MAX begins here, for the whole start. profileLockError is what
+// to say then. A lock that cannot be taken for another reason (a file system without locks) is only
+// a warning: the client runs as it did before #81. Calling it again once the lock is held returns
+// Acquired. With reportHeld false the caller reports AlreadyRunning itself (profileLockReportHeld).
 profileLockTakeForProcess :: proc(reportHeld := true) -> ProfileLockResult {
 	if processProfileLock.held {
 		return .Acquired
 	}
+	startWaitBegin()
 	initConfigHome()
 	if !ensureConfigDirExists() {
 		// loadConfig reports this again and fails; there is nothing to lock.
@@ -88,6 +108,9 @@ profileLockTakeForProcess :: proc(reportHeld := true) -> ProfileLockResult {
 	profileDir := getConfigDir()
 	defer delete(profileDir)
 	lock, result, detail := profileLockAcquire(profileDir)
+	for (result == .InUse || result == .NotAllowed) && startWaitStep() {
+		lock, result, detail = profileLockAcquire(profileDir)
+	}
 	switch result {
 	case .Acquired:
 		processProfileLock = lock
@@ -95,6 +118,10 @@ profileLockTakeForProcess :: proc(reportHeld := true) -> ProfileLockResult {
 		if reportHeld {
 			profileLockReportHeld()
 		}
+	case .InUse, .NotAllowed:
+		err := profileLockError(result)
+		defer ConfigError_deinit(&err)
+		fmt.eprintfln("[Error] %s", ConfigError_text(err))
 	case .Failed:
 		fmt.eprintln(
 			"[Warning] Could not lock the profile; another client on it could overwrite its",
@@ -103,6 +130,18 @@ profileLockTakeForProcess :: proc(reportHeld := true) -> ProfileLockResult {
 		)
 	}
 	return result
+}
+
+// Why there is no start when profileLockTakeForProcess says InUse or NotAllowed. The caller frees
+// it.
+profileLockError :: proc(result: ProfileLockResult) -> ConfigError {
+	profileDir := getConfigDir()
+	defer delete(profileDir)
+	path := profileLockPath(profileDir, context.temp_allocator)
+	if result == .InUse {
+		return startFileError(path, .InUse, nil)
+	}
+	return startFileError(path, .Failed, os.is_dir(path) ? .Is_Dir : .Permission_Denied)
 }
 
 // Says on stderr that another client uses the current profile directory.
