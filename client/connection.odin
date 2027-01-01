@@ -2,6 +2,7 @@ package client
 
 import "../common"
 import "core:encoding/cbor"
+import "core:fmt"
 import "core:math/rand"
 import "core:strings"
 import "core:sync"
@@ -413,6 +414,9 @@ ClientServerTransport_startConnect :: proc(
 		path := keyStorePath(transport.keyStoreDir, transport.pinnedServerFingerprint)
 		defer delete(path)
 		if look, _ := startFileLook(path, waits = false); look == .InUse || look == .Failed {
+			if transport.connection.failedAttempts == 0 {
+				fmt.println("[Warning] No sign-in while this cannot be read:", path)
+			}
 			return ClientServerTransport_connectFailed(transport, now, KEY_STORE_UNREAD_MESSAGE)
 		}
 		transport.awaitsKeyStore = false

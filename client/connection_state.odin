@@ -531,10 +531,10 @@ State_endForUnreadKeyStore :: proc(state: ^State, serverID: int) {
 		time.tick_now(),
 		KEY_STORE_UNREAD_MESSAGE,
 	)
-	ClientNetworkWorker_unlock(state.networkWorker)
-	e2ee.storeUnreadEnds += 1
 	path := keyStorePath(state.keyStoreDir, transport.pinnedServerFingerprint)
 	defer delete(path)
+	ClientNetworkWorker_unlock(state.networkWorker)
+	e2ee.storeUnreadEnds += 1
 	fmt.println("[Warning] No sign-in while this cannot be read:", path)
 	State_connectionFailed(state, &event)
 	ClientTransportRuntimeEvent_deinit(&event)
