@@ -1400,6 +1400,10 @@ State_applyKeyBackup :: proc(
 	if len(profileDir) == 0 {
 		return .ProfileWriteFailed
 	}
+	// Before the sessions end. Each file is looked at again when it is read.
+	if keyBackupNeedsFileInUse(contents, state.config, profileDir) {
+		return .ProfileFileInUse
+	}
 	if !State_lookForLockedKey(state) {
 		return .ProfileWriteFailed
 	}

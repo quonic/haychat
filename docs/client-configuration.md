@@ -429,6 +429,10 @@ passphrase: an account that has none yet gets the one its first backup is made w
     `log_head_hash` becomes all zeros, which no log has, and the room is refused from then on with
     "This room's member list was changed on the server".
   - `direct_conversations[]`: the ones of both.
+
+  While another program has one of these files open, or an `account.dat` that this client could not
+  read yet, nothing is restored and nothing is changed: HayChat waits half a second and says so, and
+  you try again (#449).
 - **What a failure leaves.** Until `config.json` is renamed into place the profile is the old
   one, afterwards it is the restored one; there is nothing between. The restored key stores are
   written first, to `keys.import-<random>` next to `keys`, and the new `config.json` names that

@@ -483,3 +483,106 @@ testTheLimitBeginsWithTheLock :: proc(t: ^testing.T) {
 		testing.expectf(t, asked == 41, "%s: expected two seconds more, asked %d times", last, asked)
 	}
 }
+
+// A restore over the same account goes on from what this computer's own key store learned since the
+// backup. While another program has that open it changes nothing, and works when it is tried again.
+@(test)
+testARestoreNeedsTheOwnKeyStore :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc449_restore")
+	defer configTestRemovePathIfExists(root)
+	dir := keyBackupTestJoin(root, "alice")
+	config := keyBackupTestProfile(dir, "Alice", "home server")
+	defer Config_deinit(&config)
+	keys := keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	collected, _ := keyBackupTestCollect(&contents, config, nil, keys)
+	assert(collected == .None && len(contents.stores) == 1, "expected a backup")
+	contents.createdAt = KEY_BACKUP_TEST_MADE_AT
+	lost := common.LostDevice {
+		deviceKey = testDevice().key,
+		since     = 1,
+	}
+	append(&contents.stores[0].lostDevices, lost)
+
+	serverKey := keyBackupTestServerKey("home server")
+	storePath := keyStorePath(keys, config.servers[0].pinned_server_fingerprint)
+	store := keyStoreLoad(storePath, serverKey)
+	path := strings.clone(store.path, context.temp_allocator)
+	carol := testDeviceAccount(CAROL)
+	bundle := testBundleOf(carol, carol.first, serverKey, 1_600)
+	keyBackupTestPin(&store, carol, {bundle}, verified = true, firstSeen = KEY_BACKUP_TEST_AFTER)
+	saved, reason := KeyStore_save(&store)
+	assert(saved, reason)
+	KeyStore_deinit(&store)
+	before, names := keyBackupTestReadFile(path), keyBackupTestNames(dir)
+	configPath := keyBackupTestJoin(dir, "config.json")
+	configBefore := keyBackupTestReadFile(configPath)
+
+	startTestHold(path)
+	defer startTestRelease()
+	start := time.tick_now()
+	inUse := keyBackupNeedsFileInUse(&contents, config, dir)
+	next, err := keyBackupInstall(&contents, config, dir, true)
+	took := time.tick_since(start)
+	startTestRelease()
+	testing.expect(t, inUse, "expected it noticed before the sessions end")
+	testing.expect_value(t, err, KeyBackupError.ProfileFileInUse)
+	testing.expectf(t, took < 2 * time.Second, "expected a moment, got %v", took)
+	testing.expect(t, len(next.servers) == 0, "expected no config")
+	testing.expect(t, slice.equal(keyBackupTestReadFile(path), before), "expected the store kept")
+	same := slice.equal(keyBackupTestReadFile(configPath), configBefore)
+	testing.expect(t, same, "expected the config kept")
+	after := keyBackupTestNames(dir)
+	testing.expectf(t, slice.equal(after, names), "expected %v, got %v", names, after)
+	testing.expect_value(t, len(contents.stores[0].lostDevices), 1)
+
+	testing.expect(t, !keyBackupNeedsFileInUse(&contents, config, dir), "expected it free")
+	next, err = keyBackupInstall(&contents, config, dir, true)
+	defer Config_deinit(&next)
+	testing.expect_value(t, err, KeyBackupError.None)
+	restored := keyStoreLoad(
+		keyStorePath(keys, config.servers[0].pinned_server_fingerprint),
+		serverKey,
+	)
+	defer KeyStore_deinit(&restored)
+	pin, found := KeyStore_pin(&restored, CAROL)
+	testing.expect(t, found && pin.verified, "expected what was learned since the backup")
+}
+
+// The same from the page, where the sessions go on. Another account's restore needs nothing of it.
+@(test)
+testARestoreThatHasToWaitLeavesTheClient :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc449_restore_page")
+	defer configTestRemovePathIfExists(root)
+	dir := keyBackupTestJoin(root, "alice")
+	config := keyBackupTestProfile(dir, "Alice", "home server")
+	defer Config_deinit(&config)
+	keys := keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	collected, _ := keyBackupTestCollect(&contents, config, nil, keys)
+	assert(collected == .None, "expected a backup")
+	state := State_initFromConfig(config)
+	defer State_deinit(&state)
+	state.persistConfig = false
+	delete(state.keyStoreDir)
+	state.keyStoreDir = strings.clone(keys)
+	keyBackupTestRemoved(&state)
+	path := keyStorePath(keys, config.servers[0].pinned_server_fingerprint)
+	defer delete(path)
+	state.serverTransports[0].connection.status = .Established
+
+	startTestHold(path)
+	defer startTestRelease()
+	err := State_applyKeyBackup(&state, &contents)
+	testing.expect_value(t, err, KeyBackupError.ProfileFileInUse)
+	testing.expect_value(
+		t,
+		state.serverTransports[0].connection.status,
+		ClientConnectionStatus.Established,
+	)
+	bob := keyBackupTestProfile(keyBackupTestJoin(root, "bob"), "Bob", "home server")
+	defer Config_deinit(&bob)
+	testing.expect(t, !keyBackupNeedsFileInUse(&contents, bob, dir), "expected no need of it")
+}
