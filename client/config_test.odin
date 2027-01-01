@@ -109,6 +109,7 @@ configTestExpectedHistoricalLegacyLinuxConfigPath :: proc(home, configHome: stri
 testLegacyLinuxConfigPathUsesHistoricalDefaultHomeConfig :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
 		_ = t
+		testSkipped("only on Linux")
 		return
 	}
 
@@ -157,6 +158,7 @@ testLegacyLinuxConfigPathUsesHistoricalDefaultHomeConfig :: proc(t: ^testing.T) 
 testLoadConfigMigratesHistoricalLegacyLinuxConfigToCurrentXdgPath :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
 		_ = t
+		testSkipped("only on Linux")
 		return
 	}
 
@@ -244,6 +246,7 @@ testLoadConfigMigratesHistoricalLegacyLinuxConfigToCurrentXdgPath :: proc(t: ^te
 testLoadConfigMigratesHistoricalLegacyLinuxConfigFromDefaultConfigHome :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
 		_ = t
+		testSkipped("only on Linux")
 		return
 	}
 
@@ -637,6 +640,7 @@ testConfigRemovePhotoDetailsDefaultsOnAndRoundTrips :: proc(t: ^testing.T) {
 @(test)
 testConfigRemovePhotoDetailsMistyped :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
+		testSkipped("only on Linux")
 		return
 	}
 	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
@@ -1079,6 +1083,7 @@ configTestReadStored :: proc(configHome: string) -> Config {
 testEncryptionKeyIsGeneratedOnceAndCompleted :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
 		_ = t
+		testSkipped("only on Linux")
 		return
 	}
 
@@ -1339,6 +1344,7 @@ configTestExpectRefused :: proc(
 @(test)
 testConfigNeverOverwritten :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
+		testSkipped("only on Linux")
 		return
 	}
 	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
@@ -1589,6 +1595,7 @@ testConfigNeverOverwritten :: proc(t: ^testing.T) {
 @(test)
 testConfigThatCannotBeOpenedIsNotReplaced :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
+		testSkipped("only on Linux")
 		return
 	}
 	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
@@ -1650,6 +1657,7 @@ testConfigThatCannotBeOpenedIsNotReplaced :: proc(t: ^testing.T) {
 @(test)
 testLegacyConfigIsNeverOverwritten :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
+		testSkipped("only on Linux")
 		return
 	}
 	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
@@ -1699,6 +1707,7 @@ testLegacyConfigIsNeverOverwritten :: proc(t: ^testing.T) {
 @(test)
 testConfigWithUnknownAndOutOfRangeSettingsLoads :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
+		testSkipped("only on Linux")
 		return
 	}
 	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
@@ -1778,6 +1787,7 @@ configTestWithUnknown :: proc(good: string) -> (text: string, secrets: [2]string
 @(test)
 testConfigKeepsUnknownEntries :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
+		testSkipped("only on Linux")
 		return
 	}
 	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
@@ -1901,6 +1911,7 @@ testConfigKeepsUnknownEntries :: proc(t: ^testing.T) {
 @(test)
 testUnknownEntriesAreWiped :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
+		testSkipped("only on Linux")
 		return
 	}
 	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
@@ -1942,6 +1953,7 @@ testUnknownEntriesAreWiped :: proc(t: ^testing.T) {
 @(test)
 testConfigOfANewerVersionIsRefused :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
+		testSkipped("only on Linux")
 		return
 	}
 	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
@@ -2003,6 +2015,7 @@ testConfigOfANewerVersionIsRefused :: proc(t: ^testing.T) {
 @(test)
 testConfigOfAnOlderVersionIsSavedAtStart :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
+		testSkipped("only on Linux")
 		return
 	}
 	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
@@ -2081,6 +2094,7 @@ testConfigOfAnOlderVersionIsSavedAtStart :: proc(t: ^testing.T) {
 @(test)
 testNewKeysThatCannotBeSaved :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
+		testSkipped("only on Linux")
 		return
 	}
 	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
@@ -2157,6 +2171,7 @@ testNewKeysThatCannotBeSaved :: proc(t: ^testing.T) {
 @(test)
 testSignInSavesOnlyANewPin :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
+		testSkipped("only on Linux")
 		return
 	}
 	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
@@ -2214,6 +2229,7 @@ testSignInSavesOnlyANewPin :: proc(t: ^testing.T) {
 @(test)
 testPictureChoicesAreSaved :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
+		testSkipped("only on Linux")
 		return
 	}
 	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})

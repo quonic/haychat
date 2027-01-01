@@ -1,6 +1,7 @@
 # What the client does with profiles on a real Windows: the deletion of everything in one (#86), and
-# starts while another program has a file open (#449). dev/windows-client-check.sh runs it as
-# "tester", with the client's folder as the working directory.
+# starts while a file cannot be read, because another program has it open or because that is not
+# allowed (#449). dev/windows-client-check.sh runs it as "tester", with the client's folder as the
+# working directory.
 #
 # profile-cases.ps1 [-Only NAME[,NAME...]] [-Prepare]
 #   -Only      these cases alone; * stands for any text
@@ -285,31 +286,51 @@ function Used($c, $d) {
 	Put "$d\config.json" ($json | ConvertTo-Json -Depth 20)
 	Put "$d\keys\$Print.json"; Put "$d\account.dat"; Put "$d\storage.key"; Put "$d\keys\own-messages.dat"
 }
+# A running client alone says that its input has ended.
+function Started($out) { [bool]($out -match ': exit 0 ') -and [bool]($out -match 'stdin closed; exiting') -and -not ($out -match 'startup_failed|TIMEOUT') }
+function Texts($d) { $t = @{}; foreach ($n in Tree $d) { if ($n -notlike '*\') { $t[$n] = Read "$d\$n" } }; $t }
+# Locks all bytes of a file that it shares with everybody: it opens, and reading it fails.
+function LockBytes($path) {
+	$cmd = "`$f=[IO.File]::Open('$path','Open','ReadWrite','ReadWrite, Delete'); `$f.Lock(0, `$f.Length); [IO.File]::WriteAllText('$path.held',''); Start-Sleep 60"
+	$p = Start-Process powershell.exe -ArgumentList '-NoProfile', '-Command', "`"$cmd`"" -PassThru -WindowStyle Hidden
+	while (-not [IO.File]::Exists("$path.held")) { Start-Sleep -Milliseconds 20 }
+	[IO.File]::Delete("$path.held"); $p
+}
+# No start while FILE cannot be read: take does that, and giveBack ends it. Then there is one.
+function NoStart($c, $d, $path, $failure, $take, $giveBack) {
+	$tree = Tree $d; $text = Texts $d
+	$held = & $take $path
+	$clock = [Diagnostics.Stopwatch]::StartNew(); $out = @(Run $c 'without the file'); $took = $clock.ElapsedMilliseconds; $out
+	& $giveBack $path $held
+	Expect 'it says so' ([bool]($out -match "`"failure`":`"$failure`"") -and [bool]($out -match [regex]::Escape($path.Substring($path.LastIndexOf('\') + 1))) -and [bool]($out -match ': exit 1 ')) $true
+	Expect 'it waited, once' ($took -gt 2900 -and $took -lt 7000) $true
+	Expect 'no other file' (Tree $d) $tree
+	Expect 'every file as it was' (@($tree | Where-Object { $_ -notlike '*\' -and (Read "$d\$_") -cne $text[$_] })) @()
+	$out = @(Run $c 'with it'); $out; Expect 'it starts' (Started $out) $true
+}
+$Free = { param($path, $p) $p.Kill(); $p.WaitForExit() }
+$Deny = { param($path) icacls $path /deny 'tester:(R)' | Out-Null }
+$Allow = { param($path) icacls $path /remove:d tester | Out-Null }
 foreach ($f in 'config.json', 'account.dat', 'key store') {
 	Case "start-held-$f" { param($c, $d)
 		Used $c $d; $path = if ($f -eq 'key store') { "$d\keys\$Print.json" } else { "$d\$f" }
-		Run $c 'free, first'
-		$tree = Tree $d; $text = @{}; foreach ($n in $tree) { if ($n -notlike '*\') { $text[$n] = Read "$d\$n" } }
-		$p = Hold $path 'None' 60; $clock = [Diagnostics.Stopwatch]::StartNew(); $out = @(Run $c 'held'); $took = $clock.ElapsedMilliseconds; $out
-		$p.Kill(); $p.WaitForExit()
-		Expect 'it says so' ([bool]($out -match '"failure":"FileInUse"')) $true
-		Expect 'it waited, once' ($took -gt 2900 -and $took -lt 7000) $true
-		Expect 'no other file' (Tree $d) $tree
-		Expect 'every file as it was' (@($tree | Where-Object { $_ -notlike '*\' -and (Read "$d\$_") -cne $text[$_] })) @()
+		$out = @(Run $c 'free, first'); $out; Expect 'it starts' (Started $out) $true
+		NoStart $c $d $path 'FileInUse' { param($path) Hold $path 'None' 60 } $Free
 		$p = Hold $path 'None' 1.5; $out = @(Run $c 'held for a moment'); $out; $p.WaitForExit()
-		Expect 'it starts' ([bool]($out -match 'startup_failed|TIMEOUT')) $false
+		Expect 'it starts' (Started $out) $true
 		Expect 'the same account' ((Read "$d\config.json") | ConvertFrom-Json).public_key ($Config | ConvertFrom-Json).public_key }
+	Case "start-denied-$f" { param($c, $d)
+		Used $c $d; $path = if ($f -eq 'key store') { "$d\keys\$Print.json" } else { "$d\$f" }
+		Run $c 'free, first'
+		NoStart $c $d $path $(if ($f -eq 'config.json') { 'ConfigUnreadable' } else { 'FileUnreadable' }) $Deny $Allow }
 }
-foreach ($f in 'storage.key', 'keys\own-messages.dat') {
-	Case "start-held-$($f -replace '.*\\')" { param($c, $d)
-		Used $c $d; $p = Hold "$d\$f" 'None' 60; $out = @(Run $c 'held'); $out; $p.Kill(); $p.WaitForExit()
-		Expect 'it starts' ([bool]($out -match 'startup_failed|TIMEOUT')) $false
-		Expect 'as it was' (Read "$d\$f") 'secret' }
-}
+Case 'start-locked-bytes' { param($c, $d)
+	Used $c $d; Run $c 'free, first'
+	NoStart $c $d "$d\keys\$Print.json" 'FileInUse' { param($path) LockBytes $path } $Free }
 # The lock file, which no start may do without: two clients would write over each other's key store.
 Case 'start-held-lock' { param($c, $d)
 	Used $c $d; $lock = "$d\haychat.lock"; Put $lock ''
-	$tree = Tree $d; $text = @{}; foreach ($n in $tree) { if ($n -notlike '*\') { $text[$n] = Read "$d\$n" } }
+	$tree = Tree $d; $text = Texts $d
 	$p = Hold $lock 'None' 60; $clock = [Diagnostics.Stopwatch]::StartNew(); $out = @(Run $c 'held'); $took = $clock.ElapsedMilliseconds; $out
 	Expect 'it says so' ([bool]($out -match '"failure":"FileInUse"') -and [bool]($out -match 'haychat\.lock')) $true
 	Expect 'it waited, once' ($took -gt 2900 -and $took -lt 7000) $true
@@ -320,8 +341,11 @@ Case 'start-held-lock' { param($c, $d)
 	Expect 'no other file' (Tree $d) $tree
 	Expect 'every file as it was' (@($tree | Where-Object { $_ -notlike '*\' -and (Read "$d\$_") -cne $text[$_] })) @()
 	$p = Hold $lock 'None' 1.5; $out = @(Run $c 'held for a moment'); $out; $p.WaitForExit()
-	Expect 'it starts' ([bool]($out -match 'startup_failed|TIMEOUT')) $false
+	Expect 'it starts' (Started $out) $true
 	Expect 'with the lock' ([bool]($out -match 'Could not lock')) $false
+	# Nor one that HayChat may not write.
+	icacls $lock /deny 'tester:(W)' | Out-Null; $out = @(Run $c 'not allowed'); $out; icacls $lock /remove:d tester | Out-Null
+	Expect 'it says so' ([bool]($out -match '"failure":"FileUnreadable"') -and [bool]($out -match 'haychat\.lock')) $true
 	# A client that runs holds the lock in a way of its own.
 	$i = New-Object Diagnostics.ProcessStartInfo; $i.FileName = (Resolve-Path $Client).Path; $i.WorkingDirectory = (Get-Location).Path
 	$i.Arguments = "--headless --offline --name bob --config-dir `"$c`""; $i.UseShellExecute = $false

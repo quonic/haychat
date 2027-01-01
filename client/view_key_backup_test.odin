@@ -364,6 +364,55 @@ testKeyBackupConfirmationIsRead :: proc(t: ^testing.T) {
 	testing.expect(t, KeysViewTest_shows(&test, KEYS_RESTORED), "expected it said")
 }
 
+// A restore that has to wait for a file of this profile (#449) says so below its button, and the
+// same button goes on with it.
+@(test)
+testKeyBackupThatHasToWaitSaysSo :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc449_view_wait")
+	defer configTestRemovePathIfExists(root)
+	bob, file := testKeysState(root, 1)
+	State_deinit(&bob)
+	dir := keyBackupTestJoin(root, "own")
+	config := keyBackupTestProfile(dir, "Carol", "home server")
+	defer Config_deinit(&config)
+	keyBackupTestExport(config, dir, file)
+	state := State_initFromConfig(config)
+	defer State_deinit(&state)
+	state.keyStoreDir = keyStoreDirForProfile(dir, config)
+	state.keyBackup.parameters = KEY_BACKUP_TEST_PARAMETERS
+	keyBackupTestRemoved(&state)
+	State_openSettings(&state, .Keys)
+	form := &state.keyBackup
+	test: KeysViewTest
+	KeysViewTest_init(&test, &state)
+	defer KeysViewTest_destroy(&test)
+	KeysViewTest_frame(&test)
+	KeysViewTest_open(t, &test, file)
+	KeysViewTest_pass(&test)
+	keyBackupTestAnswer(&state)
+	form.confirmation.accepted = true
+	KeysViewTest_settle(&test)
+	KeysViewTest_scroll(&test, -100)
+
+	startTestHold(keyStorePathIn(state))
+	defer startTestRelease()
+	KeysViewTest_clickID(t, &test, "keys-confirm")
+	KeysViewTest_settle(&test)
+	startTestRelease()
+	testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
+	said := keyBackupErrorText(.ProfileFileInUse)
+	testing.expect(t, KeysViewTest_showsWhole(&test, said), "expected it said in view")
+	KeysViewTest_clickID(t, &test, "keys-confirm")
+	testing.expect(t, form.restored, "expected the backup restored")
+
+	keyStorePathIn :: proc(state: State) -> string {
+		fingerprint := state.config.servers[0].pinned_server_fingerprint
+		path := keyStorePath(state.keyStoreDir, fingerprint)
+		defer delete(path)
+		return strings.clone(path, context.temp_allocator)
+	}
+}
+
 // Enter held down in the passphrase box, from before the backup opened until long after.
 @(test)
 testKeyBackupConfirmationHeldEnter :: proc(t: ^testing.T) {

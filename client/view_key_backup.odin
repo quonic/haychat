@@ -155,7 +155,7 @@ viewKeyBackup :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 	action := KeysAction.None
 	replaced: common.DevicePublicKeyBytes
 	if form.phase == .Confirming {
-		action, replaced = viewKeyBackupConfirmation(state, ctx, &column)
+		action, replaced = viewKeyBackupConfirmation(state, ctx, &column, scrollID, area)
 	} else if form.phase == .Unlocking {
 		action = viewKeyBackupUnlocking(state, ctx, &column)
 	} else {
@@ -698,6 +698,8 @@ viewKeyBackupConfirmation :: proc(
 	state: ^State,
 	ctx: ^ui.Context,
 	column: ^ui.Rect,
+	scrollID: ui.ID,
+	area: ui.Rect,
 ) -> (
 	action: KeysAction,
 	replaced: common.DevicePublicKeyBytes,
@@ -879,6 +881,13 @@ viewKeyBackupConfirmation :: proc(
 	ui.endGuard(ctx)
 	if serverSettingsButton(ctx, &row, ui.idOf("keys-confirm-cancel"), "Cancel", .Plain) {
 		action = .Cancel
+	}
+	// It was confirmed, and nothing could be restored yet.
+	if form := &state.keyBackup; len(form.importError) > 0 {
+		resultTop := column.y
+		_ = ui.cutTop(column, labelGap)
+		serverSettingsWrapped(ctx, column, form.importError, theme.danger)
+		keysShowResult(ctx, form, .Import, scrollID, area, resultTop, column.y)
 	}
 	return
 }

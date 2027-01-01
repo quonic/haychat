@@ -88,9 +88,9 @@ main :: proc() {
 	}
 	// One client per profile (#81, profile_lock.odin), taken only after a link hand-off above,
 	// which reads and writes neither config.json nor the key store.
-	#partial switch profileLockTakeForProcess(reportHeld = false) {
-	case .InUse:
-		err := profileLockInUseError()
+	#partial switch result := profileLockTakeForProcess(reportHeld = false); result {
+	case .InUse, .NotAllowed:
+		err := profileLockError(result)
 		appShowConfigError(err)
 		ConfigError_deinit(&err)
 		os.exit(1)

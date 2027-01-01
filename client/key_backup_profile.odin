@@ -344,45 +344,64 @@ serverFingerprintMatches :: proc(key: common.IdentityPublicKeyBytes, fingerprint
 }
 
 // Loads a key store file by its name alone: the server's key is the one inside, which must have
-// the fingerprint the file is named after. isInUse: another program has the file open, also
-// after what startWaitBegin left to wait.
+// the fingerprint the file is named after. Without an error but with an empty store there is none
+// that can be used. An error is for one that cannot be read, also after what startWaitBegin left
+// to wait.
 @(private = "file")
 keyStoreLoadForBackup :: proc(
 	path, fingerprint: string,
 ) -> (
 	store: KeyStore,
-	isInUse: bool,
+	err: KeyBackupError,
 ) {
 	data, state, _ := startFileRead(path)
 	if state != .Read {
-		return {}, state == .InUse
+		return {}, keyBackupUnreadError(state)
 	}
 	defer common.wipeAndDeleteBytes(&data)
 	key, keyOK := keyStoreFileServerKey(data)
 	if !keyOK || !serverFingerprintMatches(key, fingerprint) {
-		return {}, false
+		return {}, .None
 	}
-	return keyStoreParse(data, key), false
+	return keyStoreParse(data, key), .None
 }
 
-// Whether another program has a file open that a restore of contents has to go on from: what this
+@(private = "file")
+keyBackupUnreadError :: proc(state: StartFileState) -> KeyBackupError {
+	#partial switch state {
+	case .InUse:
+		return .ProfileFileInUse
+	case .Failed:
+		return .ProfileFileUnread
+	}
+	return .None
+}
+
+// An error while a file cannot be read that a restore of contents has to go on from: what this
 // computer learned since the backup is in there (keyBackupKeepLearned), and its account's locked
 // key can be newer. Waits only for a moment.
-keyBackupNeedsFileInUse :: proc(
+keyBackupCheckOwnFiles :: proc(
 	contents: ^KeyBackupContents,
 	config: Config,
 	profileDir: string,
-) -> bool {
+) -> KeyBackupError {
 	if !keyBackupIsSameAccount(contents, config) {
-		return false
+		return .None
 	}
 	startWaitBegin(START_WAIT_MAX - KEY_BACKUP_FILE_WAIT)
-	if config.lockedKey == {} && startFileIsInUse(accountFilePath(profileDir, config)) {
-		return true
+	if config.lockedKey == {} {
+		state, _ := startFileLook(accountFilePath(profileDir, config))
+		keyBackupUnreadError(state) or_return
 	}
-	inUse := Config_keyStoreInUse(config, profileDir)
-	defer delete(inUse)
-	return len(inUse) > 0
+	unread := Config_unreadKeyStore(config, profileDir)
+	defer ConfigError_deinit(&unread)
+	#partial switch unread.kind {
+	case .FileInUse:
+		return .ProfileFileInUse
+	case .FileUnread:
+		return .ProfileFileUnread
+	}
+	return .None
 }
 
 // Whether a backup may be written to path: anywhere but inside the profile directory, where a
@@ -883,11 +902,11 @@ keyBackupSettleCacheFiles :: proc(
 			defer delete(fingerprint)
 			path := keyStorePath(keys, fingerprint)
 			defer delete(path)
-			isInUse: bool
-			olds[index], isInUse = keyStoreLoadForBackup(path, fingerprint)
-			if isInUse {
-				fmt.println("[Warning] Nothing was restored: another program has this open:", path)
-				return .ProfileFileInUse
+			err: KeyBackupError
+			olds[index], err = keyStoreLoadForBackup(path, fingerprint)
+			if err != .None {
+				fmt.println("[Warning] Nothing was restored: this cannot be read now:", path)
+				return err
 			}
 		}
 	}

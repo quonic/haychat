@@ -320,7 +320,7 @@ State_ownMessages :: proc(state: ^State) -> (own: ^OwnMessages, ok: bool) {
 		separator := "\\" when ODIN_OS == .Windows else "/"
 		path = strings.concatenate({state.keyStoreDir, separator, OWN_MESSAGES_FILE_NAME})
 		err: os.Error
-		data, fileState, err = startFileRead(path)
+		data, fileState, err = startFileRead(path, waits = false)
 		if fileState == .InUse || fileState == .Failed {
 			if own.readNextMS == 0 {
 				fmt.println("[Warning] The account's other computers have to wait:", path, err)

@@ -76,9 +76,10 @@ ClientConnectionStatus :: enum u8 {
 	Registering,
 }
 
-// Why there is no sign-in while another program has the server's key store open.
-KEY_STORE_IN_USE_MESSAGE ::
-	"Another program has the file open in which HayChat keeps your contacts' keys"
+// Why there is no sign-in while the server's key store cannot be read.
+KEY_STORE_UNREAD_MESSAGE ::
+	"HayChat cannot read the file in which it keeps your contacts' keys. Another program may have " +
+	"it open"
 
 ClientConnectFailureKind :: enum u8 {
 	None,
@@ -284,7 +285,7 @@ ClientServerTransport_pinServerIdentity :: proc(
 		transport.transport.peerTrustState = .Trusted
 		// This profile may have signed in here before: the server was removed and added again.
 		if len(transport.keyStoreDir) > 0 {
-			// The window's thread reads it again and waits for one that is in use.
+			// The window's thread reads it again and waits for one that cannot be read.
 			store := keyStoreLoad(
 				keyStorePath(transport.keyStoreDir, transport.pinnedServerFingerprint),
 				serverPublicKey,
@@ -411,8 +412,8 @@ ClientServerTransport_startConnect :: proc(
 	if transport.awaitsKeyStore {
 		path := keyStorePath(transport.keyStoreDir, transport.pinnedServerFingerprint)
 		defer delete(path)
-		if startFileIsInUse(path, waits = false) {
-			return ClientServerTransport_connectFailed(transport, now, KEY_STORE_IN_USE_MESSAGE)
+		if look, _ := startFileLook(path, waits = false); look == .InUse || look == .Failed {
+			return ClientServerTransport_connectFailed(transport, now, KEY_STORE_UNREAD_MESSAGE)
 		}
 		transport.awaitsKeyStore = false
 	}

@@ -6,11 +6,16 @@ import "core:testing"
 import _ "testhost"
 import "vendor:sdl3"
 
+// Says that the calling test does nothing here: dev/windows-client-check.sh lists them.
+testSkipped :: proc(why: string, loc := #caller_location) {
+	log.warnf("skipped: %s", why, location = loc)
+}
+
 // A hint that a test resets must not bring the real microphone back, whatever the shell had.
 @(test)
 testTheTestsAreAwayFromTheHost :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
-		log.warn("skipped: only on Linux does testhost take the session away from the tests")
+		testSkipped("only on Linux does testhost take the session away from the tests")
 		return
 	}
 	testHoldLock(t, &voiceDeviceTestMutex)

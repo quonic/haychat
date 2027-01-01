@@ -660,7 +660,7 @@ testALockedKeyThatIsNotStoredComesAgain :: proc(t: ^testing.T) {
 	saved, isThere, err := readConfigFile(keyBackupTestJoin(profile, "config.json"))
 	defer Config_deinit(&saved)
 	assert(isThere && err.kind == .None, ConfigError_text(err))
-	state, _ := accountFileLoad(profile, &saved, deviceNow())
+	state, _, _ := accountFileLoad(profile, &saved, deviceNow())
 	testing.expect(t, state == .Loaded && saved.lockedKey == locked, "expected it on the disk")
 	testing.expect_value(t, saved.private_key, "")
 }

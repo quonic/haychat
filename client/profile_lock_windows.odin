@@ -31,8 +31,11 @@ profileLockAcquirePath :: proc(
 	)
 	if handle == win.INVALID_HANDLE_VALUE {
 		openErr := win.GetLastError()
-		if openErr == win.ERROR_SHARING_VIOLATION {
+		switch openErr {
+		case win.ERROR_SHARING_VIOLATION:
 			return {}, .InUse, "" // not HayChat, which shares the file with everybody
+		case win.ERROR_ACCESS_DENIED:
+			return {}, .NotAllowed, ""
 		}
 		return {}, .Failed, fmt.tprintf("cannot open %s: error %d", path, openErr)
 	}

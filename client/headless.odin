@@ -4648,9 +4648,9 @@ headlessMain :: proc(args: []string) -> int {
 	// audio is open.
 	headlessSignalsSetUp()
 	// One client per profile (#81), before anything reads or writes it.
-	#partial switch profileLockTakeForProcess() {
-	case .InUse:
-		err := profileLockInUseError()
+	#partial switch result := profileLockTakeForProcess(); result {
+	case .InUse, .NotAllowed:
+		err := profileLockError(result)
 		defer ConfigError_deinit(&err)
 		headlessWriteStartupFailed(
 			os.to_writer(jsonOut),

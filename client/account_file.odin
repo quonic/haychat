@@ -57,8 +57,9 @@ AccountFileState :: enum u8 {
 	None,
 	Loaded,
 	OtherAccount,
-	Unreadable, // Damaged, cut off, of a newer HayChat, or not to be read
-	InUse, // Another program has it open. It can be read later, and nothing may take its place
+	Damaged, // It was read, and is cut off, changed or of a newer HayChat
+	InUse, // It is there, and another program has it open. Nothing may take its place
+	Unread, // It is there, and cannot be read for another reason. The same
 }
 
 @(private = "file")
@@ -127,8 +128,8 @@ accountFileJoin :: proc(profileDir, file: string) -> string {
 	return strings.concatenate({profileDir, separator, file}, context.temp_allocator)
 }
 
-// The file at path, unless its state is .None, .Unreadable or .InUse. Everything in it is in the
-// temporary allocator.
+// The file at path, if its state is .Loaded or .OtherAccount. cause is for .InUse and .Unread.
+// Everything in the file is in the temporary allocator.
 @(private = "file")
 accountFileOpen :: proc(
 	path: string,
@@ -138,50 +139,53 @@ accountFileOpen :: proc(
 	file: AccountFile,
 	data: []u8,
 	state: AccountFileState,
+	cause: os.Error,
 ) {
 	info, statErr := os.stat(path, context.temp_allocator)
-	if statErr == nil && (info.type != .Regular || info.size > ACCOUNT_FILE_MAX_BYTES) {
-		return {}, nil, .Unreadable
+	// .Undetermined is what Windows says of one that may not be read.
+	if statErr == nil && info.type != .Regular && info.type != .Undetermined {
+		return {}, nil, .Unread, info.type == .Directory ? .Is_Dir : .Invalid_File
 	}
-	if statErr == .Not_Exist {
-		return {}, nil, .None
+	if statErr == nil && info.size > ACCOUNT_FILE_MAX_BYTES {
+		return {}, nil, .Damaged, nil
 	}
 	read: StartFileState
-	data, read, _ = startFileRead(path, context.temp_allocator, waits = isStart)
+	data, read, cause = startFileRead(path, context.temp_allocator, waits = isStart)
 	switch read {
 	case .Read:
 	case .Missing:
-		return {}, nil, .None
+		return {}, nil, .None, nil
 	case .InUse:
-		return {}, nil, .InUse
+		return {}, nil, .InUse, cause
 	case .Failed:
-		return {}, nil, .Unreadable
+		return {}, nil, .Unread, cause
 	}
 	ok: bool
 	if file, ok = accountFileParse(data); !ok {
-		return {}, data, .Unreadable
+		return {}, data, .Damaged, nil
 	}
 	accountKey, _ := common.identityPublicKeyFromHex(config.public_key)
-	return file, data, file.accountKey == accountKey ? .Loaded : .OtherAccount
+	return file, data, file.accountKey == accountKey ? .Loaded : .OtherAccount, nil
 }
 
 // Whose account.dat is in the profile. For the messages of a profile that cannot use it.
 accountFileCheck :: proc(profileDir: string, config: Config) -> AccountFileState {
-	_, _, state := accountFileOpen(accountFilePath(profileDir, config), config)
+	_, _, state, _ := accountFileOpen(accountFilePath(profileDir, config), config)
 	return state
 }
 
 // Whether account.dat has just what the config has, read from the disk.
 accountFileIsCurrent :: proc(profileDir: string, config: Config) -> bool {
 	expected := accountFileEncode(config)
-	_, data, _ := accountFileOpen(accountFilePath(profileDir, config), config)
+	_, data, _, _ := accountFileOpen(accountFilePath(profileDir, config), config)
 	return expected != nil && slice.equal(expected, data)
 }
 
 // Fills config.lockedKey from account.dat, and takes in lists that config.json does not have, as
 // from anywhere else: a removal among them brings a new encryption key. changed is whether
 // config.json has to be saved for that. A file that cannot be used stays as it is. isStart: waits
-// for one that is in use (start_files.odin), and with .InUse the client must not start.
+// for one that cannot be read now (start_files.odin). With .InUse or .Unread the client must not
+// start, and cause says why.
 accountFileLoad :: proc(
 	profileDir: string,
 	config: ^Config,
@@ -190,12 +194,13 @@ accountFileLoad :: proc(
 ) -> (
 	state: AccountFileState,
 	changed: bool,
+	cause: os.Error,
 ) {
 	path := accountFilePath(profileDir, config^)
 	file: AccountFile
-	file, _, state = accountFileOpen(path, config^, isStart)
+	file, _, state, cause = accountFileOpen(path, config^, isStart)
 	#partial switch state {
-	case .InUse:
+	case .InUse, .Unread:
 		return
 	case .Loaded:
 		config.lockedKey = file.lockedKey
@@ -209,7 +214,7 @@ accountFileLoad :: proc(
 				changed = true
 			}
 		}
-	case .Unreadable:
+	case .Damaged:
 		fmt.println("[Warning] This file cannot be used, and is kept as it is:", path)
 	case .OtherAccount:
 		fmt.println("[Warning] This file has the locked key of another account:", path)
@@ -226,7 +231,7 @@ accountFileLoad :: proc(
 // Writes account.dat with what config has: to a new file, which is read back before it takes the
 // old one's place. So an old copy of the locked key is gone as soon as there is a new one, and
 // never before. One of another account, or one that is damaged, gets another name instead. One that
-// another program has open may be fine, so it stays, and nothing is written.
+// cannot be read may be fine, so it stays, and nothing is written.
 accountFileSave :: proc(profileDir: string, config: Config) -> bool {
 	data := accountFileEncode(config)
 	if data == nil || len(profileDir) == 0 {
@@ -234,10 +239,10 @@ accountFileSave :: proc(profileDir: string, config: Config) -> bool {
 	}
 	path := accountFilePath(profileDir, config)
 	#partial switch accountFileCheck(profileDir, config) {
-	case .InUse:
-		fmt.println("[Error] The account's locked key was not written: a program has", path, "open")
+	case .InUse, .Unread:
+		fmt.println("[Error] The account's locked key was not written: cannot read", path)
 		return false
-	case .OtherAccount, .Unreadable:
+	case .OtherAccount, .Damaged:
 		if !accountFileKeep(profileDir, path) {
 			return false
 		}

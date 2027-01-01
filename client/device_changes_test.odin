@@ -641,6 +641,7 @@ testRemovingADeviceReachesEveryServer :: proc(t: ^testing.T) {
 testNothingIsPublishedBeforeTheConfigIsSaved :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
 		_ = t
+		testSkipped("only on Linux")
 		return
 	}
 	bridgesBegin(t)
@@ -741,6 +742,7 @@ startedAgain :: proc(path: string) -> State {
 testAClientThatEndsInAChangeGoesOn :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
 		_ = t
+		testSkipped("only on Linux")
 		return
 	}
 	bridgesBegin(t)
@@ -851,6 +853,7 @@ testAClientThatEndsInAChangeGoesOn :: proc(t: ^testing.T) {
 testAClientThatEndsBetweenPinAndProfile :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
 		_ = t
+		testSkipped("only on Linux")
 		return
 	}
 	bridgesBegin(t)

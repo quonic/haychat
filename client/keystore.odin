@@ -1113,8 +1113,9 @@ KeyStore_refuseWrites :: proc(store: ^KeyStore, reason: string) {
 }
 
 // Loads the store at path for serverPublicKey. Only a missing file is an empty, writable store;
-// path "" is a store kept in memory only. Takes ownership of path. Not ok: another program has the
-// file open, so nobody knows what is in it, and store is not loaded.
+// path "" is a store kept in memory only. Takes ownership of path. One that was read and is damaged
+// is used read-only. Not ok: the file is there and cannot be read, because another program has it
+// open for instance, so nobody knows what is in it, and store is not loaded.
 keyStoreLoad :: proc(
 	path: string,
 	serverPublicKey: common.IdentityPublicKeyBytes,
@@ -1137,17 +1138,9 @@ keyStoreLoad :: proc(
 			writable        = true,
 		}
 		return store, true
-	case .InUse:
+	case .InUse, .Failed:
 		delete(path)
 		return {}, false
-	case .Failed:
-		store = {
-			loaded          = true,
-			serverPublicKey = serverPublicKey,
-			path            = path,
-		}
-		KeyStore_refuseWrites(&store, "the key store file could not be read")
-		return store, true
 	}
 	defer {
 		wipeBytes(data)
@@ -1161,9 +1154,9 @@ keyStoreLoad :: proc(
 	return store, true
 }
 
-// The key store of a server in config that another program keeps to itself, also after waiting for
-// it, or "". The caller frees it.
-Config_keyStoreInUse :: proc(config: Config, profileDir: string) -> string {
+// What there is to say of a key store of the servers in config that is there and cannot be read,
+// also after waiting for it; kind .None without one. The caller frees it.
+Config_unreadKeyStore :: proc(config: Config, profileDir: string) -> ConfigError {
 	directory := keyStoreDirForProfile(profileDir, config)
 	defer delete(directory)
 	for server in config.servers {
@@ -1171,12 +1164,12 @@ Config_keyStoreInUse :: proc(config: Config, profileDir: string) -> string {
 			continue
 		}
 		path := keyStorePath(directory, server.pinned_server_fingerprint)
-		if startFileIsInUse(path) {
-			return path
+		defer delete(path)
+		if err := startFileError(path, startFileLook(path)); err.kind != .None {
+			return err
 		}
-		delete(path)
 	}
-	return ""
+	return {}
 }
 
 // The file's bytes for store. The caller frees them.

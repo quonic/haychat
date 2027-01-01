@@ -191,19 +191,25 @@ State_takeLockedKey :: proc(
 
 // account.dat could not be used at the start, and the account's locked key is missing since. If the
 // file can be read by now, its key and its device lists count: what takes the place of the file is
-// then compared with them, so that an older copy never does. False when they could not be kept.
+// then compared with them, so that an older copy never does. False when they could not be kept, or
+// while the file still cannot be read: it can have a newer key.
 State_lookForLockedKey :: proc(state: ^State) -> bool {
 	if state.config.lockedKey != {} || !State_keepsProfile(state) {
 		return true
 	}
 	directory := getConfigDir()
 	defer delete(directory)
-	if accountFileCheck(directory, state.config) != .Loaded {
+	#partial switch accountFileCheck(directory, state.config) {
+	case .InUse, .Unread:
+		return false
+	case .None, .OtherAccount, .Damaged:
 		return true
 	}
 	next := Config_clone(state.config)
 	defer Config_deinit(&next)
-	accountFileLoad(directory, &next, deviceNow())
+	if read, _, _ := accountFileLoad(directory, &next, deviceNow()); read != .Loaded {
+		return false // Not any more.
+	}
 	state.config.lockedKey = next.lockedKey
 	lists := Config_deviceListBytes(next)
 	return State_keepOwnLists(state, lists[:])

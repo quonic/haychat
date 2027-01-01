@@ -329,6 +329,13 @@ State_connectionEstablished :: proc(state: ^State, event: ^ClientTransportRuntim
 		return
 	}
 	State_resetPendingRequests(state, event.serverID, true)
+	// The network thread looked at the key store, but it can have been taken since. Nothing goes
+	// out without it.
+	State_e2eeLoadStores(state)
+	if State_e2eeServer(state, event.serverID).storeUnread {
+		State_endForUnreadKeyStore(state, event.serverID)
+		return
+	}
 	State_e2eeServer(state, event.serverID).heldKeysDue = true
 	State_sendHeldKeys(state, event.serverID)
 	State_requestRoomList(state, event.serverID)
@@ -338,9 +345,6 @@ State_connectionEstablished :: proc(state: ^State, event: ^ClientTransportRuntim
 	}
 	State_requestDirectStateAfterConnect(state, event.serverID)
 	State_e2eeConnected(state, event.serverID, event.signInDevice, event.signedInName)
-	if State_e2eeServer(state, event.serverID).storeInUse {
-		return // it connects again
-	}
 	// After the key store is loaded: messages queued for a key fetch again (protocol 17).
 	State_directRequestQueuedKeys(state, event.serverID)
 	State_roomChainsConnected(state, event.serverID)
@@ -509,14 +513,28 @@ State_retryConnection :: proc(state: ^State, serverID: int) {
 	}
 }
 
-// Connects again once the server's key store can be read, which another program has open.
-State_waitForKeyStoreInUse :: proc(state: ^State, serverID: int) {
-	if index := State_selectedTransportIndexForServerID(state^, serverID); index >= 0 {
-		ClientNetworkWorker_lock(state.networkWorker)
-		state.serverTransports[index].awaitsKeyStore = true
-		ClientNetworkWorker_unlock(state.networkWorker)
-		State_retryConnection(state, serverID)
+// Ends a session that began while the server's key store cannot be read, as an attempt to connect
+// that failed for it: the next ones look at the file first. Each such end in a row waits longer,
+// like other failures, for what the network thread sees of the file may not be what came here.
+State_endForUnreadKeyStore :: proc(state: ^State, serverID: int) {
+	index := State_selectedTransportIndexForServerID(state^, serverID)
+	if index < 0 {
+		return
 	}
+	e2ee := State_e2eeServer(state, serverID)
+	transport := &state.serverTransports[index]
+	ClientNetworkWorker_lock(state.networkWorker)
+	transport.awaitsKeyStore = true
+	transport.connection.failedAttempts = e2ee.storeUnreadEnds
+	event, _ := ClientServerTransport_connectFailed(
+		transport,
+		time.tick_now(),
+		KEY_STORE_UNREAD_MESSAGE,
+	)
+	ClientNetworkWorker_unlock(state.networkWorker)
+	e2ee.storeUnreadEnds += 1
+	State_connectionFailed(state, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
 }
 
 // "Trust the new key": replaces the pin with the key the server offered, saves the config,

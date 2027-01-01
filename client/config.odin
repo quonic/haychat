@@ -304,20 +304,21 @@ loadConfig :: proc() -> (config: Config, err: ConfigError) {
 		shouldPersist = true
 	}
 	now := u64(max(time.time_to_unix(time.now()), 1))
-	accountState, changed := accountFileLoad(configDir, &config, now, isStart = true)
+	accountState, changed, cause := accountFileLoad(configDir, &config, now, isStart = true)
 	if changed {
 		shouldPersist = true
 	}
 	// Without one of these the client would take its account or its contacts for new ones.
-	inUse := ""
-	if accountState == .InUse {
-		inUse = strings.clone(accountFilePath(configDir, config))
-	} else {
-		inUse = Config_keyStoreInUse(config, configDir)
+	#partial switch accountState {
+	case .InUse:
+		err = startFileError(accountFilePath(configDir, config), .InUse, cause)
+	case .Unread:
+		err = startFileError(accountFilePath(configDir, config), .Failed, cause)
+	case:
+		err = Config_unreadKeyStore(config, configDir)
 	}
-	if len(inUse) > 0 {
+	if err.kind != .None {
 		Config_deinit(&config)
-		err = {kind = .FileInUse, path = inUse}
 		fmt.eprintfln("[Error] %s", ConfigError_text(err))
 		return
 	}

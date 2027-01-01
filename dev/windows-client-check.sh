@@ -71,8 +71,17 @@ cases() {
 status=0
 if [[ "$part" != profiles ]]; then
 	echo "==> The tests"
-	"$vm" desktop --cwd "$vm_dir" --env "APPDATA=$vm_dir\\appdata" --timeout 1200 -- \
-		"$vm_dir\\client-tests.exe" || status=1
+	# As in check.sh: a test that needs one of the libraries must not skip for want of it.
+	required=()
+	for name in OPUS RNNOISE WEBRTC_APM VIDEO_TESTS; do
+		required+=(--env "HAYCHAT_REQUIRE_$name=1")
+	done
+	log=$out_dir/../client-tests.log
+	"$vm" desktop --cwd "$vm_dir" --env "APPDATA=$vm_dir\\appdata" "${required[@]}" \
+		--timeout 1200 -- "$vm_dir\\client-tests.exe" 2>&1 | tee "$log" || status=1
+	grep -q 'All tests were successful' "$log" || status=1
+	echo "==> Skipped on Windows, all or a part of the test:"
+	sed -nE 's/^\[WARN.*[[:punct:]]([A-Za-z0-9_]+)\(\)\] (skipp(ed|ing).*)$/  \1: \2/p' "$log" | sort | uniq -c
 fi
 if [[ "$part" != tests ]]; then
 	echo "==> Real profiles"

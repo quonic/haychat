@@ -1088,6 +1088,7 @@ testSettingsImportDoesWhatItShows :: proc(t: ^testing.T) {
 @(test)
 testSettingsImportIsOneWrite :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
+		testSkipped("only on Linux")
 		return
 	}
 	dir := configTestCreateTempDir("haychat_settings_write")
@@ -1154,6 +1155,7 @@ failingImportStep: FileWriteStep
 @(test)
 testSettingsImportKeepsTheRest :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
+		testSkipped("only on Linux")
 		return
 	}
 	dir := configTestCreateTempDir("haychat_settings_rest")

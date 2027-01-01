@@ -178,7 +178,7 @@ expectLocked :: proc(
 	saved, isThere, err := readConfigFile(keyBackupTestJoin(test.dir, "config.json"))
 	defer Config_deinit(&saved)
 	testing.expectf(t, isThere && err.kind == .None, "%s: expected the config", what, loc = loc)
-	state, _ := accountFileLoad(test.dir, &saved, deviceNow())
+	state, _, _ := accountFileLoad(test.dir, &saved, deviceNow())
 	testing.expectf(t, state == .Loaded, "%s: got %v for account.dat", what, state, loc = loc)
 	testing.expectf(t, accountTestKey(saved) == key, "%s: expected the key", what, loc = loc)
 }
@@ -197,6 +197,7 @@ steps, failFrom: int
 testLockingStopsAnywhere :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
 		_ = t
+		testSkipped("only on Linux")
 		return
 	}
 	test: PassphraseTest

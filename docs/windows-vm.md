@@ -216,9 +216,10 @@ together.
 
 ### The Client's Tests
 
-CI only builds the client's tests for Windows. **Before a release, and after a change to how the
-client handles its files, run them all in the VM** (five minutes together). It needs the Windows client with its libraries, an unpacked release archive or what
-`./build.sh windows` makes:
+CI checks the client's tests for Windows (`odin check`) but neither links nor runs them. **Before a
+release, and after a change to how the client handles its files, run them all in the VM** (five
+minutes together). It needs the Windows client with its libraries, an unpacked release archive or
+what `./build.sh windows` makes:
 
 ```sh
 dev/windows-vm.sh start
@@ -229,11 +230,12 @@ dev/windows-vm.sh stop && dev/windows-vm.sh revert
 It builds the test program, copies both into the VM and runs there as `tester`:
 
 - **All the tests** of `client`. They must end with "All tests were successful." A test of something
-  that Windows does not have says "skipped" and why. Some tests measure time, so give the host no
-  other work meanwhile.
+  that Windows does not have says "skipped" and why, and the script lists those at the end. One that
+  needs Opus, RNNoise, the echo cancellation or the video library fails without it. Some tests
+  measure time, so give the host no other work meanwhile.
 - **The real client on made-up profiles** (`dev/windows-vm/profile-cases.ps1`): deleting everything
-  with links, long names, held files and missing rights, and starts while another program has a file
-  open. The last line must be "0 failed".
+  with links, long names, held files and missing rights, and starts while a file cannot be read. The
+  last line must be "0 failed".
 
 `HAYCHAT_CLIENT_CHECK=tests` or `=profiles` runs one of the two. Where the host's `odin` is not the
 pinned one, build the test program in the dev image (`podman images` lists its tag) and give it as

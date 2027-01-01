@@ -1,6 +1,8 @@
 package client
 
+import "../common"
 import "core:os"
+import "core:strings"
 import "core:sync"
 import "core:time"
 
@@ -11,8 +13,11 @@ import "core:time"
 // server gives out another key for them.
 //
 // So everything here waits for a file that is in use, START_WAIT_MAX in all, and then says that it
-// is. A file that is missing, damaged or may not be read is no reason to wait, and neither is
-// anything on Linux, where no program keeps others from reading (deleteReadProblem).
+// is. One that HayChat may not read is waited for as well on Windows, where some scanners refuse a
+// file in place of holding it (deleteReadProblem). If a file is there and still cannot be read, for
+// whatever reason, nobody knows what is in it: without it there is no start. Only one that is
+// missing is made anew, and only one that was read can be damaged. Neither is a reason to wait,
+// and nothing is on Linux, where no program keeps others from reading.
 
 // For all files of one start together, like a deletion (PROFILE_DELETE_WAIT_MAX).
 START_WAIT_MAX :: 3 * time.Second
@@ -31,8 +36,8 @@ when ODIN_TEST {
 StartFileState :: enum u8 {
 	Read,
 	Missing, // It is not there, and only then may a new one be made
-	InUse, // Another program has it open
-	Failed, // For another reason
+	InUse, // It is there, and another program has it open
+	Failed, // It is there, and cannot be read for another reason (cause)
 }
 
 // A start begins: when it takes the profile's lock (profileLockTakeForProcess), which is the first
@@ -53,8 +58,8 @@ startWaitUsed :: proc() -> time.Duration {
 	}
 }
 
-// All of the file at path. data is the caller's, err is for .Failed and .InUse. Without waits one
-// that is in use is .InUse at once.
+// All of the file at path. data is the caller's, cause is for .Failed and .InUse. Without waits one
+// that cannot be read now is that at once.
 startFileRead :: proc(
 	path: string,
 	allocator := context.allocator,
@@ -62,59 +67,93 @@ startFileRead :: proc(
 ) -> (
 	data: []u8,
 	state: StartFileState,
-	err: os.Error,
+	cause: os.Error,
 ) {
 	for {
+		err: os.Error
+		again: bool
 		data, err = os.read_entire_file_from_path(path, allocator)
-		state = startFileState(path, err)
+		state, again, cause = startFileState(path, err)
 		if state == .Read {
 			return
 		}
 		delete(data, allocator)
 		data = nil
-		if state != .InUse || !waits || !startWaitStep() {
+		if !again || !waits || !startWaitStep() {
 			return
 		}
 	}
 }
 
-// Whether another program keeps the file at path to itself; with waits also after waiting for it.
-startFileIsInUse :: proc(path: string, waits := true) -> bool {
-	for {
-		file, err := os.open(path)
-		if err == nil {
-			os.close(file)
-		}
-		if startFileState(path, err) != .InUse {
-			return false
-		}
-		if !waits || !startWaitStep() {
-			return true
-		}
-	}
+// Whether the file at path can be read, as startFileRead says it. It reads all of it: another
+// program can have locked a part, and then the file opens all the same.
+startFileLook :: proc(path: string, waits := true) -> (state: StartFileState, cause: os.Error) {
+	data: []u8
+	data, state, cause = startFileRead(path, context.allocator, waits)
+	common.wipeAndDeleteBytes(&data)
+	return
 }
 
-// What err says, which came of opening or reading the file at path.
+// Why there is no start without the file at path, which is .InUse or .Failed. Without one of either
+// kind .None is. The caller frees it.
+startFileError :: proc(path: string, state: StartFileState, cause: os.Error) -> ConfigError {
+	switch state {
+	case .Read, .Missing:
+		return {}
+	case .InUse:
+		return {kind = .FileInUse, path = strings.clone(path), cause = cause}
+	case .Failed:
+		return {kind = .FileUnread, path = strings.clone(path), cause = cause}
+	}
+	return {}
+}
+
+// What .Failed came of, for the user.
+startFileCauseText :: proc(cause: os.Error) -> string {
+	switch cause {
+	case .Is_Dir:
+		return "it is a folder"
+	case .Not_Exist:
+		return "it is a link to a file that is not there"
+	}
+	return os.error_string(cause)
+}
+
+// What err says, which came of reading the file at path. again: another try may go better.
 @(private = "file")
-startFileState :: proc(path: string, err: os.Error) -> StartFileState {
+startFileState :: proc(
+	path: string,
+	err: os.Error,
+) -> (
+	state: StartFileState,
+	again: bool,
+	cause: os.Error,
+) {
+	problem: DeleteReadProblem
 	when ODIN_TEST {
 		if deleteReadTestHook != nil {
-			if problem, _ := deleteReadTestHook(path); problem != .None {
-				return problem == .InUse ? .InUse : .Failed
-			}
+			problem, again = deleteReadTestHook(path)
 		}
 	}
-	if err == nil {
-		return .Read
+	if problem == .None {
+		if err == nil {
+			return .Read, false, nil
+		}
+		if err == .Not_Exist {
+			// A link to a file that is not there now, on a disk that is not mounted say, is one all
+			// the same: a new file would replace the link.
+			_, linkErr := os.lstat(path, context.temp_allocator)
+			return linkErr == nil ? .Failed : .Missing, false, err
+		}
+		if os.is_dir(path) {
+			return .Failed, false, .Is_Dir // Windows says that it may not be read.
+		}
+		problem, again = deleteReadProblem(path, err)
 	}
-	if err == .Not_Exist {
-		// A link to a file that is not there now, on a disk that is not mounted say, is one all the
-		// same: a new file would replace the link.
-		_, linkErr := os.lstat(path, context.temp_allocator)
-		return linkErr == nil ? .Failed : .Missing
+	if problem == .InUse {
+		return .InUse, again, err
 	}
-	problem, _ := deleteReadProblem(path, err)
-	return problem == .InUse ? .InUse : .Failed
+	return .Failed, again, problem == .NotAllowed ? .Permission_Denied : err
 }
 
 // Waits a little, unless the start has waited long enough.

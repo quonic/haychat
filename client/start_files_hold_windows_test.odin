@@ -1,7 +1,9 @@
 #+build windows
 package client
 
+import "core:os"
 import win "core:sys/windows"
+import "core:testing"
 import "core:thread"
 import "core:time"
 
@@ -37,4 +39,32 @@ startTestRelease :: proc() {
 		win.CloseHandle(held)
 		held = nil
 	}
+}
+
+// Another program has locked the file's bytes and shares the file itself: it opens, and only
+// reading it fails.
+@(test)
+testALockedPartIsInUse :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc449_locked_part")
+	defer configTestRemovePathIfExists(root)
+	path := keyBackupTestJoin(root, "store")
+	assert(os.write_entire_file(path, "content") == nil, "expected a file")
+	share :: win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE
+	wide := win.utf8_to_wstring(path, context.temp_allocator)
+	access :: win.GENERIC_READ | win.GENERIC_WRITE
+	handle := win.CreateFileW(wide, access, share, nil, win.OPEN_EXISTING, 0, nil)
+	assert(handle != win.INVALID_HANDLE_VALUE, "expected the file open")
+	overlapped: win.OVERLAPPED
+	locked := win.LockFileEx(handle, win.LOCKFILE_EXCLUSIVE_LOCK, 0, 7, 0, &overlapped)
+	assert(bool(locked), "expected the bytes locked")
+	file, openErr := os.open(path)
+	testing.expect(t, openErr == nil, "expected it to open")
+	os.close(file)
+	startWaitBegin(START_WAIT_MAX - 200 * time.Millisecond)
+	state, _ := startFileLook(path)
+	testing.expect_value(t, state, StartFileState.InUse)
+	testing.expect(t, startWaitUsed() > START_WAIT_MAX, "expected it waited for")
+	win.CloseHandle(handle)
+	state, _ = startFileLook(path)
+	testing.expect_value(t, state, StartFileState.Read)
 }
