@@ -196,7 +196,9 @@ HeardTest_packet :: proc(test: ^HeardTest, at: i64, serverID := SERVER_A) {
 @(private = "file")
 HeardTest_heardOnDisk :: proc(test: ^HeardTest) -> i64 {
 	store := &State_e2eeServer(&test.state, SERVER_A).store
-	read := keyStoreLoad(strings.clone(store.path), store.serverPublicKey)
+	data, err := os.read_entire_file_from_path(store.path, context.temp_allocator)
+	assert(err == nil, "expected the key store")
+	read := keyStoreParse(data, store.serverPublicKey)
 	defer KeyStore_deinit(&read)
 	pin, _ := KeyStore_pin(&read, BOB)
 	return pin.heardAt
