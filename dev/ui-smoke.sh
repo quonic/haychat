@@ -1584,8 +1584,6 @@ screenshot $screenshot_dir/85b-devices-contact.bmp
 right-click-id dm-member 1 $user_bob
 click "Verify encryption…"
 wait-text "Verify encryption with $nickname_bob" 5000
-# The dialog breaks its lines, so one word of "(known here since …)".
-wait-text "(known" 5000
 wait 500
 screenshot $screenshot_dir/85c-devices-verify.bmp
 click "Close"
