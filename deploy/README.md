@@ -995,7 +995,8 @@ contains the decoding half of libwebp 1.6.0 from its pinned, checksummed source 
 when the program imports anything but `KERNEL32.dll` and `ntdll.dll`, because in its lock-down
 Windows would not start it (`bcrypt.dll`, which Odin's library brings, is loaded on demand, which
 never happens). CI does not run it: before a release run `dev/windows-picture-check.sh`
-([docs/windows-vm.md](../docs/windows-vm.md#pictures)). The cross-built
+([docs/windows-vm.md](../docs/windows-vm.md#pictures)) and, for the client itself,
+`dev/windows-client-check.sh` ([docs/windows-vm.md](../docs/windows-vm.md#the-clients-tests)). The cross-built
 client was tested on Windows Server 2025 in a virtual machine
 ([docs/windows-vm.md](../docs/windows-vm.md)), window, voice and screen sharing included; the
 results are with the checklists in [docs/voice-manual-test.md](../docs/voice-manual-test.md) and

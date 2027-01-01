@@ -214,6 +214,42 @@ Start it again after the VM restarts. All clients in the VM share the server's v
 so the per-address limits ([server-configuration.md](server-configuration.md)) apply to them
 together.
 
+### The Client's Tests
+
+CI only builds the client's tests for Windows. **Before a release, and after a change to how the
+client handles its files, run them all in the VM** (five minutes together). It needs the Windows client with its libraries, an unpacked release archive or what
+`./build.sh windows` makes:
+
+```sh
+dev/windows-vm.sh start
+dev/windows-client-check.sh build/windows
+dev/windows-vm.sh stop && dev/windows-vm.sh revert
+```
+
+It builds the test program, copies both into the VM and runs there as `tester`:
+
+- **All the tests** of `client`. They must end with "All tests were successful." A test of something
+  that Windows does not have says "skipped" and why. Some tests measure time, so give the host no
+  other work meanwhile.
+- **The real client on made-up profiles** (`dev/windows-vm/profile-cases.ps1`): deleting everything
+  with links, long names, held files and missing rights, and starts while another program has a file
+  open. The last line must be "0 failed".
+
+`HAYCHAT_CLIENT_CHECK=tests` or `=profiles` runs one of the two. Where the host's `odin` is not the
+pinned one, build the test program in the dev image (`podman images` lists its tag) and give it as
+the second argument. The image needs the folder that `deploy/windows-sdk-root.sh` prints, here
+mounted at `/sdk`:
+
+```sh
+mkdir -p build/out
+podman run --rm --init --security-opt label=disable -v "$PWD:/src" -w /src \
+	-v "$(deploy/windows-sdk-root.sh):/sdk:ro" localhost/haychat-dev:TAG \
+	odin build client -build-mode:test -target:windows_amd64 -linker:lld -windows-sdk-root:/sdk \
+	-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_FANCY=false \
+	-out:build/out/client-tests.exe
+dev/windows-client-check.sh build/windows build/out/client-tests.exe
+```
+
 ### Test Programs and Benches
 
 `odin test` on the host can only build for Windows. Build the test program with the Windows SDK
