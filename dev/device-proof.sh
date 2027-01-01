@@ -95,6 +95,10 @@ set -euo pipefail
 #                it reads the messages that it had and none from after that (kept-messages). It
 #                deletes everything that HayChat had there (delete-everything), but not her key
 #                backup, a file of hers in the folder, or what a link in it leads to (12.2).
+#  22. dated:    somebody adds a computer to tina's account and dates it a hundred days back. uwe's
+#                conversation with her has the line where his computer heard of it, with that date,
+#                and has it there after a restart. What she adds while his computer is off has the
+#                date that it was added on, and only "added" (5.6, #442).
 #
 # dev/live-proof.sh --devices (and --all) runs it. Its server is its own, on a fresh database that
 # it creates and drops: it needs a role that may create databases and a free UDP port
@@ -204,8 +208,8 @@ self_id() {
 }
 
 # peer_of CLIENT: the other account. alice's clients begin with a, bob's with b, erin's with e,
-# frank's with f, ida's with i, june's with j, kate's with k, leon's with l, rosa's with r and
-# sven's with s.
+# frank's with f, ida's with i, june's with j, kate's with k, leon's with l, rosa's with r, sven's
+# with s, tina's with t and uwe's with u.
 peer_of() {
 	case $1 in
 	b*) echo "$alice_id" ;;
@@ -217,6 +221,8 @@ peer_of() {
 	l*) echo "$kate_id" ;;
 	r*) echo "$sven_id" ;;
 	s*) echo "$rosa_id" ;;
+	t*) echo "$uwe_id" ;;
+	u*) echo "$tina_id" ;;
 	*) echo "$bob_id" ;;
 	esac
 }
@@ -1840,6 +1846,52 @@ left=$(cd "$profile_dir" && find . ! -type d | sort | tr '\n' ' ')
 say r2 dm "after the deletion $run_tag" s1
 not_printed "$passphrase"
 for name in r2 s1; do
+	stop_client "$name"
+done
+
+# shows CLIENT LINES DEVICES: CLIENT's conversation has these lines, in JSON, and the dialog that
+# compares keys says DEVICES, a pattern.
+shows() {
+	history "$1" dm
+	expect_ok "$1" dm-lines "$(peer_of "$1")"
+	[[ "$last_result" == *"\"lines\":[$2],"* ]] || fail "$1 should show $2: $last_result"
+	[[ "$last_result" =~ \"devices\":\"$3\"\}$ ]] || fail "$1 should say $3: $last_result"
+}
+
+echo "==> [devices] dated: a computer with an old date is shown where it was heard of"
+tina="dvt-$run_tag"
+uwe="dvu-$run_tag"
+start_device t1 "$tina"
+start_device u1 "$uwe"
+tina_id=$(self_id t1)
+uwe_id=$(self_id u1)
+expect_ok t1 user-keys "$uwe_id"
+expect_ok u1 user-keys "$tina_id"
+say t1 dm "one $run_tag" u1
+shows u1 "\"one $run_tag\"" "1 device: since [0-9-]{10}"
+sleep 1.1 # A line goes before a message of the same second.
+dated=$(($(date +%s) - 100 * 86400))
+expect_ok t1 device-add-dated "$dated" "$work_dir/profile-t2/haychat"
+device_key[t2]=$(field "$last_result" key)
+knows u1 "$tina_id" 2 0
+dated=$(date -u -d "@$dated" +%F)
+seen="\"one $run_tag\",\"* $tina added a device, dated $dated.\""
+known="since $dated \\(known here since [0-9-]{10}\\)"
+shows u1 "$seen" "2 devices: $known, since [0-9-]{10}"
+sleep 1.1
+say u1 dm "two $run_tag" t1
+seen+=",\"two $run_tag\""
+shows u1 "$seen" "2 devices: $known, since [0-9-]{10}"
+stop_client u1
+add_device t1 t3
+listed t3
+sleep 1.1
+expect_ok t1 dm "$uwe_id" "three $run_tag"
+start_device u1b "$uwe" u1
+knows u1b "$tina_id" 3 0
+seen+=",\"* $tina added a device.\",\"three $run_tag\""
+shows u1b "$seen" "3 devices: $known, since [0-9-]{10}, since [0-9-]{10}"
+for name in t1 u1b; do
 	stop_client "$name"
 done
 stop_device_server

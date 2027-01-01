@@ -16,17 +16,18 @@ import "core:strings"
 // atomically (writeFileAtomically). The fingerprint is the server's pinned key's, so a server
 // whose key changed and was trusted again gets a fresh store and its users are pinned again.
 //
-// Format 14, JSON (format 1 is the same without direct_conversations, rooms and room_chains
+// Format 15, JSON (format 1 is the same without direct_conversations, rooms and room_chains
 // entries, format 2 without rooms and room_chains, format 3 without room_chains, format 4
 // without ML-KEM keys, format 5 without cache_files, format 6 without devices, sign_in_number and
 // signed_in_name, format 7 without sync and what cache_files says of cursors, format 8 without the
 // device_key of room_chains, format 9 without restored_from, format 10 without key_changed and
 // told_by, format 11 without account_key_successor, format 12 without lost_devices, taken_back and
-// lost_answers, and format 13 without names; an older file loads as is and is written back as
-// format 14, which an older build reads only read-only, so it never drops what it does not know):
+// lost_answers, format 13 without names, and format 14 without heard_at and heard_late; an older
+// file loads as is and is written back as format 15, which an older build reads only read-only, so
+// it never drops what it does not know):
 //
 //   {
-//     "format": 14,
+//     "format": 15,
 //     "server_public_key": "<hex identity key of the server>",
 //     "sign_in_number": 12, "signed_in_name": "alice",
 //     "users": [{"user_id": 2, "identity_public_key": "<hex>", "verified": false,
@@ -39,7 +40,8 @@ import "core:strings"
 //                "account_key_successor": "<hex>",
 //                "older_device_lists": "<hex, 16 bytes for each name>",
 //                "awaited_device_lists": [{"name": "<hex 16>", "device_key": "<hex>"}],
-//                "key_changed": true,
+//                "key_changed": true, "heard_at": 1731600000,
+//                "heard_late": [{"device_key": "<hex>", "heard_at": 1731600000}],
 //                "told_by": [{"device_key": "<hex>", "vouched_at": 1731600000,
 //                             "verified_at": 1731600000, "via": "<hex, 32 bytes each>"}]}],
 //     "rooms": [{"room_id": 5, "log_version": 3, "log_head_hash": "<hex SHA-256>"}],
@@ -118,6 +120,10 @@ import "core:strings"
 // key_changed is there when the user accepted this account key here in place of another one. A
 // user with told_by may have nothing else: the server has not been asked for the keys yet.
 //
+// heard_at (#442, keystore_pin_heard.odin) is when the server last said all that it knows of the
+// account, and heard_late when this computer heard of devices that are dated from before that. An
+// older file has neither: whoever has bundles there was heard of in full at first_seen at least.
+//
 // The other fields of a user are there once the account has a device list (protocol 50, #86,
 // docs/plan/2026-12-24-multi-device.md 5.6). devices are the merged devices as they are, which are
 // never made again from the lists: that could lose a removal. device_lists are the lists kept in
@@ -145,7 +151,7 @@ import "core:strings"
 //
 // The GUI and the headless harness both write it (State.keyStoreDir); tests keep it in memory.
 
-KEY_STORE_FORMAT :: 14
+KEY_STORE_FORMAT :: 15
 KEY_STORE_DIR_NAME :: "keys"
 
 // The file's shape. Strings are hex; every value is owned while it is decoded.
@@ -165,6 +171,9 @@ KeyStoreFileUser :: struct {
 	// Format 11.
 	key_changed:               Maybe(bool) `json:"key_changed,omitempty"`,
 	told_by:                   [dynamic]KeyStoreFileSource `json:"told_by,omitempty"`,
+	// Format 15.
+	heard_at:                  Maybe(i64) `json:"heard_at,omitempty"`,
+	heard_late:                [dynamic]KeyStoreFileHeardLate `json:"heard_late,omitempty"`,
 	// Up to format 6, where an account had one bundle: read, and never written.
 	encryption_public_key:     string `json:"encryption_public_key,omitempty"`,
 	encryption_key_created_at: Maybe(u64) `json:"encryption_key_created_at,omitempty"`,
@@ -186,6 +195,11 @@ KeyStoreFileBundle :: struct {
 KeyStoreFileAwaited :: struct {
 	name:       string,
 	device_key: string,
+}
+
+KeyStoreFileHeardLate :: struct {
+	device_key: string,
+	heard_at:   i64,
 }
 
 // An encrypted room's verified member log head (format 3). log_head_hash is hex.
@@ -390,6 +404,10 @@ KeyStoreFileUser_deinit :: proc(user: ^KeyStoreFileUser) {
 		delete(source.via)
 	}
 	delete(user.told_by)
+	for late in user.heard_late {
+		delete(late.device_key)
+	}
+	delete(user.heard_late)
 	delete(user.encryption_public_key)
 	delete(user.kem_public_key_sha256)
 }
@@ -764,6 +782,9 @@ keyStoreParse :: proc(data: []u8, serverPublicKey: common.IdentityPublicKeyBytes
 			KeyStore_refuseWrites(&store, "the key store file has an invalid user entry")
 			continue
 		}
+		if file.format < 15 && len(pin.bundles) > 0 {
+			pin.heardAt = pin.firstSeen
+		}
 		append(&store.pins, pin)
 	}
 	for room in file.rooms {
@@ -962,6 +983,17 @@ keyPinFromFile :: proc(user: KeyStoreFileUser) -> (pin: KeyPin, ok: bool) {
 			return pin, false
 		}
 		append(&pin.sources, source)
+	}
+	pin.heardAt = user.heard_at.? or_else 0
+	for fileLate in user.heard_late {
+		late := KeyPinHeardLate {
+			heardAt = fileLate.heard_at,
+		}
+		common.decodeHexIntoBuffer(fileLate.device_key, late.deviceKey[:]) or_return
+		if late.heardAt <= 0 || len(pin.heardLate) >= common.DEVICES_EVER_MAX {
+			return pin, false
+		}
+		append(&pin.heardLate, late)
 	}
 	// A pin without a bundle has a device list: the account has a new device key and no bundle by
 	// it yet. Or another device of this account knew the account key, and that is all so far.
@@ -1304,6 +1336,19 @@ keyPinToFile :: proc(pin: KeyPin) -> KeyStoreFileUser {
 	}
 	for source in pin.sources {
 		append(&user.told_by, keyPinSourceToFile(source))
+	}
+	if pin.heardAt != 0 {
+		user.heard_at = pin.heardAt
+	}
+	for pinLate in pin.heardLate {
+		late := pinLate
+		append(
+			&user.heard_late,
+			KeyStoreFileHeardLate {
+				device_key = common.encodeBytesToHex(late.deviceKey[:]),
+				heard_at = late.heardAt,
+			},
+		)
 	}
 	return user
 }

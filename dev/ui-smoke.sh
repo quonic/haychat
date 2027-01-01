@@ -1565,8 +1565,11 @@ wait-text "$dm_message" 5000
 quit
 EOF
 
-# alice's own computer after that: another one was added, and bob has added one as well.
+# alice's own computer after that: another one was added, and bob's account has one more as well,
+# which is dated from long before alice's computer knew him (#442).
 devices_script="$work_dir/devices.uis"
+bob_dated=$(($(date +%s) - 100 * 86400))
+bob_dated_day=$(date -u -d "@$bob_dated" +%F)
 cat >"$devices_script" <<EOF
 wait-text "# general" 15000
 wait-text "A device was added to your account." 15000
@@ -1576,11 +1579,13 @@ click-id device-notice 7
 wait-gone "A device was added to your account." 5000
 wait-id 15000 dm-conversation 1 $user_bob
 click-id dm-conversation 1 $user_bob
-wait-text "$nickname_bob added a device." 15000
+wait-text "$nickname_bob added a device, dated $bob_dated_day." 15000
 screenshot $screenshot_dir/85b-devices-contact.bmp
 right-click-id dm-member 1 $user_bob
 click "Verify encryption…"
 wait-text "Verify encryption with $nickname_bob" 5000
+# The dialog breaks its lines, so one word of "(known here since …)".
+wait-text "(known" 5000
 wait 500
 screenshot $screenshot_dir/85c-devices-verify.bmp
 click "Close"
@@ -2320,7 +2325,7 @@ compgen -G "$work_dir/profile-alice/haychat/cache/*/*.hcmsgs" >/dev/null ||
 	fail "[storage] alice's window kept no messages"
 
 echo "==> [ui] alice's computer hears of the restored one and of bob's, and removes that (#86)"
-expect_ok bob device-add "$work_dir/profile-bob-laptop/haychat"
+expect_ok bob device-add-dated "$bob_dated" "$work_dir/profile-bob-laptop/haychat"
 computer_window devices "$devices_script" alice
 [[ $(alice_devices "removed_at > 0") == 2 && $(alice_devices "removed_at = 0") == 2 ]] ||
 	fail "[devices] the restored computer is not removed"

@@ -107,6 +107,37 @@ testAServerCannotChangeWhatComputersSay :: proc(t: ^testing.T) {
 	assert(OwnTestComputer_pin(&net, first, .A, 12) != nil, "expected the whole one taken")
 }
 
+// Another computer of the account tells of a device of Bob's that he dated long ago. To the laptop,
+// which knew him without it, that is new, and the phone, which did not know him, has nothing new
+// (#442). Each goes by what it knew itself.
+@(test)
+testAToldDeviceIsNewOnlyToWhoKnewTheContact :: proc(t: ^testing.T) {
+	net: OwnTestNet
+	OwnTestNet_begin(t, &net)
+	defer OwnTestNet_end(&net)
+	desktop := OwnTestNet_add(&net, "desktop")
+	laptop := OwnTestNet_add(&net, "laptop")
+	phone := OwnTestNet_add(&net, "phone")
+	OwnTestNet_run(&net, 60_000)
+	bob := ownTestContact(OWN_TEST_BOB)
+	OwnTestComputer_meet(&net, laptop, .A, bob)
+	now := e2eeNowUnix()
+	tablet := TestDeviceAccount_add(&bob, 2_000)
+	item := ownTestContactItem(contactOf(&net, bob), TestDeviceAccount_list(bob, 2_000))
+	letter := OwnTestNet_say(&net, desktop, .A, {item})
+	hand(&net, laptop, letter)
+	hand(&net, phone, letter)
+	knew, met := pinBob(&net, laptop), pinBob(&net, phone)
+	assert(
+		knew != nil && KeyPin_heardLateAt(knew^, tablet.key) >= now,
+		fmt.tprintf("expected the laptop to hear of it now, got %v", knew),
+	)
+	assert(
+		met != nil && len(met.known.devices) == 2 && len(met.heardLate) == 0,
+		fmt.tprintf("expected nothing new for the phone, got %v", met),
+	)
+}
+
 // A message that was made for another server does not count on this one, and one that says that it
 // is by another device neither.
 @(test)

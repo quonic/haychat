@@ -20,9 +20,9 @@ testHeadlessDeviceAddWritesAnotherComputer :: proc(t: ^testing.T) {
 	defer State_deinit(&desktop)
 
 	dir := fmt.tprintf("%s/second", root)
-	key, failure := State_writeCopyAsDevice(&desktop, dir)
+	key, failure := State_writeCopyAsDevice(&desktop, dir, deviceNow())
 	assert(failure == "", failure)
-	_, failure = State_writeCopyAsDevice(&desktop, dir)
+	_, failure = State_writeCopyAsDevice(&desktop, dir, deviceNow())
 	assert(failure != "", "expected a directory that is there to be left alone")
 	config, found, err := readConfigFile(fmt.tprintf("%s/config.json", dir))
 	defer Config_deinit(&config)

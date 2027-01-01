@@ -79,7 +79,7 @@ testKeyPinFollowsTheDevicesOfAnAccount :: proc(t: ^testing.T) {
 
 	alone := testBundleOf(bob, bob.first, serverKey, 2_000)
 	answer := KeyPin_takeKeys(&pin, serverKey, {alone}, nil, true)
-	expectAnswer("the first bundle", answer, {changed = true})
+	expectAnswer("the first bundle", answer, {changed = true, heard = true})
 	expectSealingTo("the first bundle", &pin, alone)
 	answer = KeyPin_takeKeys(&pin, serverKey, {alone}, nil, true)
 	expectAnswer("the same again", answer, {})
@@ -159,7 +159,7 @@ testKeyPinRefusesOlderKeysOfEveryDevice :: proc(t: ^testing.T) {
 	ofPhone := testBundleOf(bob, phone, serverKey, 9_000, list)
 	computer := testBundleOf(bob, bob.first, serverKey, 5_000, list)
 	answer := KeyPin_takeKeys(&pin, serverKey, {ofPhone, computer}, {list}, true)
-	expectAnswer("both devices", answer, {learned = true, changed = true})
+	expectAnswer("both devices", answer, {learned = true, changed = true, heard = true})
 
 	for createdAt in ([2]u64{4_999, 5_000}) {
 		older := testBundleOf(bob, bob.first, serverKey, createdAt, list)
@@ -321,7 +321,7 @@ testKeyPinIgnoresTheListsOfAVersion2Bundle :: proc(t: ^testing.T) {
 	pin := KeyPin_init(2, TestDeviceAccount_key(bob))
 	defer KeyPin_deinit(&pin)
 	answer := KeyPin_takeKeys(&pin, serverKey, {bundle}, nil, true)
-	expectAnswer("a version 2 bundle", answer, {changed = true})
+	expectAnswer("a version 2 bundle", answer, {changed = true, heard = true})
 	expectSealingTo("a version 2 bundle", &pin, bundle)
 	// Without the ML-KEM key, as pinned before protocol 39, no digest says that nothing is new.
 	digestOf :: proc(pin: KeyPin) -> common.UserKeyDigest {
@@ -657,7 +657,7 @@ testKeyStoreReadsTheOldFormats :: proc(t: ^testing.T) {
 		)
 		answer := KeyPin_takeKeys(pin, serverKey, {bundle}, nil, true)
 		// Formats up to 4 lack the ML-KEM key, so the bundle that has it must be newer.
-		expected := format >= 5 ? KeyPinAnswer{} : KeyPinAnswer{refused = true}
+		expected := format >= 5 ? KeyPinAnswer{heard = true} : KeyPinAnswer{refused = true}
 		expectAnswer(fmt.tprintf("format %d's bundle", format), answer, expected)
 	}
 }

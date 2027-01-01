@@ -499,6 +499,9 @@ State_e2eeConnectionReset :: proc(state: ^State, serverID: int) {
 		user.listsFetching = false
 		clear(&user.unknownSigners)
 	}
+	for &pin in e2ee.store.pins {
+		pin.isCurrent = false
+	}
 	e2ee.listUploadUserID = 0
 	e2ee.listUploadDueMS = 0
 }
@@ -765,6 +768,7 @@ State_e2eeReceiveKeyDigests :: proc(
 	}
 	fetch := make([dynamic]int, 0, 4)
 	defer delete(fetch)
+	heard := false
 	for ids in ([2][]int{missingUserIDs, outdatedUserIDs}) {
 		for userID in ids {
 			if user, found := ServerE2EEState_findUser(e2ee, userID); found {
@@ -784,6 +788,7 @@ State_e2eeReceiveKeyDigests :: proc(
 		matches := KeyPin_matchesDigest(pin^, digest)
 		if matches {
 			KeyPin_allServed(pin)
+			heard |= KeyPin_heardWhole(pin)
 		}
 		if matches &&
 		   KeyPin_sealingBundle(pin) != nil &&
@@ -800,6 +805,9 @@ State_e2eeReceiveKeyDigests :: proc(
 	}
 	State_e2eeMarkWithoutBundle(state, serverID, e2ee, missingUserIDs, outdatedUserIDs, &fetch)
 	State_e2eeKeysAnswered(state, e2ee)
+	if heard && e2ee.store.writable {
+		e2ee.saveDue = true
+	}
 	if len(fetch) > 0 {
 		State_e2eeRequestUserKeys(state, serverID, fetch[:])
 	}
@@ -1182,6 +1190,7 @@ State_e2eeTrustNewKey :: proc(state: ^State, serverID, userID: int, verified := 
 	user.offered.verified = verified
 	user.offered.firstSeen = e2eeNowUnix()
 	user.offered.keyChanged = true
+	user.offered.isCurrent = false // The offer may be from an earlier session
 	KeyStore_setPin(&e2ee.store, user.offered)
 	KeyStore_settleTakenBack(&e2ee.store)
 	user.offered = {}
