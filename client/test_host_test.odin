@@ -1,5 +1,6 @@
 package client
 
+import "core:log"
 import "core:os"
 import "core:testing"
 import _ "testhost"
@@ -8,6 +9,10 @@ import "vendor:sdl3"
 // A hint that a test resets must not bring the real microphone back, whatever the shell had.
 @(test)
 testTheTestsAreAwayFromTheHost :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		log.warn("skipped: only on Linux does testhost take the session away from the tests")
+		return
+	}
 	testHoldLock(t, &voiceDeviceTestMutex)
 	_ = sdl3.ResetHint(sdl3.HINT_AUDIO_DRIVER)
 	testing.expect_value(t, sdl3.GetHint(sdl3.HINT_AUDIO_DRIVER), "disk")

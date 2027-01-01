@@ -111,6 +111,29 @@ PassphraseTest_confirm :: proc(t: ^testing.T, state: ^State, loc := #caller_loca
 	}
 }
 
+// Copies a profile that a client is on. The lock file is empty, and Windows lets nobody read it
+// meanwhile, so the copy gets another empty one.
+@(private = "file")
+accountTestCopyProfile :: proc(to, from: string) {
+	assert(os.make_directory(to) == nil, "expected the copy's folder made")
+	infos, err := os.read_all_directory_by_path(from, context.temp_allocator)
+	assert(err == nil, "expected the folder read")
+	for info in infos {
+		target := keyBackupTestJoin(to, info.name)
+		copyErr: os.Error
+		switch {
+		case info.name == PROFILE_LOCK_FILE_NAME:
+			assert(info.size == 0, "expected the lock file empty")
+			copyErr = os.write_entire_file(target, "")
+		case info.type == .Directory:
+			copyErr = os.copy_directory_all(target, info.fullpath)
+		case:
+			copyErr = os.copy_file(target, info.fullpath)
+		}
+		assert(copyErr == nil, fmt.tprintf("expected %s copied, got %v", info.name, copyErr))
+	}
+}
+
 // Files under dir that have needle in them, temporary.
 accountTestFilesWith :: proc(dir: string, needles: ..[]u8) -> [dynamic]string {
 	found := make([dynamic]string, context.temp_allocator)
@@ -119,6 +142,10 @@ accountTestFilesWith :: proc(dir: string, needles: ..[]u8) -> [dynamic]string {
 	for info in infos {
 		if info.type == .Directory {
 			append(&found, ..accountTestFilesWith(info.fullpath, ..needles)[:])
+			continue
+		}
+		if info.name == PROFILE_LOCK_FILE_NAME && info.size == 0 {
+			// Windows lets nobody read it while a client is on the profile.
 			continue
 		}
 		data := keyBackupTestReadFile(info.fullpath)
@@ -596,7 +623,7 @@ testAnOldCopyComesBack :: proc(t: ^testing.T) {
 	PassphraseTest_init(t, &test, "hc86_lock_old_copy")
 	defer PassphraseTest_deinit(&test)
 	old := keyBackupTestJoin(test.root, "old copy")
-	assert(os.copy_directory_all(old, test.dir) == nil, "expected the folder copied")
+	accountTestCopyProfile(old, test.dir)
 	key := accountTestKey(test.state.config)
 	PassphraseTest_lock(&test)
 	original, _ := Config_deviceKey(test.state.config)

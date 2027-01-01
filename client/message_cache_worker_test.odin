@@ -274,7 +274,8 @@ testMessageCacheWorkerWritesKeyStoresFirst :: proc(t: ^testing.T) {
 	MessageCacheWorker_pump(test.worker, true)
 	names := make([dynamic]string, context.temp_allocator)
 	for path in cacheWorkerTestFlushed {
-		append(&names, path[len(test.root) + 1:][:6])
+		name, _ := strings.replace_all(path[len(test.root) + 1:][:6], "\\", "/", context.temp_allocator)
+		append(&names, name)
 	}
 	expected := []string {
 		"keys/f",
@@ -354,6 +355,8 @@ testMessageCacheWorkerDeletesOldCopies :: proc(t: ^testing.T) {
 		info, statErr := os.stat(storageKeyPath, context.temp_allocator)
 		testing.expect_value(t, statErr, nil)
 		testing.expect_value(t, info.mode, os.perm(0o600))
+	} else {
+		MessageCacheWorker_pump(test.worker, true)
 	}
 	testing.expect_value(t, MessageCacheIndex_counts(conversation.index).messages, 1)
 	// A damaged one is moved aside, and its week begins then.
