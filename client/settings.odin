@@ -529,6 +529,12 @@ State_reconfigureNetwork :: proc(state: ^State, renameServerID := 0) {
 			State_e2eeServer(state, server.id).renameAsked = true
 		}
 	}
+	// A removed server's session ends here. Its key store stays on the disk.
+	for &connection in state.serverConnections {
+		if _, ok := State_serverConfig(state, connection.serverID); !ok {
+			State_e2eeHeardUntil(state, connection.serverID)
+		}
+	}
 	// Whatever was not moved belongs to a removed or changed server; this closes it.
 	ClientTransportCatalog_deinit(&previous)
 	state.serverTransports = rebuilt

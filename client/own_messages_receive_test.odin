@@ -138,6 +138,38 @@ testAToldDeviceIsNewOnlyToWhoKnewTheContact :: proc(t: ^testing.T) {
 	)
 }
 
+// After a sleep one server can be back before the end of the other one's session is noticed. Then a
+// letter that it carries tells of a device that the contact added meanwhile, which is not late.
+@(test)
+testAnotherComputerTellsBeforeTheEndOfASessionIsNoticed :: proc(t: ^testing.T) {
+	net: OwnTestNet
+	OwnTestNet_begin(t, &net)
+	defer OwnTestNet_end(&net)
+	desktop := OwnTestNet_add(&net, "desktop", {.A, .B})
+	laptop := OwnTestNet_add(&net, "laptop", {.A, .B})
+	OwnTestNet_run(&net, 60_000)
+	bob := ownTestContact(OWN_TEST_BOB)
+	OwnTestComputer_meet(&net, laptop, .A, bob)
+	DAY :: i64(24 * 60 * 60)
+	now := e2eeNowUnix()
+	pin := pinBob(&net, laptop)
+	assert(pin.isCurrent, "expected the session with the contact's server to last")
+	pin.heardAt = now - 6 * DAY
+	for &transport in laptop.state.serverTransports {
+		transport.heardAt = now - 5 * DAY
+	}
+	// One in the sleep, and one that is dated into the session before it.
+	tablet := TestDeviceAccount_add(&bob, u64(now - 4 * DAY))
+	dated := TestDeviceAccount_add(&bob, u64(now - 5 * DAY - 60))
+	list := TestDeviceAccount_list(bob, u64(now - 4 * DAY))
+	item := ownTestContactItem(contactOf(&net, bob), list)
+	hand(&net, laptop, OwnTestNet_say(&net, desktop, .B, {item}))
+	pin = pinBob(&net, laptop)
+	testing.expect_value(t, len(pin.known.devices), 3)
+	testing.expect_value(t, KeyPin_heardLateAt(pin^, tablet.key), 0)
+	testing.expect(t, KeyPin_heardLateAt(pin^, dated.key) >= now, "expected the other one late")
+}
+
 // A message that was made for another server does not count on this one, and one that says that it
 // is by another device neither.
 @(test)

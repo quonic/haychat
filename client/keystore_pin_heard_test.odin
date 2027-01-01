@@ -196,9 +196,14 @@ HeardTest_packet :: proc(test: ^HeardTest, at: i64, serverID := SERVER_A) {
 @(private = "file")
 HeardTest_heardOnDisk :: proc(test: ^HeardTest) -> i64 {
 	store := &State_e2eeServer(&test.state, SERVER_A).store
-	data, err := os.read_entire_file_from_path(store.path, context.temp_allocator)
+	return heardInFile(store.path, store.serverPublicKey)
+}
+
+@(private = "file")
+heardInFile :: proc(path: string, serverKey: common.IdentityPublicKeyBytes) -> i64 {
+	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
 	assert(err == nil, "expected the key store")
-	read := keyStoreParse(data, store.serverPublicKey)
+	read := keyStoreParse(data, serverKey)
 	defer KeyStore_deinit(&read)
 	pin, _ := KeyStore_pin(&read, BOB)
 	return pin.heardAt
@@ -527,6 +532,44 @@ testNothingIsLeftToWriteWhenEverySessionEnds :: proc(t: ^testing.T) {
 	State_disconnectAll(&test.state)
 	testing.expect_value(t, HeardTest_heardOnDisk(&test), test.now - 60)
 	testing.expect(t, !State_e2eeServer(&test.state, SERVER_A).saveDue, "expected it written")
+}
+
+// The user removes the server while its session lasts. The key store stays, for when it comes back.
+@(test)
+testARemovedServersSessionEndsInItsKeyStore :: proc(t: ^testing.T) {
+	test: HeardTest
+	HeardTest_init(&test, "hc442_removed")
+	defer HeardTest_deinit(&test)
+	defer free_all(context.temp_allocator)
+	HeardTest_answer(&test)
+	HeardTest_pin(&test).heardAt = test.now - 5 * DAY
+	HeardTest_packet(&test, test.now - 60)
+	store := State_e2eeServer(&test.state, SERVER_A).store
+	path := strings.clone(store.path, context.temp_allocator)
+	Server_deinit(&test.state.config.servers[0])
+	ordered_remove(&test.state.config.servers, 0)
+	State_reconfigureNetwork(&test.state)
+	assert(State_e2eeServerIndex(test.state, SERVER_A) < 0, "expected the server gone")
+	testing.expect_value(t, heardInFile(path, store.serverPublicKey), test.now - 60)
+}
+
+// The server is connected and has not said everything yet: its packets say nothing of what Bob
+// added while this computer was away.
+@(test)
+testPacketsBeforeTheWholeAnswerMoveNothing :: proc(t: ^testing.T) {
+	test: HeardTest
+	HeardTest_init(&test, "hc442_unsaid")
+	defer HeardTest_deinit(&test)
+	defer free_all(context.temp_allocator)
+	HeardTest_answer(&test)
+	HeardTest_away(&test, 14)
+	HeardTest_packet(&test, test.now - DAY)
+	State_e2eeHeardUntil(&test.state, SERVER_A)
+	tablet := HeardTest_add(&test, test.now - 7 * DAY)
+	HeardTest_answer(&test)
+	testing.expect_value(t, KeyPin_heardLateAt(HeardTest_pin(&test)^, tablet.key), 0)
+	said := "* Bob added a device."
+	expectTranscript(t, &test, "away", "message 11", "message 12", said, "message 13")
 }
 
 // Nobody writes a time from before 1970, so a file with one is not trusted.

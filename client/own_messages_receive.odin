@@ -588,7 +588,10 @@ State_receiveOwnContact :: proc(
 	if pin.known.accountKey != contact.accountKey {
 		return // never replaced
 	}
-	answer := KeyPin_takeKeys(pin, e2ee.store.serverPublicKey, nil, lists[:], false)
+	// The letter can have come over another server.
+	State_e2eeHeardUntil(state, e2ee.serverID)
+	serverKey := e2ee.store.serverPublicKey
+	answer := KeyPin_takeKeys(pin, serverKey, nil, lists[:], false, fromElsewhere = true)
 	heard :=
 		!isTakenBack && KeyPin_hear(pin, contact, from.deviceKey, ownDevice, from.saidAt, now)
 	if heard {

@@ -318,13 +318,15 @@ KeyPinAnswer :: struct {
 // Takes in what a server says about the pin's account: bundles, whose identityPublicKey has to be
 // the pinned account key, and device lists. complete says that these are all the bundles that the
 // server has of the account, so the ML-KEM key of any other device is not used until the server has
-// its bundle again.
+// its bundle again. fromElsewhere says that the lists are not from the pin's own server, which can
+// have ended its session before: then heardAt counts, as in KeyPin_learnFrom.
 KeyPin_takeKeys :: proc(
 	pin: ^KeyPin,
 	serverKey: common.IdentityPublicKeyBytes,
 	bundles: []common.UserKeyBundle,
 	lists: [][]u8,
 	complete: bool,
+	fromElsewhere := false,
 ) -> (
 	answer: KeyPinAnswer,
 ) {
@@ -342,7 +344,8 @@ KeyPin_takeKeys :: proc(
 		answer.learned ||= isNew
 	}
 	if answer.learned {
-		KeyPin_noteHeardLate(pin, devicesBefore, pin.isCurrent ? e2eeNowUnix() : pin.heardAt)
+		isLive := pin.isCurrent && !fromElsewhere
+		KeyPin_noteHeardLate(pin, devicesBefore, isLive ? e2eeNowUnix() : pin.heardAt)
 	}
 	served := make([dynamic]common.DevicePublicKeyBytes, 0, len(bundles), context.temp_allocator)
 	for &bundle in bundles {
