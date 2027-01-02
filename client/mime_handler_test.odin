@@ -244,27 +244,35 @@ testSchemeRegistrationFoundWindows :: proc(t: ^testing.T) {
 }
 
 // What is only nice to have is written alone when the rest is in place, and its failure is no
-// failure (#348).
+// failure (#348). The commands here only make files in the test's own folder.
 @(test)
 testSchemeRegistrationRunsOnlyWhatIsOptional :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		testSkipped("only on Linux")
-		return
+	makeFile :: proc(plan: ^SchemeRegistrationPlan, optional: bool, path: string) {
+		when ODIN_OS == .Windows {
+			SchemeRegistrationPlan_add(plan, optional, "cmd.exe", "/c", "copy", "/y", "nul", path)
+		} else {
+			SchemeRegistrationPlan_add(plan, optional, "touch", path)
+		}
 	}
-	dir, dirErr := os.make_directory_temp("", "haychat-scheme-*", context.temp_allocator)
-	assert(dirErr == nil, "expected a temporary directory")
-	defer _ = os.remove_all(dir)
-	required := strings.concatenate({dir, "/required"}, context.temp_allocator)
-	optional := strings.concatenate({dir, "/optional"}, context.temp_allocator)
-	desktopFile := strings.concatenate({dir, "/haychat.desktop"}, context.temp_allocator)
-	plan := SchemeRegistrationPlan {
-		desktopFilePath = strings.clone(desktopFile),
-		desktopFile     = strings.clone("[Desktop Entry]"),
-	}
+	dir := configTestCreateTempDir("haychat_scheme")
+	defer configTestRemovePathIfExists(dir)
+	required := configTestJoinPath({dir, "required"})
+	optional := configTestJoinPath({dir, "optional"})
+	desktopFile := configTestJoinPath({dir, "haychat.desktop"})
+	plan: SchemeRegistrationPlan
 	defer SchemeRegistrationPlan_deinit(&plan)
-	SchemeRegistrationPlan_add(&plan, false, "touch", required)
-	SchemeRegistrationPlan_add(&plan, true, "false")
-	SchemeRegistrationPlan_add(&plan, true, "touch", optional)
+	// Only the plan for Linux has one.
+	when ODIN_OS == .Linux {
+		plan.desktopFilePath = strings.clone(desktopFile)
+		plan.desktopFile = strings.clone("[Desktop Entry]")
+	}
+	makeFile(&plan, false, required)
+	when ODIN_OS == .Windows {
+		SchemeRegistrationPlan_add(&plan, true, "cmd.exe", "/c", "exit", "1")
+	} else {
+		SchemeRegistrationPlan_add(&plan, true, "false")
+	}
+	makeFile(&plan, true, optional)
 	testing.expect(
 		t,
 		runSchemeRegistration(plan, "[Warning]", onlyOptional = true) &&
@@ -275,7 +283,9 @@ testSchemeRegistrationRunsOnlyWhatIsOptional :: proc(t: ^testing.T) {
 	)
 	testing.expect(
 		t,
-		runSchemeRegistration(plan) && os.exists(required) && os.exists(desktopFile),
+		runSchemeRegistration(plan) &&
+		os.exists(required) &&
+		os.exists(desktopFile) == (ODIN_OS == .Linux),
 		"expected all of the plan",
 	)
 }

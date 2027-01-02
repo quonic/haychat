@@ -25,17 +25,6 @@ releaseAfterOneSecond :: proc(handle: rawptr) {
 	win.CloseHandle(win.HANDLE(handle))
 }
 
-// What may be done with path, through Windows' own tool. S-1-1-0 is everybody.
-@(private = "file")
-changeRights :: proc(path: string, change: ..string) {
-	command := make([dynamic]string, context.temp_allocator)
-	windowsPath, _ := strings.replace_all(path, "/", "\\", context.temp_allocator)
-	append(&command, "icacls.exe", windowsPath)
-	append(&command, ..change)
-	state, _, _, err := os.process_exec({command = command[:]}, context.temp_allocator)
-	assert(err == nil && state.exit_code == 0, "expected the rights changed")
-}
-
 // Windows says nothing at all about a mark that nobody may read. With a config.json the client
 // would load what is left of the profile, and without one it would make a new account there.
 @(test)
@@ -53,11 +42,11 @@ testAStartRefusesAMarkThatMayNotBeRead :: proc(t: ^testing.T) {
 		if !hasConfig {
 			os.remove(config)
 		}
-		changeRights(mark, "/deny", "*S-1-1-0:(R)")
+		startTestDeny(mark)
 		startWaitBegin()
 		err := profileDeleteFinish(dir)
 		defer ConfigError_deinit(&err)
-		changeRights(mark, "/remove:d", "*S-1-1-0")
+		startTestAllow(mark)
 		testing.expect_value(t, err.kind, ConfigErrorKind.DeletionUnread)
 		testing.expect(t, strings.has_suffix(err.path, PROFILE_DELETE_MARK_NAME), err.path)
 		testing.expect_value(t, os.exists(config), hasConfig)

@@ -183,29 +183,21 @@ expectLocked :: proc(
 	testing.expectf(t, accountTestKey(saved) == key, "%s: expected the key", what, loc = loc)
 }
 
-// Of testLockingStopsAnywhere, for the procedures in it. They stand here because the linker for
-// Windows, where that test has no body, does not find them in it.
-@(private = "file", thread_local)
-profile, snapshots: string
-@(private = "file", thread_local)
-steps, failFrom: int
-
 // HayChat ends before any of the writes that a first passphrase brings. The account key is always
 // there, open or locked, and once account.dat has it the next start goes on by itself: without the
 // passphrase, and only when a server has let this computer in with its own key.
 @(test)
 testLockingStopsAnywhere :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		_ = t
-		testSkipped("only on Linux")
-		return
-	}
 	test: PassphraseTest
 	PassphraseTest_init(t, &test, "hc86_lock_steps")
 	defer PassphraseTest_deinit(&test)
 	key := accountTestKey(test.state.config)
 	accountDevice, _ := Config_deviceKey(test.state.config)
 	encryptionKey := Config_encryptionKeyID(test.state.config)
+	@(thread_local)
+	profile, snapshots: string
+	@(thread_local)
+	steps, failFrom: int
 	profile, snapshots = test.dir, keyBackupTestJoin(test.root, "snapshots")
 	assert(os.make_directory(snapshots) == nil, "expected a directory")
 	steps, failFrom = 0, -1
@@ -220,8 +212,7 @@ testLockingStopsAnywhere :: proc(t: ^testing.T) {
 		}
 		fileWriteTestHook = nil
 		defer fileWriteTestHook = hook
-		copyErr := os.copy_directory_all(snapshotOf(index), profile)
-		assert(copyErr == nil, "expected the profile copied")
+		accountTestCopyProfile(snapshotOf(index), profile)
 		return false
 	}
 	fileWriteTestHook = hook

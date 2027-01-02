@@ -52,6 +52,13 @@ configTestRemovePathIfExists :: proc(path: string) {
 	assert(removeErr == nil, "expected test path removal to succeed")
 }
 
+// A folder that nobody can make, not even root: a file is where its parent should be.
+testFolderThatCannotBeMade :: proc(root: string) -> string {
+	file := configTestJoinPath({root, "a-file"})
+	assert(os.write_entire_file(file, "in the way") == nil, "expected a file")
+	return configTestJoinPath({file, "nowhere"})
+}
+
 // No write left its temporary file (atomic_file.odin) next to path.
 configTestExpectNoTemporaryFile :: proc(path: string) {
 	entries, err := os.read_all_directory_by_path(filepath.dir(path), context.temp_allocator)
@@ -90,223 +97,30 @@ configTestRestoreEnv :: proc(snapshot: ConfigTestEnvSnapshot) {
 	APP_DATA = snapshot.globalAppData
 }
 
-configTestExpectedCurrentLinuxConfigPath :: proc(configHome: string) -> string {
-	return strings.concatenate({configHome, "/haychat/config.json"}, context.temp_allocator)
+// The variable that says where the folder is that holds HayChat's own, and where the client keeps
+// what it read there (initConfigHome).
+CONFIG_TEST_HOME_VARIABLE :: "APPDATA" when ODIN_OS == .Windows else "XDG_CONFIG_HOME"
+
+configTestHome :: proc() -> ^string {
+	when ODIN_OS == .Windows {
+		return &APP_DATA
+	} else {
+		return &XDG_CONFIG_HOME
+	}
 }
 
-configTestExpectedHistoricalLegacyLinuxConfigDir :: proc(home, configHome: string) -> string {
-	return strings.concatenate({home, configHome, "/haychat"}, context.temp_allocator)
+// Such a folder in root. Windows has made it before any program starts. On Linux the client makes
+// it when it is missing, so there it is left to the client.
+configTestHomeIn :: proc(root, name: string) -> string {
+	configHome := configTestJoinPath({root, name})
+	when ODIN_OS == .Windows {
+		assert(os.make_directory(configHome) == nil, "expected the config home made")
+	}
+	return configHome
 }
 
-configTestExpectedHistoricalLegacyLinuxConfigPath :: proc(home, configHome: string) -> string {
-	return strings.concatenate(
-		{home, configHome, "/haychat/config.json"},
-		context.temp_allocator,
-	)
-}
-
-@(test)
-testLegacyLinuxConfigPathUsesHistoricalDefaultHomeConfig :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		_ = t
-		testSkipped("only on Linux")
-		return
-	}
-
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
-
-	snapshot := configTestCaptureEnv()
-	defer configTestRestoreEnv(snapshot)
-
-	tempDir := configTestCreateTempDir("hc109_client_config_path")
-	defer configTestRemovePathIfExists(tempDir)
-
-	homeDir := configTestJoinPath({tempDir, "home"})
-	customXdgDir := configTestJoinPath({tempDir, "custom_xdg"})
-	assert(os.make_directory(homeDir) == nil, "expected test home directory creation to succeed")
-	assert(
-		os.make_directory(customXdgDir) == nil,
-		"expected custom XDG directory creation to succeed",
-	)
-
-	configTestSetEnv("HOME", homeDir)
-	configTestSetEnv("XDG_CONFIG_HOME", customXdgDir)
-	XDG_CONFIG_HOME = os.get_env("XDG_CONFIG_HOME", context.temp_allocator)
-
-	legacyPath := getLegacyLinuxConfigPath()
-	defer delete(legacyPath)
-	currentPath := getConfigPath()
-	defer delete(currentPath)
-	expectedLegacyPath := configTestExpectedHistoricalLegacyLinuxConfigPath(homeDir, customXdgDir)
-	expectedCurrentPath := configTestExpectedCurrentLinuxConfigPath(customXdgDir)
-
-	testing.expect(
-		t,
-		legacyPath == expectedLegacyPath,
-		fmt.tprintf("expected legacy config path %q, got %q", expectedLegacyPath, legacyPath),
-	)
-	testing.expect(
-		t,
-		currentPath == expectedCurrentPath,
-		fmt.tprintf("expected current config path %q, got %q", expectedCurrentPath, currentPath),
-	)
-
-	_ = t
-}
-
-@(test)
-testLoadConfigMigratesHistoricalLegacyLinuxConfigToCurrentXdgPath :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		_ = t
-		testSkipped("only on Linux")
-		return
-	}
-
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
-
-	snapshot := configTestCaptureEnv()
-	defer configTestRestoreEnv(snapshot)
-
-	tempDir := configTestCreateTempDir("hc109_client_config_migration")
-	defer configTestRemovePathIfExists(tempDir)
-
-	homeDir := configTestJoinPath({tempDir, "home"})
-	customXdgDir := configTestJoinPath({tempDir, "custom_xdg"})
-	assert(os.make_directory(homeDir) == nil, "expected test home directory creation to succeed")
-	assert(
-		os.make_directory(customXdgDir) == nil,
-		"expected custom XDG directory creation to succeed",
-	)
-
-	configTestSetEnv("HOME", homeDir)
-	configTestSetEnv("XDG_CONFIG_HOME", customXdgDir)
-	XDG_CONFIG_HOME = ""
-	APP_DATA = ""
-
-	legacyPath := configTestExpectedHistoricalLegacyLinuxConfigPath(homeDir, customXdgDir)
-	legacyDir := configTestExpectedHistoricalLegacyLinuxConfigDir(homeDir, customXdgDir)
-	currentPath := configTestExpectedCurrentLinuxConfigPath(customXdgDir)
-	assert(
-		os.make_directory_all(legacyDir) == nil,
-		"expected legacy config directory creation to succeed",
-	)
-	legacyConfig := Config {
-		display_name = "Legacy Linux Tester",
-		servers      = {},
-	}
-	legacyJSON, legacyJSONErr := json.marshal(legacyConfig, allocator = context.temp_allocator)
-	assert(legacyJSONErr == nil, "expected legacy config JSON encode to succeed")
-	assert(
-		os.write_entire_file_from_bytes(legacyPath, legacyJSON) == nil,
-		"expected legacy config write to succeed",
-	)
-
-	loadedConfig, loadErr := loadConfig()
-	defer Config_deinit(&loadedConfig)
-	assert(loadErr.kind == .None, "expected the legacy config to load")
-	// loadConfig allocates the process-lifetime XDG_CONFIG_HOME global; release it per test.
-	defer delete(XDG_CONFIG_HOME)
-
-	testing.expect(
-		t,
-		loadedConfig.display_name == "Legacy Linux Tester",
-		fmt.tprintf(
-			"expected migrated config to preserve display name, got %q",
-			loadedConfig.display_name,
-		),
-	)
-	testing.expect(
-		t,
-		os.exists(currentPath),
-		"expected migrated config to be written to the current XDG path",
-	)
-
-	persistedBytes, persistedErr := os.read_entire_file_from_path(
-		currentPath,
-		context.temp_allocator,
-	)
-	assert(persistedErr == nil, "expected migrated config read to succeed")
-
-	persistedConfig: Config
-	json.unmarshal(persistedBytes, &persistedConfig)
-	defer Config_deinit(&persistedConfig)
-	testing.expect(
-		t,
-		persistedConfig.display_name == "Legacy Linux Tester",
-		fmt.tprintf(
-			"expected persisted migrated config to preserve display name, got %q",
-			persistedConfig.display_name,
-		),
-	)
-
-	_ = t
-}
-
-@(test)
-testLoadConfigMigratesHistoricalLegacyLinuxConfigFromDefaultConfigHome :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		_ = t
-		testSkipped("only on Linux")
-		return
-	}
-
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
-
-	snapshot := configTestCaptureEnv()
-	defer configTestRestoreEnv(snapshot)
-
-	tempDir := configTestCreateTempDir("hc109_client_config_default_migration")
-	defer configTestRemovePathIfExists(tempDir)
-
-	homeDir := configTestJoinPath({tempDir, "home"})
-	assert(os.make_directory(homeDir) == nil, "expected test home directory creation to succeed")
-
-	defaultConfigHome := configTestJoinPath({homeDir, ".config"})
-	configTestSetEnv("HOME", homeDir)
-	configTestSetEnv("XDG_CONFIG_HOME", "")
-	XDG_CONFIG_HOME = ""
-	APP_DATA = ""
-
-	legacyPath := configTestExpectedHistoricalLegacyLinuxConfigPath(homeDir, defaultConfigHome)
-	legacyDir := configTestExpectedHistoricalLegacyLinuxConfigDir(homeDir, defaultConfigHome)
-	currentPath := configTestExpectedCurrentLinuxConfigPath(defaultConfigHome)
-	assert(
-		os.make_directory_all(legacyDir) == nil,
-		"expected legacy config directory creation to succeed",
-	)
-
-	legacyConfig := Config {
-		display_name = "Default Linux Tester",
-		servers      = {},
-	}
-	legacyJSON, legacyJSONErr := json.marshal(legacyConfig, allocator = context.temp_allocator)
-	assert(legacyJSONErr == nil, "expected legacy config JSON encode to succeed")
-	assert(
-		os.write_entire_file_from_bytes(legacyPath, legacyJSON) == nil,
-		"expected legacy config write to succeed",
-	)
-
-	loadedConfig, loadErr := loadConfig()
-	defer Config_deinit(&loadedConfig)
-	assert(loadErr.kind == .None, "expected the legacy config to load")
-	// loadConfig allocates the process-lifetime XDG_CONFIG_HOME global; release it per test.
-	defer delete(XDG_CONFIG_HOME)
-
-	testing.expect(
-		t,
-		loadedConfig.display_name == "Default Linux Tester",
-		fmt.tprintf(
-			"expected migrated config to preserve display name, got %q",
-			loadedConfig.display_name,
-		),
-	)
-	testing.expect(
-		t,
-		os.exists(currentPath),
-		"expected migrated config to be written to the default XDG path",
-	)
-
-	_ = t
+configTestPath :: proc(configHome: string) -> string {
+	return configTestJoinPath({configHome, haychatFolder, "config.json"})
 }
 
 // Configs written before direct messages existed carry a placeholder `friends` list. The key
@@ -479,9 +293,8 @@ testVoiceConfigKeysRoundTripAndStoreDefaultsAsUnset :: proc(t: ^testing.T) {
 	_ = t
 }
 
-// Loads the profile under configHome the way the client starts, and frees the XDG_CONFIG_HOME
-// copy loadConfig allocates, so a test can load the same profile several times.
-@(private = "file")
+// Loads the profile under configHome the way the client starts, and frees the copy of its path
+// that loadConfig allocates, so a test can load the same profile several times.
 configTestLoadFrom :: proc(configHome: string) -> Config {
 	config, err := configTestTryLoadFrom(configHome)
 	assert(err.kind == .None, ConfigError_text(err))
@@ -490,11 +303,11 @@ configTestLoadFrom :: proc(configHome: string) -> Config {
 
 // The same for a profile that may be refused. The caller frees both.
 configTestTryLoadFrom :: proc(configHome: string) -> (config: Config, err: ConfigError) {
-	configTestSetEnv("XDG_CONFIG_HOME", configHome)
-	XDG_CONFIG_HOME = ""
+	configTestSetEnv(CONFIG_TEST_HOME_VARIABLE, configHome)
+	configTestHome()^ = ""
 	config, err = loadConfig()
-	delete(XDG_CONFIG_HOME)
-	XDG_CONFIG_HOME = ""
+	delete(configTestHome()^)
+	configTestHome()^ = ""
 	return
 }
 
@@ -639,11 +452,7 @@ testConfigRemovePhotoDetailsDefaultsOnAndRoundTrips :: proc(t: ^testing.T) {
 // client starts on it.
 @(test)
 testConfigRemovePhotoDetailsMistyped :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		testSkipped("only on Linux")
-		return
-	}
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	APP_DATA = ""
@@ -667,7 +476,7 @@ testConfigRemovePhotoDetailsMistyped :: proc(t: ^testing.T) {
 	}
 	for entry, index in cases {
 		profile := configTestJoinPath({root, fmt.tprintf("profile%d", index)})
-		path := configTestExpectedCurrentLinuxConfigPath(profile)
+		path := configTestPath(profile)
 		directory := os.dir(path)
 		assert(os.make_directory_all(directory) == nil, "expected a profile directory")
 		content := fmt.tprintf(`{{"remove_photo_details":%s}}`, entry.value)
@@ -1053,7 +862,7 @@ testServerSettingsConfigKeysAreValidated :: proc(t: ^testing.T) {
 // Rewrites configHome's config.json through edit.
 @(private = "file")
 configTestEditStored :: proc(configHome: string, edit: proc(config: ^Config)) {
-	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	path := configTestPath(configHome)
 	data, readErr := os.read_entire_file_from_path(path, context.temp_allocator)
 	assert(readErr == nil, "expected the saved config to be readable")
 	stored: Config
@@ -1068,7 +877,7 @@ configTestEditStored :: proc(configHome: string, edit: proc(config: ^Config)) {
 // configHome's config.json as stored, without loadConfig's repairs. The caller frees it.
 @(private = "file")
 configTestReadStored :: proc(configHome: string) -> Config {
-	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	path := configTestPath(configHome)
 	data, readErr := os.read_entire_file_from_path(path, context.temp_allocator)
 	assert(readErr == nil, "expected the saved config to be readable")
 	stored: Config
@@ -1081,19 +890,13 @@ configTestReadStored :: proc(configHome: string) -> Config {
 // not write or that the user took out. testConfigNeverOverwritten has what is refused.
 @(test)
 testEncryptionKeyIsGeneratedOnceAndCompleted :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		_ = t
-		testSkipped("only on Linux")
-		return
-	}
-
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	tempDir := configTestCreateTempDir("hc_client_encryption_key")
 	defer configTestRemovePathIfExists(tempDir)
 	configHome := configTestJoinPath({tempDir, "xdg"})
-	assert(os.make_directory(configHome) == nil, "expected the XDG directory created")
+	assert(os.make_directory(configHome) == nil, "expected the config home made")
 	configTestSetEnv("HOME", tempDir)
 
 	first := configTestLoadFrom(configHome)
@@ -1112,13 +915,16 @@ testEncryptionKeyIsGeneratedOnceAndCompleted :: proc(t: ^testing.T) {
 		"expected a new profile to get a valid, signed encryption key",
 	)
 	// The file stays readable by the user only, and no temporary file is left behind.
-	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	path := configTestPath(configHome)
 	info, statErr := os.stat(path, context.temp_allocator)
 	assert(statErr == nil, "expected the config to exist")
-	assert(
-		info.mode & os.perm(0o077) == {},
-		fmt.tprintf("expected config.json to be 0600, got %v", info.mode),
-	)
+	// On Windows it has the rights of its folder.
+	when ODIN_OS == .Linux {
+		assert(
+			info.mode & os.perm(0o077) == {},
+			fmt.tprintf("expected config.json to be 0600, got %v", info.mode),
+		)
+	}
 	configTestExpectNoTemporaryFile(path)
 
 	// Protocol 39 (#246): the bundle is version 2, with the ML-KEM key of the saved seed,
@@ -1299,7 +1105,6 @@ configTestLineOf :: proc(text, name: string, from := 0) -> int {
 
 // Starts on configHome as it is, which must be refused with kind, and the profile must be the same
 // afterwards: the same files, the same bytes. Returns what the client says.
-@(private = "file")
 configTestExpectRefused :: proc(
 	configHome: string,
 	kind: ConfigErrorKind,
@@ -1308,7 +1113,7 @@ configTestExpectRefused :: proc(
 	text: string,
 	err: ConfigError,
 ) {
-	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	path := configTestPath(configHome)
 	directory := os.dir(path)
 	before := keyBackupTestNames(directory)
 	bytes, readErr := os.read_entire_file_from_path(path, context.temp_allocator)
@@ -1343,18 +1148,14 @@ configTestExpectRefused :: proc(
 // for what was missing and save that over the account.
 @(test)
 testConfigNeverOverwritten :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		testSkipped("only on Linux")
-		return
-	}
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	root := configTestCreateTempDir("hc298_refused")
 	defer configTestRemovePathIfExists(root)
 	configTestSetEnv("HOME", root)
-	configHome := configTestJoinPath({root, "xdg"})
-	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	configHome := configTestHomeIn(root, "xdg")
+	path := configTestPath(configHome)
 	good, config := configTestCompleteProfile(configHome)
 	defer Config_deinit(&config)
 
@@ -1594,11 +1395,7 @@ testConfigNeverOverwritten :: proc(t: ^testing.T) {
 // is a link to a file that is not there now.
 @(test)
 testConfigThatCannotBeOpenedIsNotReplaced :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		testSkipped("only on Linux")
-		return
-	}
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	root := configTestCreateTempDir("hc298_unopened")
@@ -1607,33 +1404,37 @@ testConfigThatCannotBeOpenedIsNotReplaced :: proc(t: ^testing.T) {
 
 	directoryHome := configTestJoinPath({root, "directory"})
 	assert(
-		os.make_directory_all(configTestExpectedCurrentLinuxConfigPath(directoryHome)) == nil,
+		os.make_directory_all(configTestPath(directoryHome)) == nil,
 		"expected a directory in the file's place",
 	)
 	_, directoryErr := configTestExpectRefused(directoryHome, .ReadFailed, "a directory")
 	ConfigError_deinit(&directoryErr)
 
-	deniedHome := configTestJoinPath({root, "denied"})
+	deniedHome := configTestHomeIn(root, "denied")
 	made := configTestLoadFrom(deniedHome)
 	defer Config_deinit(&made)
-	deniedPath := configTestExpectedCurrentLinuxConfigPath(deniedHome)
-	assert(os.change_mode(deniedPath, os.perm(0o000)) == nil, "expected the mode changed")
+	deniedPath := configTestPath(deniedHome)
+	startTestDeny(deniedPath)
 	// root, as in the dev container, reads it all the same.
 	if _, readErr := os.read_entire_file(deniedPath, context.temp_allocator); readErr != nil {
+		startWaitBegin(START_WAIT_MAX) // Windows would wait for it (start_files.odin).
 		text, deniedErr := configTestExpectRefused(deniedHome, .ReadFailed, "a denied file")
+		startWaitBegin()
 		ConfigError_deinit(&deniedErr)
 		assert(strings.contains(strings.to_lower(text, context.temp_allocator), "permission"), text)
+	} else {
+		assert(ODIN_OS != .Windows, "expected the file denied")
 	}
-	assert(os.change_mode(deniedPath, os.perm(0o600)) == nil, "expected the mode changed")
+	startTestAllow(deniedPath)
 	loaded := configTestLoadFrom(deniedHome)
 	defer Config_deinit(&loaded)
 	assert(loaded.private_key == made.private_key, "expected the same account again")
 
 	linkHome := configTestJoinPath({root, "link"})
-	path := configTestExpectedCurrentLinuxConfigPath(linkHome)
+	path := configTestPath(linkHome)
 	assert(os.make_directory_all(os.dir(path)) == nil, "expected a profile directory")
 	target := configTestJoinPath({root, "not-mounted"})
-	assert(os.symlink(target, path) == nil, "expected a link")
+	assert(keyBackupTestLinkDirectory(target, path), "expected a link")
 	_, linkErr := configTestExpectRefused(linkHome, .ReadFailed, "a link to nowhere")
 	ConfigError_deinit(&linkErr)
 	points, pointsErr := os.read_link(path, context.temp_allocator)
@@ -1651,73 +1452,18 @@ testConfigThatCannotBeOpenedIsNotReplaced :: proc(t: ^testing.T) {
 	)
 }
 
-// #298: a config of an old version is not written to when it is moved to its new place, and one
-// that cannot be read is no reason to start a new account there. Nor does an old config take the
-// place of a broken new one.
-@(test)
-testLegacyConfigIsNeverOverwritten :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		testSkipped("only on Linux")
-		return
-	}
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
-	snapshot := configTestCaptureEnv()
-	defer configTestRestoreEnv(snapshot)
-	root := configTestCreateTempDir("hc298_legacy")
-	defer configTestRemovePathIfExists(root)
-	configTestSetEnv("HOME", root)
-	configHome := configTestJoinPath({root, "xdg"})
-	path := configTestExpectedCurrentLinuxConfigPath(configHome)
-	legacyPath := configTestExpectedHistoricalLegacyLinuxConfigPath(root, configHome)
-	assert(os.make_directory_all(os.dir(legacyPath)) == nil, "expected the old directory")
-	unchanged :: proc(path, text: string) -> bool {
-		data, err := os.read_entire_file_from_path(path, context.temp_allocator)
-		return err == nil && string(data) == text
-	}
-
-	broken := `{"display_name": "Old", "servers": [}`
-	assert(os.write_entire_file(legacyPath, broken) == nil, "expected the old config written")
-	config, err := configTestTryLoadFrom(configHome)
-	Config_deinit(&config)
-	assert(
-		err.kind == .Syntax && err.path == legacyPath && err.name == "servers",
-		fmt.tprintf("expected the old file named, got %v", err),
-	)
-	ConfigError_deinit(&err)
-	assert(!os.exists(path) && unchanged(legacyPath, broken), "expected nothing written")
-
-	old := `{"display_name": "Old"}`
-	assert(os.write_entire_file(legacyPath, old) == nil, "expected the old config written")
-	assert(os.write_entire_file(path, broken) == nil, "expected the new config written")
-	_, newErr := configTestExpectRefused(configHome, .Syntax, "a broken config and an old one")
-	assert(newErr.path == path, "expected the new file named")
-	ConfigError_deinit(&newErr)
-
-	assert(os.remove(path) == nil, "expected the new config removed")
-	moved := configTestLoadFrom(configHome)
-	defer Config_deinit(&moved)
-	assert(
-		moved.display_name == "Old" && os.exists(path) && unchanged(legacyPath, old),
-		"expected the old config copied, and kept",
-	)
-}
-
 // #298: what a newer version wrote and a setting out of its range are no errors, and the keys are
 // not made again for them.
 @(test)
 testConfigWithUnknownAndOutOfRangeSettingsLoads :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		testSkipped("only on Linux")
-		return
-	}
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	root := configTestCreateTempDir("hc298_loads")
 	defer configTestRemovePathIfExists(root)
 	configTestSetEnv("HOME", root)
-	configHome := configTestJoinPath({root, "xdg"})
-	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	configHome := configTestHomeIn(root, "xdg")
+	path := configTestPath(configHome)
 	good, config := configTestCompleteProfile(configHome)
 	defer Config_deinit(&config)
 	extra := `{"later": {"private_key": [1, {"port": "x"}]}, "later": 1, "voice_input_gain": 900,` +
@@ -1786,18 +1532,14 @@ configTestWithUnknown :: proc(good: string) -> (text: string, secrets: [2]string
 // the object it was in, and what it does know is there once.
 @(test)
 testConfigKeepsUnknownEntries :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		testSkipped("only on Linux")
-		return
-	}
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	root := configTestCreateTempDir("hc307_unknown")
 	defer configTestRemovePathIfExists(root)
 	configTestSetEnv("HOME", root)
-	configHome := configTestJoinPath({root, "xdg"})
-	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	configHome := configTestHomeIn(root, "xdg")
+	path := configTestPath(configHome)
 	good, complete := configTestCompleteProfile(configHome)
 	defer Config_deinit(&complete)
 	text, secrets := configTestWithUnknown(good)
@@ -1910,18 +1652,14 @@ testConfigKeepsUnknownEntries :: proc(t: ^testing.T) {
 // to the heap as it was.
 @(test)
 testUnknownEntriesAreWiped :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		testSkipped("only on Linux")
-		return
-	}
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	root := configTestCreateTempDir("hc307_wiped")
 	defer configTestRemovePathIfExists(root)
 	configTestSetEnv("HOME", root)
-	configHome := configTestJoinPath({root, "xdg"})
-	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	configHome := configTestHomeIn(root, "xdg")
+	path := configTestPath(configHome)
 	good, complete := configTestCompleteProfile(configHome)
 	defer Config_deinit(&complete)
 	text, secrets := configTestWithUnknown(good)
@@ -1952,18 +1690,14 @@ testUnknownEntriesAreWiped :: proc(t: ^testing.T) {
 // saying that comes before any error in it, which may only be something this version cannot read.
 @(test)
 testConfigOfANewerVersionIsRefused :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		testSkipped("only on Linux")
-		return
-	}
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	root := configTestCreateTempDir("hc307_newer")
 	defer configTestRemovePathIfExists(root)
 	configTestSetEnv("HOME", root)
-	configHome := configTestJoinPath({root, "xdg"})
-	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	configHome := configTestHomeIn(root, "xdg")
+	path := configTestPath(configHome)
 	good, complete := configTestCompleteProfile(configHome)
 	defer Config_deinit(&complete)
 	assert(complete.config_version == CONFIG_VERSION, "expected the version in the file")
@@ -2014,18 +1748,14 @@ testConfigOfANewerVersionIsRefused :: proc(t: ^testing.T) {
 // not when it is refused. A number elsewhere is another entry.
 @(test)
 testConfigOfAnOlderVersionIsSavedAtStart :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		testSkipped("only on Linux")
-		return
-	}
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	root := configTestCreateTempDir("hc307_older")
 	defer configTestRemovePathIfExists(root)
 	configTestSetEnv("HOME", root)
-	configHome := configTestJoinPath({root, "xdg"})
-	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	configHome := configTestHomeIn(root, "xdg")
+	path := configTestPath(configHome)
 	good, complete := configTestCompleteProfile(configHome)
 	defer Config_deinit(&complete)
 	complete.unknown = strings.clone(`"later":[1, 2]`)
@@ -2093,18 +1823,14 @@ testConfigOfAnOlderVersionIsSavedAtStart :: proc(t: ^testing.T) {
 // them, so the client does not start on them. What it can make or find again is no reason to stop.
 @(test)
 testNewKeysThatCannotBeSaved :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		testSkipped("only on Linux")
-		return
-	}
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	root := configTestCreateTempDir("hc298_unsaved")
 	defer configTestRemovePathIfExists(root)
 	configTestSetEnv("HOME", root)
-	configHome := configTestJoinPath({root, "xdg"})
-	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	configHome := configTestHomeIn(root, "xdg")
+	path := configTestPath(configHome)
 	defer fileWriteTestHook = nil
 	diskFull :: proc(step: FileWriteStep, path: string) -> bool {
 		return step == .Write
@@ -2170,16 +1896,12 @@ testNewKeysThatCannotBeSaved :: proc(t: ^testing.T) {
 // config.json is written at a sign-in only when the server's key is new, not at each reconnect.
 @(test)
 testSignInSavesOnlyANewPin :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		testSkipped("only on Linux")
-		return
-	}
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	root := configTestCreateTempDir("hc298_pins")
 	defer configTestRemovePathIfExists(root)
-	XDG_CONFIG_HOME = root
+	configTestHome()^ = root
 	@(thread_local)
 	saves: int
 	saves = 0
@@ -2228,16 +1950,12 @@ testSignInSavesOnlyANewPin :: proc(t: ^testing.T) {
 // for all the messages of a history page.
 @(test)
 testPictureChoicesAreSaved :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		testSkipped("only on Linux")
-		return
-	}
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	root := configTestCreateTempDir("hc142_pictures")
 	defer configTestRemovePathIfExists(root)
-	XDG_CONFIG_HOME = root
+	configTestHome()^ = root
 	@(thread_local)
 	saves: int
 	saves = 0
@@ -2260,8 +1978,6 @@ testPictureChoicesAreSaved :: proc(t: ^testing.T) {
 	state := State_initFromConfig(config)
 	defer State_deinit(&state)
 	state.persistConfig = true
-	// saves is handed over: the compiler cannot build a named procedure that reads a variable of a
-	// test that ends early, as this one does for Windows (docs/windows-vm.md builds it there).
 	expectSaved :: proc(saves, count: int, text: string, loc := #caller_location) {
 		path := getConfigPath()
 		defer delete(path)

@@ -229,10 +229,12 @@ dev/windows-vm.sh stop && dev/windows-vm.sh revert
 
 It builds the test program, copies both into the VM and runs there as `tester`:
 
-- **All the tests** of `client`. They must end with "All tests were successful." A test of something
-  that Windows does not have says "skipped" and why, and the script lists those at the end. One that
-  needs Opus, RNNoise, the echo cancellation or the video library fails without it. Some tests
-  measure time, so give the host no other work meanwhile.
+- **All the tests** of `client`. They must end with "All tests were successful." A test that is only
+  about Linux is not built for Windows: it is behind `when ODIN_OS == .Linux` or in a file with a
+  build tag. One that cannot test all it should says "skipped" and why, and the script lists those
+  at the end: now only `testNamesInSentences`, which reads the source. One that needs Opus, RNNoise,
+  the echo cancellation or the video library fails without it. Some tests measure time, so give the
+  host no other work meanwhile.
 - **The real client on made-up profiles** (`dev/windows-vm/profile-cases.ps1`): deleting everything
   with links, long names, held files and missing rights, and starts while a file cannot be read. The
   last line must be "0 failed".

@@ -560,20 +560,27 @@ State_voiceStartEngine :: proc(
 	// Per-user volumes and local mutes for this server (user_voice.odin), before the first
 	// frame plays.
 	State_voiceApplyUserVoice(state, engine, serverID)
+	// The transport knows the engine before its thread runs: the first frame goes out at once, and
+	// one of an engine that is not bound is dropped (#456).
+	if opened {
+		ClientNetworkWorker_lock(state.networkWorker)
+		transport.voice = ClientTransportVoiceBinding {
+			engine            = engine,
+			roomID            = state.voice.roomID,
+			sessionGeneration = state.serverConnections[connectionIndex].sessionGeneration,
+		}
+		ClientNetworkWorker_unlock(state.networkWorker)
+	}
 	if !opened || !VoiceEngine_start(engine) {
+		ClientNetworkWorker_lock(state.networkWorker)
+		transport.voice = {}
+		ClientNetworkWorker_unlock(state.networkWorker)
 		State_voiceEngineFailed(state, VoiceEngine_lastError(engine))
 		VoiceEngine_destroy(engine)
 		free(link)
 		return
 	}
 
-	ClientNetworkWorker_lock(state.networkWorker)
-	transport.voice = ClientTransportVoiceBinding {
-		engine            = engine,
-		roomID            = state.voice.roomID,
-		sessionGeneration = state.serverConnections[connectionIndex].sessionGeneration,
-	}
-	ClientNetworkWorker_unlock(state.networkWorker)
 	state.voice.engine = engine
 	state.voice.link = link
 	// Video (#207) lives inside voice: its session binds to the same transport session, before
