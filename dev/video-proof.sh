@@ -46,8 +46,9 @@ set -euo pipefail
 #      with the reason, A's stream list empties, B stays in voice, and its next start is refused
 #      with the minutes left, also after it joined voice again and after a reconnect. A's moderation
 #      log has the entry.
-#   9. the sound of a shared screen (protocol 61, #226), which no client plays yet, so A sends
-#      made-up frames (sound-send, each twice) and B asks by hand (sound-ask): a start without a
+#   9. the sound of a shared screen (protocol 61, #226), as the server sees it: A announces it
+#      without a source (sound-announce) and sends made-up frames (sound-send, each twice), and B,
+#      whose client plays no such sound, asks by hand (sound-ask): a start without a
 #      screen is refused, and one while the admin has sound off; B gets nothing without asking,
 #      and then each frame once; B's client lists no such stream of its own accord and sends no
 #      wish for it; turning sound off ends it and leaves the screen; the screen's end ends it.
@@ -835,7 +836,7 @@ SOUND_FRAMES=50
 expect_sound_refused() {
 	local astart
 	astart=$(lines a)
-	expect_ok a sound-start
+	expect_ok a sound-announce on
 	expect_event a "^\\{\"event\":\"video_rejected\",.*\"kind\":\"sound\",\"reason\":\"$1\"" \
 		"$astart" "$2"
 }
@@ -844,7 +845,7 @@ start_sound() {
 	local astart bstart
 	astart=$(lines a)
 	bstart=$(lines b)
-	expect_ok a sound-start
+	expect_ok a sound-announce on
 	expect_event a '^\{"event":"video_bitrate",.*"kind":"sound","targetKbps":128,' "$astart" \
 		"A's sound never got a target"
 	expect_event b "^\\{\"event\":\"video_streams\",.*\"userID\":$user_a,\"kind\":\"sound\"" \

@@ -760,6 +760,8 @@ HeadlessVideoLocalJSON :: struct {
 	// Lost on purpose (sound-loss).
 	framesLost:       u64,
 	copiesLost:       u64,
+	// How the last one began before it was sealed, in hex (HAYCHAT_TEST_FAULTS builds).
+	lastPacket:       string,
 	// What the server's relay dropped of this run, in all (dropped has the reasons).
 	relayDropped:        int,
 	relaySessionDropped: int,

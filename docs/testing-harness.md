@@ -496,8 +496,9 @@ every window's dominant frequency within `--tolerance` Hz (default 5) of `--freq
 level within `--level-tolerance` dB (default 6) of the expected level; and the stretch at least
 `--min-seconds` long (default 1). It prints the measured frequency (median and worst window),
 level and SNR either way, and exits 0 on a pass, 1 on a failure and 2 on a usage or file error.
-`--channels N` reads interleaved files (the first channel is checked) and `--rate HZ` another
-sample rate. `--freq` must lie inside the analyser's scan range, 50 to 4050 Hz; anything else
+`--channels N` reads interleaved files (`--channel N` says which one is checked, the first without
+it) and `--rate HZ` another sample rate. `--pause S` (#226) also fails when the longest silence
+between two stretches of tone is not `S` seconds long, give or take 30 ms. `--freq` must lie inside the analyser's scan range, 50 to 4050 Hz; anything else
 is a usage error (exit 2), since the check could only fail. `--write-tone` takes any frequency
 below half the rate.
 
@@ -668,9 +669,14 @@ it shared again with new `streamSessionId`s. Streams need the video wrapper
 | `video-forge camera\|screen COUNT` | **Test only:** the next COUNT frames of this client's stream go out with a clear header field (the timestamp) changed after sealing, as a hostile server could; in an encrypted room every receiver must fail to open them (`openFailures`), and frames depending on them wait for a keyframe. In a plaintext room they claim to be sealed instead, so the server's relay drops them and tells this client (`video_drops`, reason `UnexpectedSeal`). |
 | `video-delay MS` | Hands on the video datagrams this client receives MS (0 to 2000) later, as if the round trip were that much longer; see [Video Loss Injection](#video-loss-injection). |
 | `video-loss FRACTION [even]` | Drops that share (0 to 1) of the video datagrams this client receives, after they opened: each by chance, or with `even` exactly that share of the original fragments; see [Video Loss Injection](#video-loss-injection). |
-| `sound-start`, `sound-stop` | **Test only** (protocol 61, #226): starts and stops a stream of sound beside this client's screen share, which no HayChat client does by itself yet (`client/headless_sound.odin`). `ok` says that the request went out; the answer is `video_bitrate` or `video_rejected` with the kind `sound`. |
-| `sound-send COUNT` | **Test only:** sends COUNT (1 to 50) made-up frames of 320 bytes on that stream at once, each a second time after the next one. They are no Opus. Only in a room without encryption. |
-| `sound-ask USER_ID on\|off` | **Test only:** asks the server for that user's sound (Full or Off). The client still drops what comes, as it does for everybody: `video-stats` counts it under `network.dropped.SoundNotPlayed`. |
+| `sound-source tone:HZ[:HZ][:AMP]\|file:PATH\|system\|none` | What the next `sound-start` shares (protocol 61, #226): a tone for each side (or the same one for both) at amplitude AMP (0.5 by default), or a file of raw F32LE stereo samples at 48 kHz, played once and silent after it. `system` is what the computer plays: **never in a script that runs on a host**, as with `camera`; no system can do it yet, so the start fails with the reason. `none` sends nothing. |
+| `sound-start`, `sound-stop` | Shares that source beside this client's screen, and stops it. The start waits for the screen: without one it is refused ("Share your screen first"), and it ends with it. The answer is `video_bitrate` or `video_rejected` with the kind `sound`. |
+| `sound-sink file:PATH\|null` | Makes this client listen to the sound of every screen that it watches, as `voice-sink` does for voices: into `PATH.USER_ID` for each sharer (raw F32LE, stereo, 48 kHz, with silence between), or only through the steps before that. Without it the client asks for no sound: nothing in the interface does yet. A file or null `voice-sink` hears it too. |
+| `sound-volume USER_ID PERCENT`, `sound-mute USER_ID on\|off` | How loud this client plays that user's shared sound (0 to 200), and whether at all. Muted, the server sends none of it. Needs a voice room. |
+| `sound-loss FRACTION` | **`HAYCHAT_TEST_FAULTS` builds only:** loses that share of the sound this client sends, originals and copies each by chance, and the same ones after each such command (`framesLost` and `copiesLost` in `video-stats`). |
+| `sound-announce on\|off` | **Test only:** starts and stops a stream of sound at the server without a source (`client/headless_sound.odin`). `ok` says that the request went out; the answer is as for `sound-start`. |
+| `sound-send COUNT` | **Test only:** sends COUNT (1 to 50) made-up frames of 320 bytes on a stream of `sound-announce` at once, each a second time after the next one. They are no Opus. Only in a room without encryption. |
+| `sound-ask USER_ID on\|off` | **Test only:** asks the server for that user's sound (Full or Off), whatever this client listens to. What it does not listen to it drops: `video-stats` counts it under `network.dropped.SoundNotPlayed`. |
 
 ### Video Events
 
@@ -709,6 +715,11 @@ all too large), and:
   encode thread back); and what the server's relay dropped of this run, as far as it told
   (`video_drops`): `relayDropped` of the stream's own fragments and `relaySessionDropped` of the
   whole session's datagrams before their stream was known. `relayDrops` has the reasons.
+  The sound of the screen (`kind` `sound`) is listed while it is shared. Its frames are 20 ms:
+  `framesCaptured`, `framesSent` and `copiesSent` (each goes `twice` unless the session's caps are
+  low), `framesSilent` (left out after a second of silence), `framesPaused` (nobody listens),
+  `framesTooFast`, `framesLost` and `copiesLost` (by `sound-loss`), and in a `HAYCHAT_TEST_FAULTS`
+  build `lastPacket`, how the last packet began before it was sealed, in hex.
 - `remote`: per received stream, `userID`, `kind`, `streamSessionID`, `wanted` and `sent` (the
   subscription), `fragments`, `bytes`, `kbps`, `layer` (the highest temporal layer received in
   the last second, -1 for none), the reassembly counters `duplicates`, `late`, `mismatched`,
@@ -728,6 +739,14 @@ all too large), and:
   decode calls), and with a `synthetic` sink `latencyCount`, `latencyMeanUS`, `latencyP50US`,
   `latencyP95US` and `latencyMaxUS` (capture to decoded picture, in buckets of 250 µs; only on
   one host, whose monotonic clock both clients read).
+  A sound (`kind` `sound`) is listed while this client listens to it, not for every stream there is:
+  `playing`, `framesPlayed`, `framesConcealed` (lost, and filled by Opus), `framesHeld` (the same
+  while nothing came at all, as at the beginning of each `pauses`), `duplicates`, `late`,
+  `fragmentsAsked`, `fragmentsRepaired`, `nacksSent` and `repairRTTMS` as above, `depthMS` and
+  `wantedDepthMS` (how much is buffered and should be), `latenessMS` (how late frames come),
+  `frequencyRatio` (the speed at which it plays, 0.995 to 1.005), `offsetMS` (how far it is ahead of
+  the picture, negative behind; only with `hasOffset`, which needs a decoded picture) and
+  `soundDropped` (what did not get as far as the buffer, by reason).
 - `network`: channel 3's `datagramsReceived`, `fragmentsDelivered`, `dropped` (by reason:
   `Malformed`, `Replayed`, `TooOld`, `BadTag`, `Inactive`, `FragmentMalformed`, `NotJoined`,
   `WrongRoom`, `SoundNotPlayed`, `FaultDropped`, `BeforeSession`), `datagramsSent`, `enetDropped` (of the datagrams
@@ -789,13 +808,44 @@ decoding. Last (protocol 58, #230) B shares camera and screen and A stops them w
 `video_ended` for both with the reason, A's list empties, B stays in voice, and B's next start is
 refused once, with the minutes left and the reason, at once, after a new voice join and after a reconnect; A's
 moderation log has the entry. At the end (protocol 61, #226) A speaks for the sound of its screen
-with `sound-start` and `sound-send`: a start without a screen and one with sound turned off are
+with `sound-announce` and `sound-send`: a start without a screen and one with sound turned off are
 refused, B gets nothing of it until `sound-ask` and then each of 50 frames once although A sent them
-twice, B's client never lists it, and it ends with its setting (the screen stays) and with the
+twice, B's client, which has no `sound-sink`, never lists it, and it ends with its setting (the screen stays) and with the
 screen. The proof restores the server's video settings, also after a failure,
 and takes under three minutes.
 `HAYCHAT_VIDEO_PROOF_ENCRYPTED=0` skips the encrypted stage and `HAYCHAT_VIDEO_PROOF_LOSS` sets
 the injected loss that is repaired.
+
+### Sound Proof
+
+`dev/sound-proof.sh` (`./dev.sh live --sound`, and `--all`) plays the sound of a shared screen (#226)
+between three headless clients, in a plain and then in an encrypted room. S shares a pattern and two
+tones, 440 Hz left and 660 Hz right; A, an admin, watches; N is in the room and watches nothing at
+first. All of them reach the server through `dev/tools/udp-tap`. No sound device is opened: every
+client has its source and sink set, and SDL gets its `dummy` driver. The rows are those of the
+[plan](plan/2027-01-02-shared-sound.md#8-harness-and-proofs), here in the order in which they run:
+
+- **1, 2 and 8, for 11 s:** A's recording has each tone on its own side, the other one at least 40 dB
+  lower, in one piece of ten seconds and with no frame made up (tried up to three times, because a
+  busy machine makes gaps of its own). Nothing at all comes to N on the video channel, and the server
+  sends no more than one sound takes. A plays it into its own microphone (`voice-echo-sim 120 0.5`),
+  and with `voice-echo on` S's recording of A's voice has at least 20 dB less of the tone.
+- **3:** with N listening too, so that S goes on, `voice-deafen`, `sound-mute` and `video-unwatch`
+  each end what A gets within a second. When the last listener leaves voice, S hears that nobody
+  listens (`paused`). Looking at another room (`video-viewing`) ends nothing.
+- **5, for 12 s:** A loses 5 % at a round trip of 40 ms, buffers at least 75 ms and gets at least
+  80 % of the lost frames again. At the same time S loses 5 % on the way to the server (`sound-loss`):
+  the copies leave at most 10 % of those to N, and nothing comes twice. A request and its answer may
+  be lost too, so when the first 12 s are not enough, two more windows are added to them.
+- **6:** a file with three seconds of silence between two tones: in it S sends nothing after the
+  first second, and in A's recording the pause is three seconds long (`voice-check --pause 3`).
+- **4:** the admin's switch, taking `share-screen` from the room, the end of the screen and
+  `admin-stop-video` each end the sound, for S and in A's list.
+- **7:** the beginnings of three packets, as they were before sealing (`lastPacket`), stand nowhere in
+  what went through the tap.
+
+It takes about three minutes with both builds of the client. `HAYCHAT_SOUND_PROOF_ROOMS` names the
+kinds of room (`plain encrypted`). It puts the admin's switch for sound back, also after a failure.
 
 ### Video Measurements
 

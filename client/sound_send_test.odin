@@ -501,6 +501,49 @@ testSoundSenderSendsEachFrameTwice :: proc(t: ^testing.T) {
 	}
 }
 
+// check.sh runs this one in a HAYCHAT_TEST_FAULTS build: what dev/sound-proof.sh loses on the way
+// to the server (`sound-loss`), and the packet that it must not find in what went over the network.
+@(test)
+testSoundFaultsLoseSomeOfWhatIsSent :: proc(t: ^testing.T) {
+	when HAYCHAT_TEST_FAULTS {
+		if !voiceTestOpusAvailable(t) {
+			return
+		}
+		sharer := new(SoundTestSharer)
+		defer free(sharer)
+		SoundTestSharer_init(sharer, t, false, "tone:440:660")
+		defer SoundTestSharer_deinit(sharer)
+		SoundSender_setTarget(sharer.sender, 128, true, false)
+		sent := SoundTestSharer_run(sharer, 1000)
+		stats := SoundSender_stats(sharer.sender)
+		testing.expect_value(t, stats.framesLost + stats.copiesLost, 0)
+		last := &sent[len(sent) - 1]
+		beginning: u64be
+		copy(mem.ptr_to_bytes(&beginning), last.payload[:])
+		testing.expect_value(t, stats.lastPacket, u64(beginning))
+
+		videoFaultsSetSoundLoss(&sharer.transport.videoFaults, 0.05)
+		SoundSender_setTarget(sharer.sender, 128, true, false)
+		before := len(soundTestSent)
+		_ = SoundTestSharer_run(sharer, 60_000)
+		stats = SoundSender_stats(sharer.sender)
+		lost := [2]u64{stats.framesLost, stats.copiesLost}
+		for count in lost {
+			testing.expectf(t, count >= 100 && count <= 200, "%v of 3000 each are lost", lost)
+		}
+		arrived: map[u32]bool
+		defer delete(arrived)
+		for datagram in soundTestSent[before:] {
+			arrived[datagram.number] = true
+		}
+		// Gone are only the frames that were lost both times, one in 400.
+		gone := 3000 - len(arrived)
+		testing.expectf(t, gone >= -1 && gone <= 20, "%d of 3000 frames never went out", gone)
+	} else {
+		_ = t
+	}
+}
+
 // Both of the session's pacers count what sound sends, so that the pictures make room, and sound
 // itself does not wait for them.
 @(test)

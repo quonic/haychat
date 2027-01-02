@@ -297,8 +297,8 @@ VOICE_ENCODER_SETTINGS :: EncoderSettings {
 	constrainedVBR    = true,
 }
 
-// libopus's own default for sound is 9, its most: 0.12 ms for 20 ms of it were measured with it
-// (docs/plan/2027-01-02-shared-sound.md, "Opus").
+// libopus's own default for sound is 9, its most. A frame of 20 ms takes 0.1 ms with it
+// (testSoundBench).
 SOUND_ENCODER_COMPLEXITY :: 9
 
 // createVoiceEncoder makes a 48 kHz mono VOIP encoder with the given settings applied.

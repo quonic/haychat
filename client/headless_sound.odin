@@ -185,6 +185,9 @@ headlessSoundAppendLocal :: proc(
 		entry.framesTooFast = stats.framesTooFast
 		entry.framesLost = stats.framesLost
 		entry.copiesLost = stats.copiesLost
+		when HAYCHAT_TEST_FAULTS {
+			entry.lastPacket = fmt.tprintf("%016x", stats.lastPacket)
+		}
 		entry.relayDropped = headlessVideoRelayDrops(
 			relayDrops,
 			.ScreenSound,

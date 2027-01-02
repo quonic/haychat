@@ -173,6 +173,9 @@ SoundSendStats :: struct {
 	// HAYCHAT_TEST_FAULTS builds: datagrams lost on purpose (sound-loss), originals and copies.
 	framesLost:     u64,
 	copiesLost:     u64,
+	// There too: how the last packet began before it was sealed, its first byte the highest.
+	// dev/sound-proof.sh looks for it in what went over the network.
+	lastPacket:     u64,
 	encodeTotalUS:  u64,
 	encodeMaxUS:    u64,
 }
@@ -403,6 +406,15 @@ SoundSender_encode :: proc(sender: ^SoundSender) -> bool {
 	if length <= 0 {
 		soundSendAdd(&sender.stats.encodeErrors)
 		return false
+	}
+	when HAYCHAT_TEST_FAULTS {
+		beginning: [8]u8
+		copy(beginning[:], encoded[:length])
+		sync.atomic_store_explicit(
+			&sender.stats.lastPacket,
+			u64(transmute(u64be)beginning),
+			.Relaxed,
+		)
 	}
 	packet.header = VideoFrameHeader {
 		roomID      = sender.session.roomID,

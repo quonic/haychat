@@ -13,17 +13,17 @@ set -euo pipefail
 # Usage: dev/live-proof.sh [--all | --harness | --admin | --access | --e2ee | --key-backup |
 #                          --message-cache | --message-sync | --registration | --sign-in |
 #                          --attachments | --pictures | --edits | --reports | --devices |
-#                          --database | --voice | --video | --ui | --sql | --measure |
-#                          --e2ee-measure | test_name...]
+#                          --database | --voice | --video | --sound | --ui | --sql |
+#                          --measure | --e2ee-measure | test_name...]
 #   (no arguments)  the startup auth proof
 #   --all           also the two-client room chat, direct message and voice proofs, the headless
 #                   harness smoke test, the admin proof, the room access proof, the encryption
 #                   key proof, the key backup proof, the message cache and message sync
 #                   proofs, the registration proof, the sign-in proof, the attachment and picture
 #                   proofs, the message edit proof, the message report proof, the device proof,
-#                   the database connection proof, the two-process voice proof, the GUI automation
-#                   smoke test, the server SQL proofs, and the startup failure exit check (what CI
-#                   and `./dev.sh ci` run)
+#                   the database connection proof, the two-process voice proof, the video proof, the
+#                   proof of a shared screen's sound, the GUI automation smoke test, the server SQL
+#                   proofs, and the startup failure exit check (what CI and `./dev.sh ci` run)
 #   --harness       only the headless harness smoke test (dev/harness-smoke.sh)
 #   --admin         only the admin proof between two headless clients (dev/admin-proof.sh):
 #                   a role change pushed live, a locked rename that survives a reconnect, a
@@ -118,6 +118,12 @@ set -euo pipefail
 #                   injected loss and recovery, the admin's limits, ShareScreen taken away,
 #                   leaving voice), then an encrypted room's sealed video with a forged header
 #                   and a removed member
+#   --sound         only the proof of a shared screen's sound (dev/sound-proof.sh, protocol 61,
+#                   #226): two tones between three headless clients, in a plain and an encrypted
+#                   room: heard left and right without a gap, nothing for who does not watch,
+#                   deafen, mute, Stop watching and leaving, what ends the sound, loss on both
+#                   ways, silence, nothing readable on the network, and the listener's echo
+#                   canceller
 #   --measure       only the video measurements (dev/video-measure.sh, #212; manual, never in
 #                   --all or CI): CPU, latency, loss, bitrate and relay numbers from synthetic
 #                   sources between headless clients, with the server built -o:speed
@@ -145,7 +151,7 @@ set -euo pipefail
 # the run within minutes instead of using up CI's job limit. The limits are generous (several
 # times a normal run, compile included): client tests 20 minutes, the harness, admin, access,
 # key backup, message cache, edit, report, device, picture (in the window too), registration,
-# sign-in and database proofs 10, the voice, video, GUI and attachment proofs 15, the encryption
+# sign-in and database proofs 10, the voice, video, sound, GUI and attachment proofs 15, the encryption
 # proof 20, the SQL proof 20, its failing run 2, the failed startup check 1, and the video and
 # encryption measurements 30.
 # HAYCHAT_LIVE_STEP_TIMEOUT_SECS replaces every limit (for a slow machine, or a short one while
@@ -396,6 +402,7 @@ run_devices=false
 run_database=false
 run_voice=false
 run_video=false
+run_sound=false
 run_measure=false
 run_e2ee_measure=false
 run_ui=false
@@ -422,6 +429,7 @@ if [[ $# -gt 0 ]]; then
 			run_database=true
 			run_voice=true
 			run_video=true
+			run_sound=true
 			run_ui=true
 			run_sql=true
 			run_startup_failure=true
@@ -493,6 +501,10 @@ if [[ $# -gt 0 ]]; then
 		--video)
 			tests=()
 			run_video=true
+			;;
+		--sound)
+			tests=()
+			run_sound=true
 			;;
 		--measure)
 			tests=()
@@ -786,6 +798,12 @@ fi
 if [[ "$run_video" == true ]]; then
 	echo "==> [live] running dev/video-proof.sh"
 	run_step 900 "dev/video-proof.sh" dev/video-proof.sh 127.0.0.1:12345
+fi
+
+# It also switches the sound of shared screens off for a moment.
+if [[ "$run_sound" == true ]]; then
+	echo "==> [live] running dev/sound-proof.sh"
+	run_step 900 "dev/sound-proof.sh" dev/sound-proof.sh 127.0.0.1:12345
 fi
 
 if [[ "$run_measure" == true ]]; then

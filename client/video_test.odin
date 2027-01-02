@@ -720,6 +720,53 @@ testVideoSenderEncodeTimeLeavesTheDeliveryOut :: proc(t: ^testing.T) {
 	)
 }
 
+@(private = "file")
+videoTestKeepStamp :: proc(userdata: rawptr, frame: ^VideoEncodedFrame) {
+	append((^[dynamic]u32)(userdata), frame.timestamp)
+}
+
+// A shared screen's time stamps count from the start of the video session, whenever the source
+// started, as those of its sound do (#226). A camera's are the source's own.
+@(test)
+testVideoSenderCountsFromTheSessionsStart :: proc(t: ^testing.T) {
+	if !videoTestRequireLibrary(t) {
+		return
+	}
+	AGO :: 5 * time.Second
+	for originNS in ([2]i64{0, time.tick_now()._nsec - i64(AGO)}) {
+		source, ok, errorText := videoOpenPatternSource(160, 120, 15, false)
+		testing.expect(t, ok, errorText)
+		stamps: [dynamic]u32
+		defer delete(stamps)
+		sender: VideoSender
+		config := VideoSenderConfig {
+			kind              = .Screen,
+			targetKbps        = 200,
+			threads           = 1,
+			originNS          = originNS,
+			onEncoded         = videoTestKeepStamp,
+			onEncodedUserdata = &stamps,
+		}
+		testing.expect(t, VideoSender_open(&sender, config, source), "the sender did not open")
+		for _ in 0 ..< 3 {
+			testing.expect_value(t, VideoSender_step(&sender), VideoStepResult.Encoded)
+		}
+		VideoSender_close(&sender)
+		testing.expect_value(t, len(stamps), 3)
+		least, most: i64
+		if originNS != 0 {
+			least = videoTicksFromNS(i64(AGO))
+			most = videoTicksFromNS(time.tick_now()._nsec - originNS)
+		}
+		first := i64(stamps[0])
+		testing.expectf(t, first >= least && first <= most, "%d is no %d..%d", first, least, most)
+		for stamp, index in stamps {
+			later := i64(index) * common.VIDEO_TIMESTAMP_RATE / 15
+			testing.expect_value(t, i64(stamp), first + later)
+		}
+	}
+}
+
 // A cap below the source size scales before encoding (keeping the aspect ratio), live too:
 // the new size restarts the encoder with a keyframe.
 @(test)

@@ -19,8 +19,8 @@ package voice_check
 // and that none of them is shorter than --burst: one frame missing in a burst shows. It names every
 // burst that is.
 //
-// --pause S (#226, the sound of a shared screen) checks the longest silence between two stretches of
-// tone: it has to be S seconds, give or take PAUSE_TOLERANCE_SECONDS.
+// --pause S (#226, the sound of a shared screen) checks the longest silence between two stretches
+// of tone: it has to be S seconds, give or take PAUSE_TOLERANCE_SECONDS.
 //
 // --tone-level S (#171, echo cancellation) measures instead of checking: the RMS level of
 // --freq alone (toneanalysis.toneLevelDB) over the last S seconds, which reads an echo's
@@ -78,7 +78,7 @@ USAGE ::
 	"  --max-floor DB      fail when the noise floor between the bursts is above DB\n" +
 	"  --min-floor DB      fail when it is below DB (the noise must be there)\n" +
 	"  --bursts N          fail with fewer than N bursts, or one shorter than --burst S\n" +
-	"  --pause S           fail unless the longest pause between tones is S seconds (+-0.06)\n" +
+	"  --pause S           fail unless the longest pause between tones is S seconds (+-0.03)\n" +
 	"  --tone-level S      print the level of --freq alone over the last S seconds instead\n" +
 	"  --max-level DB, --min-level DB  fail when that level is above or below DB"
 
@@ -114,8 +114,9 @@ Options :: struct {
 DEFAULT_NOISE_DB :: -34.0
 DEFAULT_BURST_SECONDS :: 1.5
 DEFAULT_GAP_SECONDS :: 1.0
-// What steering the speed by half a percent makes of a few seconds, and the edges of the tones.
-PAUSE_TOLERANCE_SECONDS :: 0.06
+// For the edges of the tones. Half of what a listener buffers, so sound that plays at once after a
+// pause shows.
+PAUSE_TOLERANCE_SECONDS :: 0.03
 // The noisy tone's seed; any fixed value works, this one names the issue.
 NOISY_TONE_SEED :: 170
 

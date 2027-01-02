@@ -61,7 +61,8 @@ Checks (each run uses fresh containers and a throwaway database):
   check                 compile checks and leak-checked test suites (./check.sh)
   live [--all|--harness|--admin|--access|--e2ee|--key-backup|--message-cache|
         --message-sync|--registration|--sign-in|--attachments|--pictures|--edits|--reports|
-        --devices|--database|--voice|--video|--ui|--sql|--measure|--e2ee-measure|NAME...]
+        --devices|--database|--voice|--video|--sound|--ui|--sql|--measure|
+        --e2ee-measure|NAME...]
                         live server + client proof against a throwaway database; --admin
                         runs the two-client admin proof, --access the room access proof,
                         --e2ee the encryption key proof, --key-backup the key backup proof,
@@ -75,6 +76,7 @@ Checks (each run uses fresh containers and a throwaway database):
                         --devices messages between accounts with several devices,
                         --database the server lock and lost connection proof,
                         --voice the two-process voice proof, --video the video proof,
+                        --sound the proof of a shared screen's sound,
                         --measure the video measurements (manual, never in ci),
                         --e2ee-measure the encryption measurements (manual, never
                         in ci),

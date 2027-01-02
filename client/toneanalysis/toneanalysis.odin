@@ -399,8 +399,8 @@ toneBursts :: proc(
 	return bursts[:max(len(bursts) - 1, 0)]
 }
 
-// longestPause is how long the longest stretch below activeLevelDB between two at it or above is, in
-// seconds (#226's proof: a pause in a shared screen's sound keeps its length). 0 without one.
+// longestPause is how long the longest stretch below activeLevelDB between two at it or above is,
+// in seconds (#226's proof: a pause in a shared screen's sound keeps its length). 0 without one.
 longestPause :: proc(samples: []f32, sampleRate: f64, activeLevelDB: f64) -> f64 {
 	block := max(int(sampleRate * BURST_BLOCK_SECONDS), 1)
 	longest, run := 0, 0

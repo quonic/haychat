@@ -220,8 +220,8 @@ and changed from Server settings → Admin, and an SQL change to them applies at
 start. So are the two for the sound of a shared screen (protocol 61, migration 39): **Allow sound
 with a shared screen** (`video_screen_sound_enabled`, on) and **Sound bitrate** (`video_screen_sound_max_kbps`, 128
 kbit/s, 64 to 256). Sound is no stream in the limits on streams, and the **Total video** limit never
-lowers it: each listener takes the bitrate and 27 kbit/s of headers from it. No HayChat client sends
-or plays such sound yet. Out-of-range values are clamped to the range; a value that does not parse uses the default.
+lowers it: each listener takes the bitrate and 27 kbit/s of headers from it. Nothing in HayChat's
+interface shares or plays such sound yet. Out-of-range values are clamped to the range; a value that does not parse uses the default.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |

@@ -420,8 +420,10 @@ capture stays open, and the send thread throws away what it delivers.
   sound out before, with headers and copy, and fit the pictures into the rest. The arrays by kind at
   `client/video_state.odin:146` and `:670` get a third place that stays out of this.
 - The copy is sent only if the sound with its copy is at most a quarter of each cap: 100 packets a
-  second, and at 128 kbit/s 340 kbit/s. So it needs caps of 400 packets and 1400 kbit/s. Below that
-  each frame goes once, and loss on the uplink is concealed.
+  second, and at 128 kbit/s 307 kbit/s in an encrypted room and 292 in a plain one. So it needs caps
+  of 400 packets and of 1226 or 1168 kbit/s. The caps count datagrams, without IP and UDP headers;
+  with those it is the 340 of section 2. Below that each frame goes once, and loss on the uplink is
+  concealed.
 
 **Listener.** The thread that receives pictures also decodes them
 (`client/video_receive.odin:1233`), so sound must not wait there. The network worker puts a sound
@@ -433,11 +435,14 @@ lock, as today.
   another 10 ms (`VIDEO_REPAIR_REORDER_MS`) and up to 5 of waiting, so it is there 35 ms and a round
   trip after it was due.
 - **The rate of requests.** The voice thread sends them, and `receiver.nackPacer` belongs to the
-  receive thread (`client/video_receive.odin:1306`). So the rate is divided instead of shared: of
-  the 300 a second that the server takes (`VIDEO_NACKS_PER_SECOND`) pictures get 70 % instead of 90,
-  and all sounds together 20 % with a pacer of the voice thread's own. One request names up to 16
-  missing frames of a stream, so 60 a second are three for each lost frame when four sounds lose 10
-  %.
+  receive thread (`client/video_receive.odin:1306`). So the rate is divided instead of shared, but
+  only while this client listens to a sound: of the 300 a second that the server takes
+  (`VIDEO_NACKS_PER_SECOND`) pictures then get 70 % instead of 90, and all sounds together 20 % with
+  a pacer of the voice thread's own. Without one the pictures keep their 90 %, with which the loss
+  rows of [video-manual-test.md](../video-manual-test.md) were measured. Both bursts together stay
+  below what the server takes at once, also in the second in which the division changes, in either
+  direction. One request names up to 16 missing frames of a stream, so 60 a second are three for each
+  lost frame when four sounds lose 10 %.
 - **Depth.** It starts at 60 ms and follows the jitter and that sum, 40 to 120 ms. So at 60 ms
   frames are repaired up to a round trip of 25 ms, at 120 up to 85.
 - **Only concealed** by Opus: what is lost on the way to a listener with a longer round trip than
@@ -586,7 +591,7 @@ second. Not the loudness or the kind of sound, because every frame has the same 
 | --- | --- |
 | `sound-source tone:HZ[:HZ][:AMP]\|file:PATH\|system\|none` | What the next start sends: two tones are left and right; `system` is the real capture: never in a script that runs on a host, as with `camera` |
 | `sound-start`, `sound-stop` | Beside `video-start screen` |
-| `sound-sink file:PATH\|null` | Raw stereo float of each shared sound, with silence between |
+| `sound-sink file:PATH\|null` | Raw stereo float of each shared sound, with silence between. Also what makes the client listen at all, as long as nothing in the interface does |
 | `sound-volume USER PERCENT`, `sound-mute USER on\|off` | The listener's own |
 | `video-stats` | The kind in the existing lists, and depth, concealed, repaired, frequency ratio and offset to the picture |
 
