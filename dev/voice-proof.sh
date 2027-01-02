@@ -300,11 +300,12 @@ check_fault_counters() {
 # delay_moves, and what it adds up to in milliseconds, in delay_moved: a frame that was waited for
 # adds 20 ms and one given back takes them away. On a machine that is too busy, a sink that skipped
 # time adds it, and a sender that did takes it away: its frames come that much later (sent_later).
-# The listener's voice-stats are in delay_stats.
+# The listener's voice-stats are in delay_stats, the sender's in sender_stats.
 delay_counters() {
 	local held given_back skipped
 	expect_ok "$2" voice-stats
-	sent_later=$(json_number "$last_result" captureDropped)
+	sender_stats=$last_result
+	sent_later=$(json_number "$sender_stats" captureDropped)
 	expect_ok "$1" voice-stats
 	delay_stats=$last_result
 	held=$(json_number "$delay_stats" held)
@@ -724,13 +725,20 @@ if [[ "$run_faults" == 1 ]]; then
 		'BEGIN { exit !(after + 20 * later > needed - 10) }' ||
 		fail "[delay] $delay_after ms at the end: more was given back than the $delay_needed ms" \
 			"that the jitter buffer needs"
+	# A frame that J's client throws away before it is sent is missing in a word too (#456).
+	[[ "$sender_stats" == *'"sendDropped":{"NotJoined":0,'* ]] ||
+		fail "[delay] J sent a frame before its voice was connected: $sender_stats"
+	# Both are checked before either fails: a word that is short in both was short when J sent it.
+	rejected=""
 	for heard in "$device_file 2" "$file_file 1"; do
 		read -r heard_file heard_channels <<<"$heard"
 		"$check_bin" "$heard_file" --channels "$heard_channels" --freq "$tone_hz" \
 			--tolerance 5 --min-seconds 0.7 --amplitude "$tone_amplitude" \
 			--bursts 5 --burst 0.8 --min-floor -60 --max-floor -50 ||
-			fail "[delay] voice-check rejected what was heard ($heard_file)"
+			rejected+=" ${heard_file##*/}"
 	done
+	[[ -z "$rejected" ]] || fail "[delay] voice-check rejected what was heard:$rejected." \
+		"J: $sender_stats. I: $device_stats. K: $delay_stats"
 	stop_client i
 	stop_client k
 	stop_client j

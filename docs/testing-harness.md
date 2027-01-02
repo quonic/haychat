@@ -574,9 +574,11 @@ dBFS. `--max-level DB` and `--min-level DB` make it fail above or below a level.
    `HAYCHAT_TEST_VOICE_STALL_MS` (100 for I, 140 for K) makes their jitter buffers wait for late
    frames once, and `HAYCHAT_TEST_VOICE_PERIOD=100` makes the period 2 s instead of 50 s. Both
    must count at least one `givenBack`, one of them three (fewer may all fall into pauses by
-   chance), and nothing `lost` or `late`, and `voice-check` must find at least five whole
-   bursts and a noise floor between −60 and −50 dBFS in both recordings. K's mean playout delay
-   is measured before the stall, after it and at the end (66, 146 and 66 ms with 4 frames). It
+   chance), and nothing `lost` or `late`, J must have dropped no frame as `NotJoined`, and
+   `voice-check` must find at least five whole bursts and a noise floor between −60 and −50 dBFS in
+   both recordings. It names every burst that is too short: one that is short in both was short
+   when J sent it (#456), and a pause inside one means that the device ran dry. K's mean playout
+   delay is measured before the stall, after it and at the end (66, 146 and 66 ms with 4 frames). It
    must move by 20 ms for each frame waited for and given back (within 10 ms) and by nothing
    that is not counted: a busy machine also makes K's sink skip time (`playoutSkippedMS`) or J
    send later (`captureDropped`, 20 ms each). At the end it must still be what the buffer's

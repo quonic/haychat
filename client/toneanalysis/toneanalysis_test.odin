@@ -170,7 +170,7 @@ testToneLevelMeasuresOneFrequencyAlone :: proc(t: ^testing.T) {
 }
 
 @(test)
-testShortestBurstSeesOneMissingFrame :: proc(t: ^testing.T) {
+testToneBurstsSeeOneMissingFrame :: proc(t: ^testing.T) {
 	RATE :: 48000
 	FRAME :: 960
 	fixture := NoisyTone {
@@ -186,17 +186,31 @@ testShortestBurstSeesOneMissingFrame :: proc(t: ^testing.T) {
 	writeNoisyTone(recording, RATE, fixture)
 	level := sineRMSDB(0.5) - ACTIVE_BELOW_EXPECTED_DB
 	// Bursts at 0, 2, 4, 6 and 8 s; the last one does not count.
-	whole, bursts := shortestBurst(recording, RATE, level)
-	testing.expectf(t, bursts == 4 && abs(whole - 0.8) <= 0.005, "%d bursts of %f s", bursts, whole)
+	expectBursts :: proc(t: ^testing.T, recording: []f32, level: f64, lengths: ..f64) {
+		bursts := toneBursts(recording, RATE, level)
+		testing.expectf(t, len(bursts) == len(lengths), "%v, expected %v", bursts, lengths)
+		for length, index in lengths[:min(len(lengths), len(bursts))] {
+			testing.expectf(
+				t,
+				abs(bursts[index].length - length) <= 0.005,
+				"burst %d: %v, expected %f s",
+				index + 1,
+				bursts[index],
+				length,
+			)
+		}
+	}
+	expectBursts(t, recording, level, 0.8, 0.8, 0.8, 0.8)
 
 	// A frame of a pause is missing, then one of a word.
 	copy(recording[3 * RATE:], recording[3 * RATE + FRAME:])
-	whole, bursts = shortestBurst(recording, RATE, level)
-	testing.expectf(t, bursts == 4 && abs(whole - 0.8) <= 0.005, "%d bursts of %f s", bursts, whole)
+	expectBursts(t, recording, level, 0.8, 0.8, 0.8, 0.8)
 	copy(recording[RATE * 9 / 2:], recording[RATE * 9 / 2 + FRAME:])
-	shorter, _ := shortestBurst(recording, RATE, level)
-	testing.expectf(t, abs(shorter - 0.78) <= 0.005, "expected 0.78 s, got %f", shorter)
+	expectBursts(t, recording, level, 0.8, 0.8, 0.78, 0.8)
+	third := toneBursts(recording, RATE, level)[2]
+	testing.expectf(t, abs(third.start - 3.98) <= 0.005, "expected it at 3.98 s, got %v", third)
 
-	_, bursts = shortestBurst(recording[RATE:][:RATE / 2], RATE, level)
-	testing.expectf(t, bursts == 0, "expected no burst in a pause, got %d", bursts)
+	// No burst in a pause, and the only one may be cut off.
+	expectBursts(t, recording[RATE:][:RATE / 2], level)
+	expectBursts(t, recording[:RATE], level)
 }
