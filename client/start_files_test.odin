@@ -1109,8 +1109,8 @@ testARestoreGoesOnFromAHeldFileThatLacksNothing :: proc(t: ^testing.T) {
 	testing.expect(t, UnsavedTest_isVerifiedOnDisk(&test), "expected Carol still verified")
 }
 
-// One server under two addresses: both stores have the one file, and what wrote last counts. The
-// other one does not take its place because of a restore.
+// One server under two addresses: both stores have the one file, and it counts as it is. The other
+// one does not take its place because of a restore.
 @(test)
 testTwoStoresOfOneFileAreLeftAsTheyAre :: proc(t: ^testing.T) {
 	root := configTestCreateTempDir("hc452_shared")
@@ -1130,4 +1130,36 @@ testTwoStoresOfOneFileAreLeftAsTheyAre :: proc(t: ^testing.T) {
 	err := State_applyKeyBackup(state, &test.contents)
 	testing.expect_value(t, err, KeyBackupError.None)
 	testing.expect(t, UnsavedTest_isVerifiedOnDisk(&test), "expected the last save kept")
+}
+
+// The same when the one that wrote last has changed once more and could not write that: neither
+// store is what the file says, and the other one, which knows less, still does not take its place.
+@(test)
+testAStoreThatKnowsLessDoesNotReplaceASharedFile :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc452_shared_changed")
+	defer configTestRemovePathIfExists(root)
+	defer free_all(context.temp_allocator)
+	test: UnsavedTest
+	UnsavedTest_init(&test, root, "alice")
+	defer UnsavedTest_deinit(&test)
+	state := &test.state
+	other := State_e2eeServer(state, state.config.servers[1].id)
+	serverKey := keyBackupTestServerKey("home server")
+	other.store = keyStoreLoad(strings.clone(test.path), serverKey)
+	pin, _ := KeyStore_pin(&other.store, CAROL)
+	pin.verified = true
+	State_e2eeSaveStore(state, other)
+	assert(UnsavedTest_isVerifiedOnDisk(&test), "expected it written")
+	startTestHoldReplacing(test.path)
+	defer startTestReleaseReplacing()
+	pin.heardAt += 1_000
+	State_e2eeSaveStore(state, other)
+	startTestReleaseReplacing()
+	for store in ([]KeyStore{UnsavedTest_store(&test)^, other.store}) {
+		testing.expect(t, !KeyStore_isOnDisk(store), "expected the file to differ")
+	}
+
+	err := State_applyKeyBackup(state, &test.contents)
+	testing.expect_value(t, err, KeyBackupError.None)
+	testing.expect(t, UnsavedTest_isVerifiedOnDisk(&test), "expected Carol still verified")
 }

@@ -705,12 +705,13 @@ State_collectKeyBackup :: proc(
 ) {
 	// Every store the client did not load is read from the disk.
 	State_waitForKeyStores(state)
-	loaded := make([dynamic]^KeyStore, 0, len(state.e2ee), context.temp_allocator)
-	for &server in state.e2ee {
-		append(&loaded, &server.store)
-	}
 	failed: string
-	err, failed = keyBackupCollect(contents, state.config, loaded[:], state.keyStoreDir)
+	err, failed = keyBackupCollect(
+		contents,
+		state.config,
+		State_keyStores(state),
+		state.keyStoreDir,
+	)
 	if err == .StoreUnreadable || err == .BadNames {
 		return err, fmt.tprintf("%s (%s)", keyBackupErrorText(err), failed)
 	}
@@ -1397,6 +1398,10 @@ State_keyBackupCheckOwnFiles :: proc(
 //
 // It compares in place of noting which saves failed: a file that is held and lacks nothing is no
 // reason to stop, and the worker's last answers may never be read (State_messageCacheStop).
+//
+// When the list has a server twice, its two stores have one file, and that counts as it is
+// (keyBackupStoreIsShared): nobody can tell here which of them knows more, and writing either could
+// take away what the other one wrote.
 @(private = "file")
 State_keyBackupSaveStores :: proc(
 	state: ^State,
@@ -1407,9 +1412,12 @@ State_keyBackupSaveStores :: proc(
 	}
 	// The worker writes none after this, so none of an older state comes over these.
 	State_waitForKeyStores(state)
-	for &e2ee in state.e2ee {
-		store := &e2ee.store
-		if !store.loaded || !store.writable || State_keyStoreIsOnDisk(state, store.path) {
+	stores := State_keyStores(state)
+	for store, index in stores {
+		if !store.loaded ||
+		   !store.writable ||
+		   keyBackupStoreIsShared(stores, index) ||
+		   KeyStore_isOnDisk(store^) {
 			continue
 		}
 		if ok, reason := KeyStore_save(store, {.Flush, .Patient}); !ok {
@@ -1420,16 +1428,15 @@ State_keyBackupSaveStores :: proc(
 	return .None
 }
 
-// Whether the file at path is what a store in memory would write there. Two can have the same file,
-// when the list has a server under two addresses. Then the one that wrote last counts.
+// The key stores that the client has in memory, also those that are not loaded. Borrowed, until the
+// next server is added, in the temporary allocator.
 @(private = "file")
-State_keyStoreIsOnDisk :: proc(state: ^State, path: string) -> bool {
-	for &e2ee in state.e2ee {
-		if e2ee.store.loaded && e2ee.store.path == path && KeyStore_isOnDisk(e2ee.store) {
-			return true
-		}
+State_keyStores :: proc(state: ^State) -> []^KeyStore {
+	stores := make([]^KeyStore, len(state.e2ee), context.temp_allocator)
+	for &server, index in state.e2ee {
+		stores[index] = &server.store
 	}
-	return false
+	return stores
 }
 
 // Puts an opened backup into the profile and the client. Every session is closed first. On an
