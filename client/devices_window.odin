@@ -319,8 +319,8 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 			"There can be no more, so this one cannot sign in. Which one do you not use any more?"
 		if state.ownDevices.choosing {
 			notice.text =
-				"This one is a copy of another computer's HayChat, and both need a place of " +
-				"their own. Which one do you not use any more?"
+				"This computer and another one have copies of the same HayChat folder, and both " +
+				"need a place of their own. Which one do you not use any more?"
 		}
 		return
 	}
@@ -340,8 +340,8 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 		notice.kind = .PlaceFree
 		notice.title = "There is a place for this computer now."
 		notice.text =
-			"With your account's passphrase it becomes a device of its own. Until then it is a " +
-			"copy of another one."
+			"With your account's passphrase it becomes a device of its own. Until then it has the " +
+			"same keys as another one."
 		return
 	}
 	if Config_listsWaitForPassphrase(state.config) {
