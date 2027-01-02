@@ -856,10 +856,26 @@ sounds_at_b() {
 	[[ "$last_result" =~ \"SoundNotPlayed\":([0-9]+) ]] || BASH_REMATCH=(x 0)
 	printf '%s\n' "${BASH_REMATCH[1]}"
 }
-# send_sound: A sends a second of it. Returns once the relay has room for another one.
-send_sound() {
-	expect_ok a sound-send "$SOUND_FRAMES"
-	sleep 1.5
+# expect_sounds WANT WHAT: B's count reaches WANT, and is not above it.
+expect_sounds() {
+	local got deadline=$((SECONDS + 10))
+	while true; do
+		got=$(($(sounds_at_b) - before))
+		((got >= $1 || SECONDS >= deadline)) && break
+		sleep 0.1
+	done
+	((got == $1)) || fail "[9] B got $got frames of sound, not $1: $2"
+}
+# ask_for_sound on|off: B asks, and A hears whether anybody listens now. The relay has the same by
+# then: the router sends it the route right behind that message. What A sent before has long gone
+# through the relay.
+ask_for_sound() {
+	local astart paused=false
+	[[ "$1" == off ]] && paused=true
+	astart=$(lines a)
+	expect_ok b sound-ask "$user_a" "$1"
+	expect_event a "^\\{\"event\":\"video_bitrate\",.*\"kind\":\"sound\",.*\"paused\":$paused" \
+		"$astart" "A never heard that B asked for sound $1"
 }
 join_voice a "$room"
 join_voice b "$room"
@@ -875,19 +891,18 @@ expect_sound_refused "Sharing sound is turned off on this server" \
 restore_video_settings
 start_sound
 before=$(sounds_at_b)
-send_sound
-unasked=$(($(sounds_at_b) - before))
-((unasked == 0)) || fail "[9] B got $unasked frames of sound without asking"
-expect_ok b sound-ask "$user_a" on
-sleep 0.5
-send_sound
-asked=$(($(sounds_at_b) - before))
-((asked == SOUND_FRAMES)) ||
-	fail "[9] B got $asked frames of sound after asking, not each of the $SOUND_FRAMES once"
-expect_ok b sound-ask "$user_a" off
-sleep 0.5
-send_sound
-(($(sounds_at_b) - before == asked)) || fail "[9] B got sound after it asked for none"
+# All that A sends here fits into the one second's worth that the relay lets through at once.
+expect_ok a sound-send 4
+ask_for_sound on
+expect_sounds 0 "nobody had asked"
+expect_ok a sound-send "$SOUND_FRAMES"
+expect_sounds "$SOUND_FRAMES" "each should come once after asking"
+ask_for_sound off
+expect_ok a sound-send 4
+ask_for_sound on
+expect_sounds "$SOUND_FRAMES" "B had asked for none"
+expect_ok a sound-send 4
+expect_sounds $((SOUND_FRAMES + 4)) "B asked again"
 # B's client knows of the screen only.
 expect_ok b video-stats
 [[ "$last_result" == *"\"userID\":$user_a,\"kind\":\"screen\""* ]] ||
@@ -919,7 +934,7 @@ expect_event b "^\\{\"event\":\"video_streams\",.*\"roomID\":$room,\"streams\":\
 restore_video_settings
 expect_ok a voice-leave
 expect_ok b voice-leave
-echo "==> [video] 9. without asking B got nothing, and then $asked frames that A sent twice;" \
+echo "==> [video] 9. without asking B got nothing, and then $SOUND_FRAMES frames that A sent twice;" \
 	"the sound ended with its switch and with the screen"
 
 stop_client a
