@@ -475,6 +475,8 @@ State_setVoiceDeafened :: proc(state: ^State, deafened: bool) {
 	if state.voice.engine != nil {
 		VoiceEngine_setDeafened(state.voice.engine, deafened)
 	}
+	// The server stops sending the sound of shared screens, too.
+	State_soundSync(state)
 	State_voiceSendState(state)
 }
 
@@ -593,6 +595,8 @@ State_voiceStartEngine :: proc(
 			config.encryption,
 		)
 	}
+	// What the video session plays and shares goes on with a new engine.
+	State_soundBind(state)
 	if config.encryption.enabled {
 		State_voiceE2EEEngineStarted(state, restart)
 	}

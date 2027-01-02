@@ -945,8 +945,16 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_voiceE2EEReceiveRequest(state, event.serverID, event.roomID, event.peerUserID)
 	case .VideoStreamsReceived:
 		State_videoReceiveStreams(state, event.serverID, event.roomID, &event.videoStreams)
-	case .VideoStartRejected, .VideoStreamEnded:
+	case .VideoStartRejected:
 		State_videoStreamOver(state, event.serverID, event.roomID, event.videoKind, &event.message)
+	case .VideoStreamEnded:
+		State_videoStreamEnded(
+			state,
+			event.serverID,
+			event.roomID,
+			event.videoKind,
+			&event.message,
+		)
 	case .VideoKeyframeRequested:
 		State_videoKeyframeRequested(state, event.serverID, event.roomID, event.videoKind)
 	case .VideoBitrateReceived:

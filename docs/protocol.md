@@ -308,7 +308,7 @@ version below therefore needs clients and servers rebuilt together.
 | 58 | Stopping someone's video (#230, [below](#stopping-someones-video-protocol-58)): `ClientAdminStopVideo{userId, reason}` (277) ends the camera and screen share of an account and keeps it from sharing for ten minutes, by the rules of a kick; `AdminAction.StopVideo` 15 and `ModerationAction.StopVideo` 15. No schema migration |
 | 59 | [Messages between an account's own computers](#messages-between-an-accounts-own-computers-protocol-59) (#86): `ClientOwnDeviceMessage`, `ServerOwnDeviceMessageResult`, `ClientFetchOwnDeviceMessages`, `ServerOwnDeviceMessages` and `ClientConfirmOwnDeviceMessages` (278 to 282), and the envelope kind `OwnDevice` (5) in version 3. An account with one computer never sends or gets any of them. Schema migration 38 |
 | 60 | [A computer that was lost](#a-computer-that-was-lost-protocol-60) (#86): the user's signed word that a removed computer was lost or stolen goes to the account's other computers (item kind 7), and `ClientRemoveAddedByLost` (283) and `ServerRemoveAddedByLostResult` (284) let a member who is not a manager take somebody out of an encrypted room whom that computer had let in. No schema migration |
-| 61 | [The sound of a shared screen](#the-sound-of-a-shared-screen-protocol-61) (#226): `VideoStreamKind.ScreenSound` (2) and `VideoCodec.Opus` (2), and `screenSoundEnabled` and `screenSoundMaxKbps` in `VideoSettings`, with schema migration 39 (the same two in `server_settings`). No new message. HayChat clients change these settings, but neither send nor play sound yet, and show nothing of such a stream |
+| 61 | [The sound of a shared screen](#the-sound-of-a-shared-screen-protocol-61) (#226): `VideoStreamKind.ScreenSound` (2) and `VideoCodec.Opus` (2), and `screenSoundEnabled` and `screenSoundMaxKbps` in `VideoSettings`, with schema migration 39 (the same two in `server_settings`). No new message. HayChat clients change these settings and can send and play such sound, but nothing in the interface asks for it yet |
 | 62 | [A new account in the place of an old one](#a-new-account-in-the-place-of-an-old-one-protocol-62) (#467): `ClientAdminListNewAccounts` (285) and `ServerAdminNewAccounts` (286) say when the newest accounts were made, `ClientAdminReplaceAccount` (287) asks what would change or does it, and `ServerAdminReplacedAccount` (288) answers; `AdminAction.ReplaceAccount` 16 and `ModerationAction.ReplaceAccount` 16, and `newUserId`, `newUserName` and `roomsAdded` in `ModerationLogEntry`. Schema migration 40 |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
@@ -3118,6 +3118,12 @@ frames of 20 ms. It belongs to its sender's screen share, and only who asks for 
 - **Targets.** Its floor is its cap, so the budget is never met by scaling it, only the pictures. In
   the budget each viewer of it counts 27 kbps more, for the headers of 50 datagrams a second.
   `VideoLoad` has it in the three sums in kbps and in no count.
+- **HayChat's client** sends and plays it (`client/sound_send.odin`, `client/sound_playout.odin`). It
+  has no capture of what the computer plays and no button yet: only the harness shares a tone or a
+  file (`sound-source`) and listens (`sound-sink`), and any other client asks for nothing. It leaves
+  the copy out when sound would take more than a quarter of one of the session's caps, sends nothing
+  after a second of silence, and asks for lost frames with at most 60 `VideoNack`s a second, which
+  its pictures do not get meanwhile.
 - **Settings.** `VideoSettings.screenSoundEnabled` (default on) and `screenSoundMaxKbps` (default 128,
   64..256), stored in `server_settings` (migration 39).
 

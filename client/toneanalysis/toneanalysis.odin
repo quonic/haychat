@@ -399,6 +399,26 @@ toneBursts :: proc(
 	return bursts[:max(len(bursts) - 1, 0)]
 }
 
+// longestPause is how long the longest stretch below activeLevelDB between two at it or above is,
+// in seconds (#226's proof: a pause in a shared screen's sound keeps its length). 0 without one.
+longestPause :: proc(samples: []f32, sampleRate: f64, activeLevelDB: f64) -> f64 {
+	block := max(int(sampleRate * BURST_BLOCK_SECONDS), 1)
+	longest, run := 0, 0
+	heard := false
+	for start := 0; start + block <= len(samples); start += block {
+		if rmsDB(samples[start:][:block]) < activeLevelDB {
+			run += 1
+			continue
+		}
+		if heard {
+			longest = max(longest, run)
+		}
+		heard = true
+		run = 0
+	}
+	return f64(longest * block) / sampleRate
+}
+
 // TONE_LEVEL_BLOCK_SECONDS is the block toneLevelDB measures in.
 TONE_LEVEL_BLOCK_SECONDS :: 0.5
 

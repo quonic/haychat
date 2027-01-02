@@ -24,6 +24,7 @@ Decoder :: struct {}
 
 OK :: 0
 APPLICATION_VOIP :: 2048
+APPLICATION_AUDIO :: 2049
 SIGNAL_VOICE :: 3001
 
 SET_BITRATE_REQUEST :: 4002
@@ -296,6 +297,10 @@ VOICE_ENCODER_SETTINGS :: EncoderSettings {
 	constrainedVBR    = true,
 }
 
+// libopus's own default for sound is 9, its most. A frame of 20 ms takes 0.1 ms with it
+// (testSoundBench).
+SOUND_ENCODER_COMPLEXITY :: 9
+
 // createVoiceEncoder makes a 48 kHz mono VOIP encoder with the given settings applied.
 // Returns nil and the libopus error code when creation or a setting fails.
 createVoiceEncoder :: proc(
@@ -320,6 +325,37 @@ createVoiceEncoder :: proc(
 	if code != OK {
 		defaultLibrary.encoder_destroy(encoder)
 		return nil, code
+	}
+	return encoder, OK
+}
+
+// createSoundEncoder makes an encoder for music and film (the sound of a shared screen): stereo,
+// constant bitrate, so every packet of one bitrate has the same size and shows nothing of the
+// sound. Without in-band FEC, which Opus has only for speech at low rates, and without DTX: the
+// sender leaves silence out itself. Returns nil and the libopus error code when it fails.
+createSoundEncoder :: proc(sampleRate: i32, bitrate: i32) -> (encoder: ^Encoder, code: c.int) {
+	if !isLoaded() {
+		return nil, -1
+	}
+	err: c.int
+	encoder = defaultLibrary.encoder_create(sampleRate, 2, APPLICATION_AUDIO, &err)
+	if encoder == nil || err != OK {
+		if encoder != nil {
+			defaultLibrary.encoder_destroy(encoder)
+		}
+		return nil, err != OK ? err : -1
+	}
+	requests := [?][2]i32 {
+		{SET_BITRATE_REQUEST, bitrate},
+		{SET_VBR_REQUEST, 0},
+		{SET_COMPLEXITY_REQUEST, SOUND_ENCODER_COMPLEXITY},
+	}
+	for request in requests {
+		code = defaultLibrary.encoder_ctl(encoder, c.int(request[0]), request[1])
+		if code != OK {
+			defaultLibrary.encoder_destroy(encoder)
+			return nil, code
+		}
 	}
 	return encoder, OK
 }
@@ -365,13 +401,14 @@ destroyEncoder :: proc(encoder: ^Encoder) {
 	}
 }
 
-// encodeFloat encodes one frame (len(pcm) samples, mono) into out. Returns the number of
-// bytes written, or a negative libopus error code.
-encodeFloat :: proc(encoder: ^Encoder, pcm: []f32, out: []u8) -> i32 {
+// encodeFloat encodes one frame into out: len(pcm) samples, or with channels = 2 half as many of
+// each channel, left first. channels is what the encoder was made for. Returns the number of bytes
+// written, or a negative libopus error code.
+encodeFloat :: proc(encoder: ^Encoder, pcm: []f32, out: []u8, channels := 1) -> i32 {
 	return defaultLibrary.encode_float(
 		encoder,
 		raw_data(pcm),
-		c.int(len(pcm)),
+		c.int(len(pcm) / channels),
 		raw_data(out),
 		i32(min(len(out), MAX_PACKET_BYTES)),
 	)
@@ -379,12 +416,12 @@ encodeFloat :: proc(encoder: ^Encoder, pcm: []f32, out: []u8) -> i32 {
 
 // ── Decoder ───────────────────────────────────────────────────────
 
-createDecoder :: proc(sampleRate: i32) -> (decoder: ^Decoder, code: c.int) {
+createDecoder :: proc(sampleRate: i32, channels := 1) -> (decoder: ^Decoder, code: c.int) {
 	if !isLoaded() {
 		return nil, -1
 	}
 	err: c.int
-	decoder = defaultLibrary.decoder_create(sampleRate, 1, &err)
+	decoder = defaultLibrary.decoder_create(sampleRate, c.int(channels), &err)
 	if decoder == nil || err != OK {
 		if decoder != nil {
 			defaultLibrary.decoder_destroy(decoder)
@@ -404,20 +441,27 @@ destroyDecoder :: proc(decoder: ^Decoder) {
 	}
 }
 
-// decodeFloat decodes into pcm, whose length is the frame size asked for.
+// decodeFloat decodes into pcm, whose length is the frame size asked for, times channels (what the
+// decoder was made for).
 //   - packet with fec=false: normal decode.
 //   - packet with fec=true: rebuild the frame *before* packet from its redundant data; pcm
 //     must be exactly the missing duration.
 //   - empty packet: packet loss concealment.
-// Returns the number of samples decoded, or a negative libopus error code.
-decodeFloat :: proc(decoder: ^Decoder, packet: []u8, pcm: []f32, fec := false) -> c.int {
+// Returns the number of samples decoded (of each channel), or a negative libopus error code.
+decodeFloat :: proc(
+	decoder: ^Decoder,
+	packet: []u8,
+	pcm: []f32,
+	fec := false,
+	channels := 1,
+) -> c.int {
 	data: [^]u8 = len(packet) > 0 ? raw_data(packet) : nil
 	return defaultLibrary.decode_float(
 		decoder,
 		data,
 		i32(len(packet)),
 		raw_data(pcm),
-		c.int(len(pcm)),
+		c.int(len(pcm) / channels),
 		fec && len(packet) > 0 ? 1 : 0,
 	)
 }

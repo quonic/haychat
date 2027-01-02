@@ -60,6 +60,13 @@ VideoSession :: struct {
 	bytesPerSecond:   f64,
 	packetPacer: VideoPacer,
 	bytePacer:   VideoPacer,
+	// The server's caps themselves (ServerAuthSuccess.videoSession).
+	limits:      common.VideoSessionLimits,
+	// When the session began, on time.tick_now's clock: the screen and its sound both stamp their
+	// frames with the time since then (#226).
+	startNS:    i64,
+	// The sound of others' shared screens (sound_playout.odin).
+	sound:      SoundPlayout,
 	allocator:  runtime.Allocator,
 }
 
@@ -80,7 +87,7 @@ ClientVideoReceiveDropReason :: enum u8 {
 	FragmentMalformed, // opened, but not a valid ServerVideoFragment
 	NotJoined, // no video session bound for this transport session
 	WrongRoom, // a fragment for a room other than the session's
-	SoundNotPlayed, // the sound of a shared screen, which this client cannot play yet (#226)
+	SoundNotPlayed, // the sound of a shared screen while this client listens to none (#226)
 	FaultDropped, // the test fault hook dropped it (HAYCHAT_TEST_FAULTS builds only)
 	BeforeSession, // channel 3 during the handshake
 }
@@ -158,20 +165,26 @@ ClientServerTransport_receiveVideoDatagram :: proc(
 		stats.receiveDropped[.WrongRoom] += 1
 		return
 	}
-	if fragment.kind not_in VIDEO_PICTURE_KINDS {
+	session := transport.video.session
+	sound := fragment.kind == .ScreenSound
+	if sound && !SoundPlayout_isListening(&session.sound) {
 		stats.receiveDropped[.SoundNotPlayed] += 1
 		return
 	}
-	arrivedAtMS := videoMonotonicMS()
+	arrivedAtNS := time.tick_now()._nsec
 	when HAYCHAT_TEST_FAULTS {
 		original := fragment.flags & common.VIDEO_FRAGMENT_FLAG_RESENT == 0
 		if videoFaultsDrop(&transport.videoFaults, original) {
 			stats.receiveDropped[.FaultDropped] += 1
 			return
 		}
-		arrivedAtMS += transport.videoFaults.delayMS
+		arrivedAtNS += transport.videoFaults.delayMS * 1_000_000
 	}
-	VideoReceiver_pushFragment(&transport.video.session.receiver, &fragment, arrivedAtMS)
+	if sound {
+		_ = SoundPlayout_push(&session.sound, &fragment, f64(arrivedAtNS) / 1e6)
+	} else {
+		VideoReceiver_pushFragment(&session.receiver, &fragment, arrivedAtNS / 1_000_000)
+	}
 	stats.fragmentsDelivered += 1
 }
 
@@ -293,8 +306,11 @@ VideoSession_sendNack :: proc(session: ^VideoSession, nack: common.VideoNack) ->
 //
 // HAYCHAT_TEST_VIDEO_DELAY_MS=100 (`video-delay MS`) hands each on that much later: to the relay
 // and the receiver the same as a round trip that much longer, since a repair is only ever asked
-// for after its original should have arrived. Without the define none of it is compiled and
-// ClientVideoFaults is empty.
+// for after its original should have arrived.
+//
+// The harness's `sound-loss FRACTION` drops that share of the sound this client sends, as a lossy
+// way to the server would. Without the define none of it is compiled, and ClientVideoFaults is
+// empty.
 VIDEO_FAULTS_DELAY_MAX_MS :: 2000
 
 when HAYCHAT_TEST_FAULTS {
@@ -312,6 +328,9 @@ when HAYCHAT_TEST_FAULTS {
 		even:        bool,
 		covered:     u64,
 		place:       u64,
+		// Of the sound of a shared screen that this client sends, copies too.
+		soundLossPPM: u64,
+		soundRandom:  u64,
 	}
 
 	videoFaultsInit :: proc(faults: ^ClientVideoFaults) {
@@ -340,6 +359,21 @@ when HAYCHAT_TEST_FAULTS {
 				fmt.eprintfln("video faults: ignoring HAYCHAT_TEST_VIDEO_DELAY_MS=%q", text)
 			}
 		}
+	}
+
+	// Needs the worker lock. What sound this client sends is lost by chance from now on, by a
+	// generator of its own that starts over, so a share of it gives the same losses each time.
+	videoFaultsSetSoundLoss :: proc(faults: ^ClientVideoFaults, fraction: f64) {
+		faults.soundLossPPM = u64(clamp(fraction, 0, 1) * VIDEO_FAULTS_MILLION)
+		faults.soundRandom = 1
+	}
+
+	// Whether the next datagram of sound that this client sends is lost. Needs the worker lock.
+	videoFaultsDropSound :: proc(faults: ^ClientVideoFaults) -> bool {
+		if faults.soundLossPPM == 0 {
+			return false
+		}
+		return videoFaultsNextPPM(&faults.soundRandom) < faults.soundLossPPM
 	}
 
 	// Needs the worker lock.
@@ -380,8 +414,12 @@ when HAYCHAT_TEST_FAULTS {
 
 	// 0 to 999,999: splitmix64, as voice_faults.odin.
 	videoFaultsRandomPPM :: proc(faults: ^ClientVideoFaults) -> u64 {
-		faults.random += 0x9E3779B97F4A7C15
-		z := faults.random
+		return videoFaultsNextPPM(&faults.random)
+	}
+
+	videoFaultsNextPPM :: proc(random: ^u64) -> u64 {
+		random^ += 0x9E3779B97F4A7C15
+		z := random^
 		z = (z ~ (z >> 30)) * 0xBF58476D1CE4E5B9
 		z = (z ~ (z >> 27)) * 0x94D049BB133111EB
 		z = z ~ (z >> 31)

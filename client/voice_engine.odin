@@ -113,6 +113,9 @@ VOICE_ECHO_SIMULATION_SAMPLES :: 500 * VOICE_SAMPLES_PER_MS
 VOICE_ECHO_SIMULATION_MIN_DELAY_MS :: 20
 VOICE_ECHO_SIMULATION_MAX_DELAY_MS :: 400
 VOICE_ECHO_SIMULATION_MAX_GAIN :: f32(2)
+// The sound of a shared screen (#226) goes to a device in pieces of 10 ms: each frame of it has to
+// be there that much before its sound plays.
+VOICE_SOUND_TURN_SAMPLES :: SOUND_SAMPLE_RATE / 100
 
 // The first loud frame of an attack is normally one frame old when the second one opens the gate,
 // or a few when the device delivers in larger pieces. After a stall of the capture it can be much
@@ -454,6 +457,13 @@ VoiceSpeaker :: struct {
 	background:    VoiceBackground,
 }
 
+// One place of the sound playout's on a playback device.
+VoiceSoundOutput :: struct {
+	// SoundPlayer.serial: another sound has the place when it changes.
+	serial: u64,
+	stream: ^SDL.AudioStream,
+}
+
 VoiceEngine :: struct {
 	config:              VoiceEngineConfig, // strings owned
 	allocator:           mem.Allocator,
@@ -579,6 +589,22 @@ VoiceEngine :: struct {
 	sinkFlushCompleted:  u64,
 	// Empty unless built with HAYCHAT_TEST_FAULTS.
 	faults:              VoiceReceiveFaults,
+	// The sound of shared screens (#226, VoiceEngine_bindSound). The voice thread holds soundMutex
+	// while it plays it, and takes the worker mutex under it to ask for lost frames. Others hold it
+	// only to change what is bound, and the voice thread waits for them that long. It only looks
+	// there while soundBound (atomic).
+	soundMutex:          sync.Mutex,
+	soundBound:          bool,
+	// The voice thread has soundMutex.
+	soundHeld:           bool,
+	// Others' sounds, to be played.
+	soundPlayout:        ^SoundPlayout,
+	// This computer's own while it is shared, for the echo canceller's reference (its ring
+	// .EchoReference, which only the voice thread reads; package S-G).
+	soundCapture:        ^SoundCapture,
+	soundOutputs:        [SOUND_LISTENS_MAX]VoiceSoundOutput,
+	soundFrame:          [SOUND_FRAME_SAMPLES * SOUND_CHANNELS]f32,
+	soundMono:           [SOUND_FRAME_SAMPLES]f32,
 	// Per-speaker volume and local mute. Any thread writes the table under
 	// speakerControlMutex and then bumps speakerControlVersion (atomic); the voice thread
 	// copies it into appliedControls when the version moved, at the start of a step, so it
@@ -867,6 +893,7 @@ VoiceEngine_open :: proc(engine: ^VoiceEngine) -> bool {
 // VoiceEngine_close releases what VoiceEngine_open created. The voice thread must not run.
 VoiceEngine_close :: proc(engine: ^VoiceEngine) {
 	sync.atomic_store(&engine.opened, false)
+	VoiceEngine_bindSound(engine, nil, nil)
 	for &speaker in engine.speakers {
 		if speaker.active {
 			VoiceEngine_releaseSpeaker(engine, &speaker)
@@ -1454,6 +1481,38 @@ VoiceEngine_snapshot :: proc(engine: ^VoiceEngine) -> VoiceEngineSnapshot {
 	return engine.published
 }
 
+// Gives the voice thread the sound of shared screens (#226): playout is what others share and this
+// client listens to, capture what this computer shares; nil for none. Once it has returned, the
+// voice thread does not touch what was bound before, which may then be freed. From any thread that
+// does not hold the worker's lock: the voice thread takes that one while it holds this.
+VoiceEngine_bindSound :: proc(
+	engine: ^VoiceEngine,
+	playout: ^SoundPlayout,
+	capture: ^SoundCapture,
+) {
+	sync.mutex_guard(&engine.soundMutex)
+	if playout != engine.soundPlayout {
+		for &output in engine.soundOutputs {
+			VoiceSoundOutput_close(&output)
+		}
+		if engine.soundPlayout != nil {
+			SoundPlayout_release(engine.soundPlayout)
+		}
+	}
+	engine.soundPlayout = playout
+	engine.soundCapture = capture
+	sync.atomic_store(&engine.soundBound, playout != nil || capture != nil)
+}
+
+@(private = "file")
+VoiceSoundOutput_close :: proc(output: ^VoiceSoundOutput) {
+	if output.stream != nil {
+		// Destroying a bound stream unbinds it.
+		SDL.DestroyAudioStream(output.stream)
+	}
+	output^ = {}
+}
+
 // ── Inbound seam (any thread) ─────────────────────────────────────
 
 // VoiceEngine_pushInbound queues one received frame for the voice thread. The opus bytes are
@@ -1519,7 +1578,17 @@ VoiceEngine_step :: proc(engine: ^VoiceEngine) {
 	VoiceEngine_applyControls(engine)
 	VoiceEngine_capture(engine, now)
 	VoiceEngine_drainInbound(engine, now)
+	// Held until the sound is played: what is bound may be freed after it.
+	if sync.atomic_load(&engine.soundBound) {
+		sync.mutex_lock(&engine.soundMutex)
+		engine.soundHeld = true
+		VoiceEngine_serviceSound(engine, now)
+	}
 	VoiceEngine_playout(engine, now)
+	if engine.soundHeld {
+		engine.soundHeld = false
+		sync.mutex_unlock(&engine.soundMutex)
+	}
 	VoiceEngine_serveSinkFlush(engine)
 	VoiceEngine_expireSpeakers(engine, now)
 	VoiceEngine_publish(engine)
@@ -2368,6 +2437,7 @@ VoiceEngine_playout :: proc(engine: ^VoiceEngine, now: f64) {
 				}
 			}
 		}
+		VoiceEngine_playSoundOnDevice(engine, nowSample, target / size_of(f32), reference)
 		if reference {
 			VoiceEngine_emitEchoReference(engine, nowSample)
 		}
@@ -2407,6 +2477,7 @@ VoiceEngine_playMixedFrame :: proc(engine: ^VoiceEngine, now: f64) {
 			mix[index] += sample * gain
 		}
 	}
+	VoiceEngine_mixSound(engine, now, mix)
 	volume := engine.appliedOutputVolume
 	for &sample in mix {
 		sample = clamp(sample * volume, -1, 1)
@@ -2420,6 +2491,137 @@ VoiceEngine_playMixedFrame :: proc(engine: ^VoiceEngine, now: f64) {
 	if engine.sinkFile != nil {
 		if _, writeErr := os.write(engine.sinkFile, mem.slice_to_bytes(mix)); writeErr != nil {
 			engine.stats.sinkWriteErrors += 1
+		}
+	}
+}
+
+// ── The sound of shared screens (#226) ────────────────────────────
+
+// What this client listens to, or nil.
+@(private = "file")
+VoiceEngine_heardSound :: proc(engine: ^VoiceEngine) -> ^SoundPlayout {
+	if !engine.soundHeld ||
+	   engine.soundPlayout == nil ||
+	   engine.soundPlayout.buffers == nil ||
+	   sync.atomic_load(&engine.deafened) {
+		return nil
+	}
+	return engine.soundPlayout
+}
+
+// The clock that the worker stamps arrivals with.
+@(private = "file")
+VoiceEngine_soundClockMS :: proc(engine: ^VoiceEngine) -> f64 {
+	return engine.config.unpaced ? engine.mediaClockMS : soundNowMS()
+}
+
+@(private = "file")
+VoiceEngine_serviceSound :: proc(engine: ^VoiceEngine, now: f64) {
+	playout := VoiceEngine_heardSound(engine)
+	if playout == nil {
+		return
+	}
+	// A file or null sink plays what it took last until it takes the next.
+	unheardMS: [SOUND_LISTENS_MAX]f64 = clamp(engine.nextPlayoutMS - now, 0, VOICE_FRAME_MS)
+	for output, index in engine.soundOutputs {
+		if output.stream != nil {
+			queued := int(SDL.GetAudioStreamQueued(output.stream))
+			unheardMS[index] = f64(queued / (size_of(f32) * SOUND_CHANNELS)) / VOICE_SAMPLES_PER_MS
+		}
+	}
+	SoundPlayout_service(playout, VoiceEngine_soundClockMS(engine), unheardMS)
+}
+
+// Tops up each sound's stream on the device to target samples, as the speakers' are. What is played
+// goes to the echo canceller's reference as (L + R) / 2.
+@(private = "file")
+VoiceEngine_playSoundOnDevice :: proc(
+	engine: ^VoiceEngine,
+	nowSample: i64,
+	target: int,
+	reference: bool,
+) {
+	playout := VoiceEngine_heardSound(engine)
+	if playout == nil {
+		return
+	}
+	nowMS := VoiceEngine_soundClockMS(engine)
+	for &player, index in playout.buffers.players {
+		output := &engine.soundOutputs[index]
+		if output.serial != player.serial {
+			VoiceSoundOutput_close(output)
+			if player.active {
+				VoiceEngine_openSoundOutput(engine, output, player.serial)
+			}
+		}
+		if output.stream == nil {
+			continue
+		}
+		for {
+			queued := int(SDL.GetAudioStreamQueued(output.stream))
+			if queued < 0 || queued / (size_of(f32) * SOUND_CHANNELS) >= target {
+				break
+			}
+			queued /= size_of(f32) * SOUND_CHANNELS
+			frame := engine.soundFrame[:VOICE_SOUND_TURN_SAMPLES * SOUND_CHANNELS]
+			// What the device plays after more or less than usual counts as asked for that much
+			// later or earlier. Otherwise the first pieces, which fill the stream at once, would
+			// take that much out of the buffer, and the steering need seconds to bring it back.
+			askedMS := nowMS - f64(target - queued) / VOICE_SAMPLES_PER_MS
+			if !SoundPlayer_pull(&player, playout, askedMS, frame) {
+				break
+			}
+			size := i32(len(frame) * size_of(f32))
+			_ = SDL.PutAudioStreamData(output.stream, raw_data(frame), size)
+			if reference {
+				mono := engine.soundMono[:VOICE_SOUND_TURN_SAMPLES]
+				for &sample, at in mono {
+					sample = (frame[2 * at] + frame[2 * at + 1]) / 2
+				}
+				VoiceEngine_addEchoReference(
+					engine,
+					nowSample + i64(queued),
+					mono,
+					engine.appliedOutputVolume,
+				)
+			}
+		}
+	}
+}
+
+@(private = "file")
+VoiceEngine_openSoundOutput :: proc(
+	engine: ^VoiceEngine,
+	output: ^VoiceSoundOutput,
+	serial: u64,
+) {
+	output.serial = serial
+	spec := VOICE_PLAYBACK_SPEC
+	stream := SDL.CreateAudioStream(&spec, &spec)
+	if stream != nil && !SDL.BindAudioStream(engine.playbackDevice, stream) {
+		SDL.DestroyAudioStream(stream)
+		stream = nil
+	}
+	output.stream = stream
+}
+
+// Adds 20 ms of each sound, as (L + R) / 2, to what a file or null sink plays at now. That is
+// counted time, without the turns' jitter, which the sounds' steering would take for drift.
+@(private = "file")
+VoiceEngine_mixSound :: proc(engine: ^VoiceEngine, now: f64, mix: []f32) {
+	playout := VoiceEngine_heardSound(engine)
+	if playout == nil {
+		return
+	}
+	nowMS := VoiceEngine_soundClockMS(engine)
+	if !engine.config.unpaced {
+		nowMS -= max(now - engine.nextPlayoutMS, 0)
+	}
+	for &player in playout.buffers.players {
+		if player.active && SoundPlayer_pull(&player, playout, nowMS, engine.soundFrame[:]) {
+			for &sample, index in mix {
+				sample += (engine.soundFrame[2 * index] + engine.soundFrame[2 * index + 1]) / 2
+			}
 		}
 	}
 }

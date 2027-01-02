@@ -28,13 +28,13 @@ import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "core:time"
 import "vpx"
 
 VIDEO_WANTED_DEBOUNCE_MS :: 500
 VIDEO_TEMPORAL_LAYERS_SENT :: VIDEO_DEFAULT_TEMPORAL_LAYERS
 
 VIDEO_NOT_IN_VOICE_MESSAGE :: "Join this room's voice to share video"
-VIDEO_NO_SOUND_SOURCE_MESSAGE :: "This version cannot share sound"
 VIDEO_SCREEN_UNAVAILABLE_MESSAGE :: "Screen sharing is not available on this system"
 VIDEO_SOURCE_ENDED_MESSAGE :: "The video source stopped"
 VIDEO_EXHAUSTED_MESSAGE :: "The stream ran out of frame numbers"
@@ -52,7 +52,7 @@ VIDEO_NO_SCREEN_PERMISSION_MESSAGE :: "You may not share your screen in this roo
 
 VideoLocalStatus :: enum u8 {
 	Off,
-	Opening, // the screen portal's picker is open (a thread waits for it)
+	Opening, // a thread opens the source: the screen portal's picker, or the capture of sound
 	Starting, // ClientVideoStart sent; nothing goes out before ServerVideoBitrate
 	Live,
 }
@@ -77,6 +77,8 @@ VideoLocalStream :: struct {
 	wanted:       bool,
 	status:       VideoLocalStatus,
 	sender:       ^VideoStreamSender,
+	// Instead of sender: the sound beside the own screen (sound_state.odin).
+	sound:        ^SoundSender,
 	opener:       ^VideoScreenOpener,
 	// The last ServerVideoBitrate for it.
 	hasBitrate:   bool,
@@ -123,11 +125,13 @@ VideoStateSink :: struct {
 // a shared screen is none of them (#226).
 VIDEO_PICTURE_KINDS :: bit_set[common.VideoStreamKind]{.Camera, .Screen}
 
-// One room's streams as the server last listed them, without the sound of shared screens. Owned.
+// One room's streams as the server last listed them: the pictures, and apart from them the sound of
+// shared screens. Owned.
 VideoRoomStreams :: struct {
 	serverID: int,
 	roomID:   int,
 	streams:  [dynamic]common.VideoStreamInfo,
+	sounds:   [dynamic]common.VideoStreamInfo,
 }
 
 VideoNoteKind :: enum u8 {
@@ -151,6 +155,8 @@ ClientVideoState :: struct {
 	local:         [common.VideoStreamKind]VideoLocalStream,
 	roomStreams:   [dynamic]VideoRoomStreams,
 	subscriptions: [dynamic]VideoSubscription,
+	// Others' shared sound (sound_state.odin).
+	sound:         ClientSoundState,
 	// V11: the room the main pane shows (State_videoSetViewing); unset means "the voice room".
 	viewingSet:    bool,
 	viewingServer: int,
@@ -174,6 +180,7 @@ ClientVideoState :: struct {
 
 VideoRoomStreams_deinit :: proc(entry: ^VideoRoomStreams) {
 	delete(entry.streams)
+	delete(entry.sounds)
 	entry^ = {}
 }
 
@@ -193,6 +200,7 @@ ClientVideoState_deinit :: proc(video: ^ClientVideoState) {
 	}
 	delete(video.roomStreams)
 	delete(video.subscriptions)
+	ClientSoundState_deinit(&video.sound)
 	delete(video.lastError)
 	for &note in video.notes {
 		delete(note.message)
@@ -233,7 +241,7 @@ State_videoSettings :: proc(state: ^State, serverID: int) -> common.VideoSetting
 	return common.VIDEO_SETTINGS_DEFAULT
 }
 
-// The streams the server last listed for a room (only while this client is in its voice).
+// The pictures the server last listed for a room (only while this client is in its voice).
 // Borrowed until the next video event.
 State_videoRoomStreams :: proc(state: ^State, serverID, roomID: int) -> []common.VideoStreamInfo {
 	for &entry in state.video.roomStreams {
@@ -307,8 +315,9 @@ State_videoCanStart :: proc(
 	ok: bool,
 	reason: string,
 ) {
-	if kind not_in VIDEO_PICTURE_KINDS {
-		return false, VIDEO_NO_SOUND_SOURCE_MESSAGE
+	if kind == .ScreenSound {
+		problem := State_soundCanStart(state)
+		return problem == .None, soundProblemText(problem)
 	}
 	voice := &state.voice
 	if voice.status != .Joined || voice.roomID == 0 {
@@ -428,11 +437,18 @@ State_videoStartStream :: proc(state: ^State, kind: common.VideoStreamKind) -> b
 	}
 	local.wanted = true
 	ClientVideoState_setError(&state.video, "")
+	if kind == .ScreenSound {
+		return State_soundOpenLocal(state)
+	}
 	return State_videoOpenLocal(state, kind)
 }
 
-// Stops sharing kind: tells the server, stops the sender and forgets the want.
+// Stops sharing kind: tells the server, stops the sender and forgets the want. The screen takes its
+// sound along.
 State_videoStop :: proc(state: ^State, kind: common.VideoStreamKind) {
+	if kind == .Screen {
+		State_videoStop(state, .ScreenSound)
+	}
 	local := &state.video.local[kind]
 	local.wanted = false
 	if local.status == .Starting || local.status == .Live {
@@ -466,6 +482,9 @@ State_videoCloseLocal :: proc(state: ^State, kind: common.VideoStreamKind) {
 		free(sender)
 		local.sender = nil
 	}
+	if kind == .ScreenSound {
+		State_soundCloseLocal(state)
+	}
 	local.status = .Off
 	local.hasBitrate = false
 	local.bitrate = {}
@@ -476,7 +495,6 @@ State_videoCloseLocal :: proc(state: ^State, kind: common.VideoStreamKind) {
 }
 
 // Ends kind's stream from this side with a reason: the server is told, the want goes.
-@(private = "file")
 State_videoEndLocal :: proc(state: ^State, kind: common.VideoStreamKind, reason: string) {
 	serverID, roomID := 0, 0
 	if session := state.video.session; session != nil {
@@ -609,6 +627,8 @@ State_videoBeginStream :: proc(
 		maxWidth     = maxWidth,
 		maxHeight    = maxHeight,
 		maxFps       = maxFps,
+		// The sound beside a screen counts from the same moment.
+		originNS     = kind == .Screen ? session.startNS : 0,
 		previewStore = session.store,
 		previewKey   = VideoStreamKey {
 			serverID = session.serverID,
@@ -681,7 +701,12 @@ State_videoApplyTargets :: proc(state: ^State) {
 			targets[kind] = local.bitrate.targetKbps
 		}
 	}
-	fitted := videoSessionFitTargets(targets, session.packetsPerSecond, session.bytesPerSecond)
+	fitted := videoSessionFitTargets(
+		targets,
+		session.packetsPerSecond,
+		session.bytesPerSecond,
+		State_soundApplyTarget(state, session),
+	)
 	for &local, kind in state.video.local {
 		if fitted[kind] > 0 {
 			VideoStreamSender_setTarget(local.sender, fitted[kind])
@@ -702,11 +727,16 @@ State_videoBitrate :: proc(
 	}
 	local := &state.video.local[payload.kind]
 	sender := local.sender
-	if sender == nil {
+	if sender == nil && local.sound == nil {
 		return
 	}
 	local.hasBitrate = true
 	local.bitrate = payload
+	if sender == nil {
+		State_videoApplyTargets(state)
+		local.status = .Live
+		return
+	}
 	userWidth, userHeight, userFps := State_videoUserLimits(state, payload.kind)
 	videoMinCap :: proc(a, b: int) -> int {
 		if a <= 0 {
@@ -736,7 +766,13 @@ State_videoDrops :: proc(state: ^State, serverID: int, payload: common.ServerVid
 		return
 	}
 	local := &state.video.local[payload.kind]
-	if local.sender == nil || local.sender.streamSessionID != payload.streamSessionId {
+	running := false
+	if local.sender != nil {
+		running = local.sender.streamSessionID == payload.streamSessionId
+	} else if local.sound != nil {
+		running = local.sound.streamSessionID == payload.streamSessionId
+	}
+	if !running {
 		return
 	}
 	local.streamDrops = {}
@@ -763,6 +799,46 @@ State_videoKeyframeRequested :: proc(
 	}
 }
 
+// Whether the server has listed the run of kind that this client shares now.
+@(private = "file")
+State_videoRunIsListed :: proc(state: ^State, kind: common.VideoStreamKind) -> bool {
+	local := &state.video.local[kind]
+	session := state.video.session
+	id: common.VideoStreamSessionID
+	streams: []common.VideoStreamInfo
+	if local.sender != nil {
+		id = local.sender.streamSessionID
+		streams = State_videoRoomStreams(state, session.serverID, session.roomID)
+	} else if local.sound != nil {
+		id = local.sound.streamSessionID
+		streams = State_soundRoomStreams(state, session.serverID, session.roomID)
+	}
+	for stream in streams {
+		if stream.streamSessionId == id {
+			return true
+		}
+	}
+	return false
+}
+
+// ServerVideoStreamEnded. It does not say which run it means, and it may have crossed a stop and a
+// new start of the user's. But the server lists each run that it takes, and ends none before: one
+// that it has not listed goes on. Were it closed here, the server would keep it without a sender.
+State_videoStreamEnded :: proc(
+	state: ^State,
+	serverID, roomID: int,
+	kind: common.VideoStreamKind,
+	reason: ^string,
+) {
+	if State_videoSessionIs(state, serverID, roomID) &&
+	   common.videoStreamKindIsKnown(kind) &&
+	   state.video.local[kind].status != .Off &&
+	   !State_videoRunIsListed(state, kind) {
+		return
+	}
+	State_videoStreamOver(state, serverID, roomID, kind, reason)
+}
+
 // ServerVideoStartRejected and ServerVideoStreamEnded: kind's stream is over, with the server's
 // reason (taken from reason^ when it applies).
 State_videoStreamOver :: proc(
@@ -780,6 +856,11 @@ State_videoStreamOver :: proc(
 	}
 	local.wanted = false
 	State_videoCloseLocal(state, kind)
+	if kind == .Screen {
+		// The server has ended its sound with it, and said so before.
+		state.video.local[.ScreenSound].wanted = false
+		State_videoCloseLocal(state, .ScreenSound)
+	}
 	delete(state.video.lastError)
 	state.video.lastError = reason^
 	reason^ = ""
@@ -795,9 +876,8 @@ State_videoSettingsChanged :: proc(state: ^State, serverID: int, settings: commo
 // ServerVideoStreams: takes streams^ (cleared) as roomID's full list. The video session's
 // receiver and this client's subscriptions follow it.
 //
-// This client plays no sound of a shared screen yet (#226). It is taken out here, so nothing behind
-// it sees such a stream: no tile, no subscription, no picture in the corner. Its frames, should
-// some come, end in ClientServerTransport_receiveVideoDatagram.
+// The sound of shared screens (#226) goes into a list of its own here, so nothing that is about
+// pictures sees such a stream: no tile, no picture in the corner, no quality to choose.
 State_videoReceiveStreams :: proc(
 	state: ^State,
 	serverID, roomID: int,
@@ -810,14 +890,23 @@ State_videoReceiveStreams :: proc(
 		streams^ = nil
 		return
 	}
-	for index := len(streams) - 1; index >= 0; index -= 1 {
-		if streams[index].kind not_in VIDEO_PICTURE_KINDS {
+	sounds: [dynamic]common.VideoStreamInfo
+	for index := 0; index < len(streams); {
+		if streams[index].kind == .ScreenSound {
+			append(&sounds, streams[index])
 			ordered_remove(streams, index)
+		} else {
+			index += 1
 		}
 	}
 	append(
 		&state.video.roomStreams,
-		VideoRoomStreams{serverID = serverID, roomID = roomID, streams = streams^},
+		VideoRoomStreams {
+			serverID = serverID,
+			roomID = roomID,
+			streams = streams^,
+			sounds = sounds,
+		},
 	)
 	streams^ = nil
 	State_videoSyncStreams(state)
@@ -959,6 +1048,8 @@ State_videoFlushSubscriptions :: proc(state: ^State) {
 	if session == nil {
 		return
 	}
+	// What is watched brings its sound.
+	State_soundSync(state)
 	nowMS := State_videoNowMS(state)
 	for &sub in state.video.subscriptions {
 		quality := State_videoEffectiveQuality(state, &sub)
@@ -1135,7 +1226,11 @@ State_videoVoiceJoined :: proc(
 	if index := State_serverConnectionIndex(state^, serverID); index >= 0 {
 		limits = state.serverConnections[index].videoSessionLimits
 	}
+	session.limits = limits
 	session.packetsPerSecond, session.bytesPerSecond = videoSessionPaceRates(limits)
+	session.startNS = time.tick_now()._nsec
+	session.sound.session = session
+	session.sound.allocator = context.allocator
 	session.encryption = encryption
 	session.store = State_videoStore(state)
 	session.allocator = context.allocator
@@ -1155,6 +1250,8 @@ State_videoVoiceJoined :: proc(
 	for sink in state.video.sinks {
 		_ = VideoReceiver_setSink(&session.receiver, sink.userID, sink.kind, sink.mode, sink.path)
 	}
+	_ = SoundPlayout_setSink(&session.sound, state.video.sound.sinkPath)
+	// The screen's sound follows once the server has taken the screen (State_soundTickLocal).
 	for kind in VIDEO_PICTURE_KINDS {
 		if state.video.local[kind].wanted {
 			_ = State_videoOpenLocal(state, kind)
@@ -1182,12 +1279,15 @@ State_videoStopSession :: proc(state: ^State) {
 	for kind in common.VideoStreamKind {
 		State_videoCloseLocal(state, kind)
 	}
+	// The voice thread may still run: it lets go of the session's sound first.
+	State_soundStopSession(state, session)
 	ClientNetworkWorker_lock(session.worker)
 	if session.transport.video.session == session {
 		session.transport.video = {}
 	}
 	ClientNetworkWorker_unlock(session.worker)
 	VideoReceiver_stop(&session.receiver)
+	SoundPlayout_destroy(&session.sound)
 	VideoKeyTable_wipe(&session.keys)
 	State_videoRemoveRoomStreams(state, session.serverID, session.roomID)
 	clear(&state.video.subscriptions)
@@ -1273,6 +1373,7 @@ State_videoTick :: proc(state: ^State) {
 		}
 		State_videoShowTooDetailed(state, kind)
 	}
+	State_soundTickLocal(state)
 	State_videoFlushSubscriptions(state)
 }
 
@@ -1284,8 +1385,8 @@ State_videoNextDeadlineMS :: proc(state: ^State) -> i64 {
 	if state.video.session == nil {
 		return wait
 	}
-	for kind in VIDEO_PICTURE_KINDS {
-		if state.video.local[kind].sender != nil || state.video.local[kind].opener != nil {
+	for &local in state.video.local {
+		if local.sender != nil || local.sound != nil || local.opener != nil {
 			poll := i64(VIDEO_RECEIVE_POLL_MS * 10)
 			wait = wait < 0 ? poll : min(wait, poll)
 		}

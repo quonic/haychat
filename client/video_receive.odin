@@ -87,7 +87,8 @@ VIDEO_TRACKED_LAYERS :: common.VIDEO_TEMPORAL_LAYERS_MAX
 VIDEO_RECEIVE_POLL_MS :: 20
 // The same while a frame is unfinished, whose repairs have to be asked for in time.
 VIDEO_REPAIR_POLL_MS :: 5
-// NACKs stay a little under the relay's limit, whose bucket refills on another clock.
+// NACKs stay a little under the relay's limit, whose bucket refills on another clock. While this
+// client listens to a shared screen's sound, part of it is the sound's (videoNackRate).
 VIDEO_NACK_RATE :: 0.9 * common.VIDEO_NACKS_PER_SECOND
 VIDEO_SINK_PATH_MAX :: 512
 
@@ -1138,60 +1139,42 @@ VideoReceiver_openFrame :: proc(
 	stream: ^VideoReceiveStream,
 	frame: ^VideoAssembledFrame,
 ) -> []u8 {
-	encryption := &receiver.session.encryption
-	if frame.flags & common.VIDEO_FRAGMENT_FLAG_SEALED == 0 {
-		stream.stats.notSealed += 1
-		return nil
-	}
-	_, keyID, headerOK := common.peekVideoFrameHeader(frame.data)
-	if !headerOK {
-		stream.stats.openFailures += 1
-		return nil
-	}
-	speakerKeys, version := VideoKeyTable_copySpeakerKeys(
-		&receiver.session.keys,
-		u32(stream.config.userID),
-	)
-	defer crypto.zero_explicit(&speakerKeys, size_of(speakerKeys))
-	voiceKey := videoSpeakerKeyForKeyID(&speakerKeys, keyID)
-	if voiceKey == nil {
-		stream.stats.noKey += 1
-		stream.stats.waitingForKey = true
-		stream.noKeyVersion = version
-		return nil
-	}
-	stream.stats.waitingForKey = false
-	derived := VideoDerivedKeys_get(
-		&stream.derived,
-		voiceKey,
-		stream.config.streamSessionID,
-		stream.config.kind,
-	)
-	fields := common.VideoFrameAADFields {
-		serverIdentityPublicKey = encryption.serverIdentityPublicKey,
-		roomID                  = receiver.session.roomID,
-		senderUserID            = stream.config.userID,
-		epoch                   = voiceKey.epoch,
-		voiceSessionID          = voiceKey.voiceSessionID,
-		generation              = voiceKey.generation,
-		streamSessionID         = stream.config.streamSessionID,
-		kind                    = stream.config.kind,
-		codec                   = frame.codec,
-		frameNumber             = frame.frameNumber,
-		timestamp               = frame.timestamp,
-		flags                   = frame.flags,
-		layer                   = frame.layer,
-	}
 	if len(receiver.openBuffer) < len(frame.data) {
 		if receiver.openBuffer != nil {
 			delete(receiver.openBuffer, receiver.allocator)
 		}
 		receiver.openBuffer = make([]u8, common.VIDEO_FRAME_MAX_BYTES, receiver.allocator)
 	}
-	opened, result := common.openVideoFrame(&derived.key, fields, frame.data, receiver.openBuffer)
-	if result != .Ok {
+	opened, result, keyVersion := videoOpenFrame(
+		receiver.session,
+		&stream.derived,
+		stream.config.userID,
+		stream.config.streamSessionID,
+		VideoFrameHeader {
+			kind = stream.config.kind,
+			flags = frame.flags,
+			layer = frame.layer,
+			codec = frame.codec,
+			frameNumber = frame.frameNumber,
+			timestamp = frame.timestamp,
+		},
+		frame.data,
+		receiver.openBuffer,
+	)
+	switch result {
+	case .Opened:
+		stream.stats.waitingForKey = false
+	case .NotSealed:
+		stream.stats.notSealed += 1
+	case .Failed:
 		stream.stats.openFailures += 1
-		return nil
+		if keyVersion != 0 {
+			stream.stats.waitingForKey = false // it has the key
+		}
+	case .NoKey:
+		stream.stats.noKey += 1
+		stream.stats.waitingForKey = true
+		stream.noKeyVersion = keyVersion
 	}
 	return opened
 }
@@ -1238,6 +1221,14 @@ VideoReceiver_useFrame :: proc(
 	) {
 	case .Picture:
 		stream.stats.framesDecoded += 1
+		if stream.config.kind == .Screen {
+			SoundPlayout_notePicture(
+				&receiver.session.sound,
+				stream.config.userID,
+				frame.timestamp,
+				videoMonotonicMS(),
+			)
+		}
 		stream.stats.width = stream.decoder.stats.width
 		stream.stats.height = stream.decoder.stats.height
 		stream.tooLargeHold = false
@@ -1303,7 +1294,8 @@ VideoReceiver_service :: proc(
 		return
 	}
 	nowNS := nowMS * 1_000_000
-	if VideoPacer_waitNS(&receiver.nackPacer, nowNS, VIDEO_NACK_RATE, 1) > 0 {
+	rate := videoNackRate(SoundPlayout_isListening(&receiver.session.sound))
+	if VideoPacer_waitNS(&receiver.nackPacer, nowNS, rate, 1) > 0 {
 		return
 	}
 	nack := common.VideoNack {
@@ -1318,7 +1310,7 @@ VideoReceiver_service :: proc(
 		&nack,
 	) {
 		// One that does not go out is as good as lost: its fragments are asked for again.
-		_ = VideoPacer_take(&receiver.nackPacer, nowNS, VIDEO_NACK_RATE, 1)
+		_ = VideoPacer_take(&receiver.nackPacer, nowNS, rate, 1)
 		if VideoSession_sendNack(receiver.session, nack) {
 			stream.stats.nacksSent += 1
 		}

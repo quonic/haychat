@@ -158,3 +158,30 @@ testParseOptionsReadsTheToneLevelOptions :: proc(t: ^testing.T) {
 	_, err = parseOptions({"x.f32", "--freq", "440", "--tone-level", "5", "--min-level", "1"})
 	testing.expect(t, err != "", "expected a level above 0 dBFS to be rejected")
 }
+
+// #226: the two channels of a shared screen's sound, and its pauses.
+@(test)
+testParseOptionsReadsTheChannelAndThePause :: proc(t: ^testing.T) {
+	options, err := parseOptions(
+		{"b.f32", "--freq", "660", "--channels", "2", "--channel", "2", "--pause", "3"},
+	)
+	testing.expectf(
+		t,
+		err == "" && options.channels == 2 && options.channel == 2 && options.pauseSeconds == 3,
+		"unexpected options %v (%q)",
+		options,
+		err,
+	)
+	options, err = parseOptions({"b.f32", "--freq", "660", "--channels", "2"})
+	testing.expectf(t, err == "" && options.channel == 1, "%v (%q)", options, err)
+	bad := [?][]string {
+		{"b.f32", "--freq", "660", "--channel", "2"},
+		{"b.f32", "--freq", "660", "--channels", "2", "--channel", "3"},
+		{"b.f32", "--freq", "660", "--channels", "2", "--channel", "0"},
+		{"b.f32", "--freq", "660", "--pause", "0"},
+	}
+	for args in bad {
+		_, err = parseOptions(args)
+		testing.expectf(t, err != "", "expected %v to be rejected", args)
+	}
+}

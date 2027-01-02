@@ -750,6 +750,18 @@ HeadlessVideoLocalJSON :: struct {
 	fragmentsFailed:  u64,
 	paceWaits:        u64,
 	paceWaitTotalMS:  u64,
+	// Of sound (#226), where a frame is 20 ms and goes out twice when twice says so. framesSent,
+	// bytesSent and encoderKbps mean the same as for pictures.
+	twice:            bool,
+	copiesSent:       u64,
+	framesSilent:     u64,
+	framesPaused:     u64,
+	framesTooFast:    u64,
+	// Lost on purpose (sound-loss).
+	framesLost:       u64,
+	copiesLost:       u64,
+	// How the last one began before it was sealed, in hex (HAYCHAT_TEST_FAULTS builds).
+	lastPacket:       string,
 	// What the server's relay dropped of this run, in all (dropped has the reasons).
 	relayDropped:        int,
 	relaySessionDropped: int,
@@ -816,6 +828,26 @@ HeadlessVideoRemoteJSON :: struct {
 	latencyMaxUS:       u32,
 	decodeTotalUS:      u64,
 	decodeMaxUS:        u64,
+	// Of sound (#226), which is listed while this client listens to it. Frames are 20 ms.
+	playing:            bool,
+	framesPlayed:       u64,
+	framesConcealed:    u64,
+	framesHeld:         u64,
+	pauses:             u64,
+	// How much is buffered and how much should be, the speed it plays at, and how far it is ahead
+	// of the picture (negative: behind; hasOffset: both are there).
+	depthMS:            f64,
+	wantedDepthMS:      f64,
+	latenessMS:         f64,
+	frequencyRatio:     f64,
+	offsetMS:           f64,
+	hasOffset:          bool,
+}
+
+// What did not get as far as the buffer of a sound that this client listens to, by reason.
+HeadlessVideoSoundDropsJSON :: struct {
+	userID:  int,
+	reasons: map[string]u64,
 }
 
 HeadlessVideoNetworkJSON :: struct {
@@ -842,11 +874,11 @@ HeadlessVideoStatsJSON :: struct {
 	network:   HeadlessVideoNetworkJSON,
 	// Only when the server dropped something (#232).
 	relayDrops: []HeadlessVideoRelayDropsJSON,
+	soundDrops: []HeadlessVideoSoundDropsJSON,
 	error:     string,
 }
 
 // Appends counts to list when there are any; returns their sum.
-@(private = "file")
 headlessVideoRelayDrops :: proc(
 	list: ^[dynamic]HeadlessVideoRelayDropsJSON,
 	kind: common.VideoStreamKind,
@@ -945,6 +977,7 @@ headlessCommandVideoStats :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 		}
 		append(&locals, entry)
 	}
+	headlessSoundAppendLocal(state, &locals, &relayDrops)
 	result.local = locals[:]
 	result.relayDrops = relayDrops[:]
 	remotes := make([dynamic]HeadlessVideoRemoteJSON, 0, 8, context.temp_allocator)
@@ -1018,6 +1051,7 @@ headlessCommandVideoStats :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 			}
 			append(&remotes, entry)
 		}
+		result.soundDrops = headlessSoundAppendRemotes(state, session, &remotes)
 		ClientNetworkWorker_lock(state.networkWorker)
 		network := session.transport.videoStats
 		ClientNetworkWorker_unlock(state.networkWorker)
