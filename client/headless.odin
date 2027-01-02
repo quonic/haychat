@@ -2498,10 +2498,29 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"drops that share of received video datagrams, each by chance, or with even exactly " +
 		"that share of the original fragments (a -define:HAYCHAT_TEST_FAULTS=true build, " +
 		"whose environment can set it at start)", headlessCommandVideoLoss},
+	{"sound-source", 1, 0, .None, "sound-source tone:HZ[:HZ][:AMP]|file:PATH|system|none",
+		"what the next sound-start shares: a tone on the left and one on the right, raw F32LE " +
+		"stereo 48 kHz, what this computer plays, or nothing at all", headlessCommandSoundSource},
 	{"sound-start", 0, 0, .None, "sound-start",
-		"starts a stream of sound beside this client's screen (the server refuses it without " +
-		"one: video_rejected); only sound-send sends on it", headlessCommandSoundStart},
-	{"sound-stop", 0, 0, .None, "sound-stop", "stops that stream", headlessCommandSoundStop},
+		"shares sound beside this client's screen, as soon as that runs; live at video_bitrate " +
+		"(refused: video_rejected)", headlessCommandSoundStart},
+	{"sound-stop", 0, 0, .None, "sound-stop", "stops sharing sound",
+		headlessCommandSoundStop},
+	{"sound-sink", 1, 0, .None, "sound-sink file:PATH|null",
+		"from now on this client plays the sound of the screens that it watches, and appends " +
+		"each to PATH.USER_ID (raw F32LE stereo 48 kHz)", headlessCommandSoundSink},
+	{"sound-volume", 2, 0, .None, "sound-volume USER_ID PERCENT",
+		"plays the sound of that user's screen at 0 to 200 %", headlessCommandSoundVolume},
+	{"sound-mute", 2, 0, .None, "sound-mute USER_ID on|off",
+		"stops or resumes the sound of that user's screen, for this client only",
+		headlessCommandSoundMute},
+	{"sound-loss", 1, 0, .None, "sound-loss FRACTION",
+		"drops that share of the datagrams of sound that this client sends, copies too " +
+		"(test builds)", headlessCommandSoundLoss},
+	{"sound-announce", 1, 0, .None, "sound-announce on|off",
+		"starts or stops a stream of sound at the server without any source, asking this client " +
+		"for no leave (refused: video_rejected); only sound-send sends on it",
+		headlessCommandSoundAnnounce},
 	{"sound-send", 1, 0, .None, "sound-send COUNT",
 		"sends COUNT made-up frames of sound (at most 50), each twice, in a room without " +
 		"encryption", headlessCommandSoundSend},
@@ -2779,7 +2798,7 @@ HeadlessHarness :: struct {
 	measure:              HeadlessMeasureProbe,
 	lineTimes:            bool,
 	pictures:             HeadlessPictures, // headless_pictures.odin
-	soundFrames:          u32, // sent since sound-start (headless_sound.odin)
+	soundFrames:          u32, // sent since sound-announce (headless_sound.odin)
 }
 
 HeadlessHarness_deinit :: proc(harness: ^HeadlessHarness) {

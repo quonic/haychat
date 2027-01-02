@@ -78,8 +78,9 @@ videoSoundTestView :: proc(state: ^State) -> string {
 	return strings.to_string(view)
 }
 
-// A viewer sees the same with and without the sound beside a screen: no tile, no button, no line,
-// no subscription. That holds for the sound alone, too.
+// A viewer whose client plays no shared sound (State_soundSetPlayed) sees the same with and without
+// the sound beside a screen: no tile, no button, no line, no subscription. That holds for the sound
+// alone, too.
 @(test)
 testVideoSoundIsNotShown :: proc(t: ^testing.T) {
 	testHoldLock(t, &videoControlSendBridgeTestMutex, testVideoUIRestore)
@@ -143,7 +144,8 @@ testVideoSoundIsNotShown :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// Sound has no button, and nothing starts it: a slip in a caller must not open a camera for it.
+// Sound has no button yet, and does not start without a screen: a slip in a caller must not open a
+// camera for it.
 @(test)
 testVideoSoundHasNoButton :: proc(t: ^testing.T) {
 	state := testVideoUIState(433, 2)
@@ -151,8 +153,6 @@ testVideoSoundHasNoButton :: proc(t: ^testing.T) {
 	buttons := buildVoiceBarVideoButtons(&state)
 	testing.expect_value(t, buttons[.ScreenSound], VoiceBarVideoButton{})
 	testing.expect(t, buttons[.Camera].label != "" && buttons[.Screen].label != "", "pictures")
-	ok, reason := State_videoCanStart(&state, .ScreenSound)
-	testing.expect(t, !ok && reason == VIDEO_NO_SOUND_SOURCE_MESSAGE, reason)
 	testing.expect(t, !State_videoStartStream(&state, .ScreenSound), "expected no start")
 	testing.expect_value(t, state.video.local[.ScreenSound].status, VideoLocalStatus.Off)
 	quality, change := videoWantedQuality(.ScreenSound, true, true, 640, 0)

@@ -104,6 +104,13 @@ VideoPacer_take :: proc(pacer: ^VideoPacer, nowNS: i64, rate: f64, amount: int) 
 	return true
 }
 
+// Takes amount whether it is there or not, for what does not wait (the sound of a shared screen):
+// those that do wait make up for it.
+VideoPacer_charge :: proc(pacer: ^VideoPacer, nowNS: i64, rate: f64, amount: int) {
+	VideoPacer_refill(pacer, nowNS, rate)
+	pacer.tokens -= f64(amount)
+}
+
 // The rates (packets and bytes a second, over whole datagrams, with one second's burst) all of a
 // session's streams together stay under, for the relay's caps limits (ServerAuthSuccess
 // .videoSession, protocol 41). A cap that is not positive is no limit this client can pace to:
@@ -119,25 +126,29 @@ videoSessionPaceRates :: proc(
 	return
 }
 
-// The targets the session's streams encode at: the server's (kbps, 0 for a kind that sends
-// nothing), scaled down by one factor when together they are more than the session may send.
+// The targets the session's pictures encode at: the server's (kbps, 0 for a kind that sends
+// nothing), scaled down by one factor when together they are more than the session may send. The
+// sound of a shared screen is not among them: what it uses comes off before (sound_send.odin).
 // Without it the encoder would fill the pacer: a low cap then means a few large frames, each
 // waiting seconds, instead of a lower quality (the server lowers a target only for loss, and
 // pacing leaves none).
 videoSessionFitTargets :: proc(
 	targets: [common.VideoStreamKind]int,
 	packetsPerSecond, bytesPerSecond: f64,
+	sound := SoundRates{},
 ) -> [common.VideoStreamKind]int {
+	assert(targets[.ScreenSound] == 0, "sound is not fitted with the pictures")
 	total := 0
 	for target in targets {
 		total += max(target, 0)
 	}
 	available := max(f64)
 	if bytesPerSecond > 0 {
-		available = bytesPerSecond
+		available = max(bytesPerSecond - sound.bytes, 0)
 	}
 	if packetsPerSecond > 0 {
-		available = min(available, packetsPerSecond * common.VIDEO_FRAGMENT_PAYLOAD_MAX)
+		packets := max(packetsPerSecond - sound.packets, 0)
+		available = min(available, packets * common.VIDEO_FRAGMENT_PAYLOAD_MAX)
 	}
 	availableKbps := available * 8 / 1000 * VIDEO_SESSION_TARGET_SHARE
 	if f64(total) <= availableKbps {
@@ -422,34 +433,20 @@ VideoStreamSender_seal :: proc(
 	if stream.sealBuffer == nil {
 		stream.sealBuffer = make([]u8, common.VIDEO_FRAME_MAX_BYTES, stream.allocator)
 	}
-	derived := VideoDerivedKeys_get(
-		&stream.derived,
+	sealed, ok := videoSealFrame(
+		stream.session,
 		&stream.sendKey,
+		&stream.derived,
 		stream.streamSessionID,
-		stream.kind,
+		header,
+		frame.data,
+		stream.sealBuffer,
 	)
-	encryption := &stream.session.encryption
-	fields := common.VideoFrameAADFields {
-		serverIdentityPublicKey = encryption.serverIdentityPublicKey,
-		roomID                  = stream.session.roomID,
-		senderUserID            = encryption.selfUserID,
-		epoch                   = stream.sendKey.epoch,
-		voiceSessionID          = stream.sendKey.voiceSessionID,
-		generation              = stream.sendKey.generation,
-		streamSessionID         = stream.streamSessionID,
-		kind                    = stream.kind,
-		codec                   = header.codec,
-		frameNumber             = header.frameNumber,
-		timestamp               = header.timestamp,
-		flags                   = header.flags,
-		layer                   = header.layer,
-	}
-	n, result := common.sealVideoFrame(&derived.key, fields, frame.data, stream.sealBuffer)
-	if result != .Ok {
+	if !ok {
 		videoSendAdd(&stream.stats.framesSealFailed, 1)
 		return nil
 	}
-	return stream.sealBuffer[:n]
+	return sealed
 }
 
 // What to ask of time.sleep to sleep at least duration. On Windows it counts in milliseconds and

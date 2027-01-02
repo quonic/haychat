@@ -170,6 +170,9 @@ VideoSenderConfig :: struct {
 	keyframeIntervalSeconds: int,
 	onEncoded:               VideoEncodedFrameProc,
 	onEncodedUserdata:       rawptr,
+	// Since when the stream's time stamps count, on time.tick_now's clock: 0 for the source's own
+	// start. A screen and its sound have the same (#226).
+	originNS:                i64,
 	// Self view: when set, each picture is published here under previewKey before encoding.
 	previewStore:            ^VideoFrameStore,
 	previewKey:              VideoStreamKey,
@@ -247,6 +250,10 @@ VideoSender :: struct {
 	captureThread:    ^thread.Thread,
 	encodeThread:     ^thread.Thread,
 	callbackContext:  runtime.Context,
+	// What config.originNS adds to the source's time stamps. The capture thread sets it before it
+	// hands over the first picture.
+	timestampBase:    i64,
+	hasTimestampBase: bool,
 	// The frame being reported to onEncoded (encode thread only).
 	pendingTimestamp: i64,
 	pendingWidth:     int,
@@ -428,6 +435,12 @@ VideoSender_stats :: proc(sender: ^VideoSender) -> VideoSenderStats {
 	return stats
 }
 
+// A time in the unit of the time stamps.
+videoTicksFromNS :: proc(ns: i64) -> i64 {
+	TICKS_PER_MS :: common.VIDEO_TIMESTAMP_RATE / 1000
+	return ns / 1_000_000 * TICKS_PER_MS + ns % 1_000_000 * TICKS_PER_MS / 1_000_000
+}
+
 @(private = "file")
 videoAddRelaxed :: proc(counter: ^u64, value: u64) {
 	sync.atomic_add_explicit(counter, value, .Relaxed)
@@ -468,6 +481,12 @@ VideoSender_captureOnce :: proc(sender: ^VideoSender, timeoutMS: int) -> VideoCa
 		return .Error
 	}
 	videoAddRelaxed(&sender.stats.framesCaptured, 1)
+	if sender.config.originNS != 0 && !sender.hasTimestampBase {
+		// The source counts from about now.
+		sinceNS := time.tick_now()._nsec - sender.config.originNS
+		sender.timestampBase = videoTicksFromNS(sinceNS) - frame.timestamp
+		sender.hasTimestampBase = true
+	}
 	maxFps := sync.atomic_load(&sender.maxFps)
 	if !VideoRateLimiter_accept(&sender.rateLimiter, frame.timestamp, maxFps) {
 		videoAddRelaxed(&sender.stats.framesRateLimited, 1)
@@ -535,7 +554,7 @@ videoSenderEncodedCallback :: proc "c" (userdata: rawptr, frame: ^vpx.EncodedFra
 	encoded := VideoEncodedFrame {
 		kind        = sender.config.kind,
 		frameNumber = sender.nextFrameNumber,
-		timestamp   = u32(sender.pendingTimestamp & 0xffff_ffff),
+		timestamp   = u32((sender.pendingTimestamp + sender.timestampBase) & 0xffff_ffff),
 		flags       = frame.flags,
 		temporalID  = int(frame.temporalID),
 		width       = sender.pendingWidth,

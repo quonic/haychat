@@ -208,6 +208,104 @@ videoSpeakerKeyForKeyID :: proc(keys: ^VoiceEngineSpeakerKeys, keyID: u8) -> ^Vo
 	return nil
 }
 
+// ── Sealing and opening a frame ───────────────────────────────────
+
+// Seals data, one frame of session's own stream streamSessionID, into out under sendKey. ok is
+// false when sealing fails; sendKey must be set.
+videoSealFrame :: proc(
+	session: ^VideoSession,
+	sendKey: ^VoiceEngineKey,
+	derived: ^VideoDerivedKeys,
+	streamSessionID: common.VideoStreamSessionID,
+	header: VideoFrameHeader,
+	data: []u8,
+	out: []u8,
+) -> (
+	sealed: []u8,
+	ok: bool,
+) {
+	key := VideoDerivedKeys_get(derived, sendKey, streamSessionID, header.kind)
+	fields := common.VideoFrameAADFields {
+		serverIdentityPublicKey = session.encryption.serverIdentityPublicKey,
+		roomID                  = session.roomID,
+		senderUserID            = session.encryption.selfUserID,
+		epoch                   = sendKey.epoch,
+		voiceSessionID          = sendKey.voiceSessionID,
+		generation              = sendKey.generation,
+		streamSessionID         = streamSessionID,
+		kind                    = header.kind,
+		codec                   = header.codec,
+		frameNumber             = header.frameNumber,
+		timestamp               = header.timestamp,
+		flags                   = header.flags,
+		layer                   = header.layer,
+	}
+	n, result := common.sealVideoFrame(&key.key, fields, data, out)
+	return out[:n], result == .Ok
+}
+
+VideoOpenFrameResult :: enum u8 {
+	Opened,
+	NotSealed,
+	// It is no sealed frame, or was changed on its way.
+	Failed,
+	// No key for what its sender sealed it with, yet.
+	NoKey,
+}
+
+// Opens data, one frame of userID's stream in an encrypted room, into out (at least as long).
+// keyVersion is the key table's when it was asked for the key (0: it was not).
+videoOpenFrame :: proc(
+	session: ^VideoSession,
+	derived: ^VideoDerivedKeys,
+	userID: int,
+	streamSessionID: common.VideoStreamSessionID,
+	header: VideoFrameHeader,
+	data: []u8,
+	out: []u8,
+) -> (
+	opened: []u8,
+	result: VideoOpenFrameResult,
+	keyVersion: u64,
+) {
+	if header.flags & common.VIDEO_FRAGMENT_FLAG_SEALED == 0 {
+		return nil, .NotSealed, 0
+	}
+	_, keyID, headerOK := common.peekVideoFrameHeader(data)
+	if !headerOK {
+		return nil, .Failed, 0
+	}
+	speakerKeys: VoiceEngineSpeakerKeys
+	speakerKeys, keyVersion = VideoKeyTable_copySpeakerKeys(&session.keys, u32(userID))
+	defer crypto.zero_explicit(&speakerKeys, size_of(speakerKeys))
+	voiceKey := videoSpeakerKeyForKeyID(&speakerKeys, keyID)
+	if voiceKey == nil {
+		return nil, .NoKey, keyVersion
+	}
+	key := VideoDerivedKeys_get(derived, voiceKey, streamSessionID, header.kind)
+	fields := common.VideoFrameAADFields {
+		serverIdentityPublicKey = session.encryption.serverIdentityPublicKey,
+		roomID                  = session.roomID,
+		senderUserID            = userID,
+		epoch                   = voiceKey.epoch,
+		voiceSessionID          = voiceKey.voiceSessionID,
+		generation              = voiceKey.generation,
+		streamSessionID         = streamSessionID,
+		kind                    = header.kind,
+		codec                   = header.codec,
+		frameNumber             = header.frameNumber,
+		timestamp               = header.timestamp,
+		flags                   = header.flags,
+		layer                   = header.layer,
+	}
+	openResult: common.VideoFrameSealResult
+	opened, openResult = common.openVideoFrame(&key.key, fields, data, out)
+	if openResult != .Ok {
+		return nil, .Failed, keyVersion
+	}
+	return opened, .Opened, keyVersion
+}
+
 // ── State hooks (UI thread) ───────────────────────────────────────
 
 // voice_e2ee.odin calls these wherever it hands the voice engine a key, so the video session's

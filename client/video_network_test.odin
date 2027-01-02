@@ -559,7 +559,6 @@ testVideoSessionFitsTheTargets :: proc(t: ^testing.T) {
 
 // ── Keys ──────────────────────────────────────────────────────────
 
-@(private = "file")
 testVideoVoiceKey :: proc(generation: u32, fill: u8, epoch := 2) -> VoiceEngineKey {
 	key := VoiceEngineKey {
 		set        = true,
@@ -651,12 +650,11 @@ videoDatagramSendBridgeTestStub :: proc(transport: ^ClientServerTransport, datag
 	return true
 }
 
-@(private = "file")
 testVideoDatagramRestore :: proc() {
 	videoDatagramSendBridge = ClientServerTransport_sendVideoDatagram
 }
 
-@(private = "file")
+// Also used by the sound tests (sound_send_test.odin, sound_playout_test.odin).
 testVideoTransportPair :: proc(
 	serverID: int,
 ) -> (
@@ -680,7 +678,6 @@ testVideoTransportPair :: proc(
 }
 
 // The datagram the relay sends for this fragment, in dst.
-@(private = "file")
 testSealServerFragment :: proc(
 	server: ^common.TransportState,
 	fragment: common.ServerVideoFragment,

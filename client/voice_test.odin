@@ -1121,7 +1121,6 @@ voiceDeviceTestMutex: sync.Mutex
 
 // SDL's disk driver, whatever SDL_AUDIO_DRIVER says: a test must never open the real microphone
 // and speakers.
-@(private = "file")
 voiceTestUseDiskDriver :: proc() {
 	_ = SDL.SetHintWithPriority(SDL.HINT_AUDIO_DRIVER, "disk", .OVERRIDE)
 	driver := SDL.GetHint(SDL.HINT_AUDIO_DRIVER)
