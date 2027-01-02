@@ -8,10 +8,15 @@ package common
 // Live since V-B (#205, still protocol 36: the wire did not change): the server's router
 // (server/video.odin) handles every client message here and sends the server ones, and its
 // network thread relays the fragments (server/video_relay.odin). ServerAuthSuccess.video carries
-// the stored settings (server_settings, migration 20).
+// the stored settings (server_settings, migrations 20 and 39).
 //
-// A stream is (roomId, sender, kind): at most one camera and one screen stream per sender, and
-// only voice participants send or watch (V9).
+// A stream is (roomId, sender, kind): at most one camera, one screen and one screen sound stream
+// per sender, and only voice participants send or watch (V9).
+//
+// The sound of a shared screen (ScreenSound, protocol 61, #226,
+// docs/plan/2027-01-02-shared-sound.md) uses these messages as they are. Where they speak of a
+// size, a frame rate or layers, sound has width, height and fps 0 and one layer, and a viewer asks
+// for it at Off or Full only.
 
 // What a viewer wants of one stream (design 3). The value is the wire's; pinned in
 // protocol_test.odin.
@@ -41,6 +46,9 @@ VideoSettings :: struct {
 	maxTotalKbps:        int, // video egress budget for the whole server; 0 means no limit
 	camera:              VideoKindLimits,
 	screen:              VideoKindLimits,
+	// Protocol 61 (#226): whether the sound of a shared screen may be sent, and its bitrate.
+	screenSoundEnabled:  bool,
+	screenSoundMaxKbps:  int,
 }
 
 // V12's defaults, what a new server starts with.
@@ -52,6 +60,8 @@ VIDEO_SETTINGS_DEFAULT :: VideoSettings {
 	maxTotalKbps = 100_000,
 	camera = VideoKindLimits{maxKbps = 1500, maxWidth = 1280, maxHeight = 720, maxFps = 30},
 	screen = VideoKindLimits{maxKbps = 3000, maxWidth = 1920, maxHeight = 1080, maxFps = 30},
+	screenSoundEnabled = true,
+	screenSoundMaxKbps = 128,
 }
 
 // What the relay accepts from one session, all its streams together (protocol 41, #231: the
@@ -74,6 +84,10 @@ VIDEO_SETTINGS_HEIGHT_MIN :: 120
 VIDEO_SETTINGS_HEIGHT_MAX :: 2160
 VIDEO_SETTINGS_FPS_MIN :: 1
 VIDEO_SETTINGS_FPS_MAX :: 60
+// Below 64 the relay's byte bucket of a listener would leave nothing for repairs in an encrypted
+// room (S14, shared sound design 3).
+VIDEO_SETTINGS_SOUND_KBPS_MIN :: 64
+VIDEO_SETTINGS_SOUND_KBPS_MAX :: 256
 
 videoKindLimitsAreValid :: proc(limits: VideoKindLimits) -> bool {
 	return(
@@ -99,17 +113,21 @@ videoSettingsAreValid :: proc(settings: VideoSettings) -> bool {
 		settings.maxTotalKbps >= 0 &&
 		settings.maxTotalKbps <= VIDEO_SETTINGS_TOTAL_KBPS_MAX &&
 		videoKindLimitsAreValid(settings.camera) &&
-		videoKindLimitsAreValid(settings.screen) \
+		videoKindLimitsAreValid(settings.screen) &&
+		settings.screenSoundMaxKbps >= VIDEO_SETTINGS_SOUND_KBPS_MIN &&
+		settings.screenSoundMaxKbps <= VIDEO_SETTINGS_SOUND_KBPS_MAX \
 	)
 }
 
-// The caps of one kind.
+// The caps of one kind. Sound has a bitrate and neither size nor frame rate (0).
 videoSettingsLimitsFor :: proc(settings: VideoSettings, kind: VideoStreamKind) -> VideoKindLimits {
 	switch kind {
 	case .Camera:
 		return settings.camera
 	case .Screen:
 		return settings.screen
+	case .ScreenSound:
+		return {maxKbps = settings.screenSoundMaxKbps}
 	}
 	return {}
 }
@@ -121,17 +139,20 @@ videoSettingsKindEnabled :: proc(settings: VideoSettings, kind: VideoStreamKind)
 		return settings.cameraEnabled
 	case .Screen:
 		return settings.screenEnabled
+	case .ScreenSound:
+		return settings.screenSoundEnabled
 	}
 	return false
 }
 
-// The room permission that lets a member share one kind (V4).
+// The room permission that lets a member share one kind (V4). Who may show a screen may let it be
+// heard (S12).
 videoStreamKindPermission :: proc(kind: VideoStreamKind) -> RoomPermission {
 	permission: RoomPermission
 	switch kind {
 	case .Camera:
 		permission = .ShareCamera
-	case .Screen:
+	case .Screen, .ScreenSound:
 		permission = .ShareScreen
 	}
 	return permission
@@ -141,7 +162,9 @@ videoStreamKindPermission :: proc(kind: VideoStreamKind) -> RoomPermission {
 // (design 1). streamSessionId is fresh and random for every start (generateVideoStreamSessionID);
 // width, height and fps are what the sender will encode, temporalLayers how many temporal
 // layers (1..3). The server clamps size and rate to the kind's caps and says so in
-// ServerVideoBitrate.
+// ServerVideoBitrate. A ScreenSound needs this session's Screen stream in the same room. It ends
+// whenever that one does, also when a new Screen start replaces it: the client then starts the
+// sound again.
 ClientVideoStartPayload :: struct {
 	roomId:          int,
 	kind:            VideoStreamKind,
@@ -203,7 +226,8 @@ VIDEO_STOP_BLOCK_MINUTES :: 10
 
 // ServerVideoStreamEnded: the server ended the sender's stream of kind (a lost permission, the
 // kind turned off, a text-only room edit, a moderator's stop, ...), to the sender only; a stop it
-// asked for is not reported. reason is owned.
+// asked for is not reported. When a screen ends, its sound is reported first, with the same reason.
+// reason is owned.
 ServerVideoStreamEndedPayload :: struct {
 	roomId: int,
 	kind:   VideoStreamKind,
@@ -295,9 +319,11 @@ VideoDropReason :: enum u8 {
 	TooOld            = 6, // the sequence is behind the replay window
 	BadTag            = 7, // authentication failed
 	Inactive          = 8, // the peer's video receive state has no key
-	MalformedFragment = 9, // truncated, no or an oversized payload, or a bad fragment index
-	UnknownKind       = 10, // a kind other than Camera or Screen
-	UnknownCodec      = 11, // a codec other than VP9
+	// Truncated, no or an oversized payload, a bad fragment index, or sound with a layer or a
+	// picture's flags.
+	MalformedFragment = 9,
+	UnknownKind       = 10, // not a VideoStreamKind
+	UnknownCodec      = 11, // a codec that streams of this kind do not have
 	WrongRoom         = 12, // the fragment names a room other than the sender's
 	NoStream          = 13, // the sender has no active stream of this kind
 	WrongCodec        = 14, // the fragment's codec is not the stream's
@@ -377,7 +403,8 @@ ServerVideoSettingsPayload :: struct {
 
 // The server's video load right now (protocol 37, #237), for Admin → Video. Every count is the
 // router's own state at the moment it answers; measuredKbps is the relay's egress over the last
-// second the router measured.
+// second the router measured. The sound of a shared screen is in the three kbps numbers and in none
+// of the counts: it comes with a screen that is counted (S13).
 VideoLoad :: struct {
 	rooms:         int, // rooms with at least one stream
 	cameraStreams: int,
@@ -438,6 +465,16 @@ VIDEO_KEYFRAME_REQUEST_MIN_INTERVAL_MS :: 500
 VIDEO_CAMERA_MIN_KBPS :: 150
 VIDEO_SCREEN_MIN_KBPS :: 300
 
+// What a listener's datagrams hold besides the sound: the transport's and the fragment's header and
+// the seal, 50 times a second. It is a fifth of the sound and not a hundredth as for pictures, so
+// the allocator counts it.
+VIDEO_SOUND_HEADERS_KBPS ::
+	(VIDEO_SOUND_FRAMES_PER_SECOND *
+			(VIDEO_DATAGRAM_OVERHEAD + SERVER_VIDEO_FRAGMENT_HEADER_SIZE + VIDEO_E2EE_OVERHEAD) *
+			8 +
+		999) /
+	1000
+
 // The most temporal layers a stream may announce in ClientVideoStart (L1T3).
 VIDEO_TEMPORAL_LAYERS_MAX :: 3
 
@@ -461,7 +498,8 @@ VIDEO_RECEIVER_REPORT_ENTRIES_MAX :: 64
 // Design 4.3 step 5: a sender hears a new ServerVideoBitrate at most this often per stream.
 VIDEO_BITRATE_MIN_INTERVAL_MS :: 500
 
-// The floor of one kind's target (design 4.3), never above the kind's cap.
+// The floor of one kind's target (design 4.3), never above the kind's cap. Sound's is its cap, so
+// it is never scaled down (S13).
 videoKindMinKbps :: proc(kind: VideoStreamKind, limits: VideoKindLimits) -> int {
 	floor := 0
 	switch kind {
@@ -469,6 +507,8 @@ videoKindMinKbps :: proc(kind: VideoStreamKind, limits: VideoKindLimits) -> int 
 		floor = VIDEO_CAMERA_MIN_KBPS
 	case .Screen:
 		floor = VIDEO_SCREEN_MIN_KBPS
+	case .ScreenSound:
+		floor = limits.maxKbps
 	}
 	return min(floor, limits.maxKbps)
 }
@@ -477,19 +517,40 @@ videoQualityIsKnown :: proc(quality: VideoQuality) -> bool {
 	return quality >= .Off && quality <= .Full
 }
 
+// Whether a viewer may ask for a stream of kind at quality. Sound has no lower quality, and goes on
+// while the picture is Paused (S10), so it is Off or Full.
+videoQualityIsValidFor :: proc(kind: VideoStreamKind, quality: VideoQuality) -> bool {
+	switch kind {
+	case .Camera, .Screen:
+		return videoQualityIsKnown(quality)
+	case .ScreenSound:
+		return quality == .Off || quality == .Full
+	}
+	return false
+}
+
 // Whether a viewer at quality receives anything (Low or Full; Off and Paused forward nothing).
 videoQualityForwards :: proc(quality: VideoQuality) -> bool {
 	return quality == .Low || quality == .Full
 }
 
 // The shape a ClientVideoStart must have before any check that needs the server's state: a room,
-// a known kind, VP9, 1..VIDEO_START_DIMENSION_MAX pixels each way, 1..VIDEO_START_FPS_MAX frames a
-// second and 1..VIDEO_TEMPORAL_LAYERS_MAX temporal layers.
+// a known kind with its codec, 1..VIDEO_START_DIMENSION_MAX pixels each way, 1..VIDEO_START_FPS_MAX
+// frames a second and 1..VIDEO_TEMPORAL_LAYERS_MAX temporal layers. Sound has 0 pixels and frames a
+// second, and one layer.
 videoStartPayloadIsValid :: proc(payload: ClientVideoStartPayload) -> bool {
+	if payload.roomId <= 0 || !videoKindTakesCodec(payload.kind, payload.codec) {
+		return false
+	}
+	if payload.kind == .ScreenSound {
+		return(
+			payload.width == 0 &&
+			payload.height == 0 &&
+			payload.fps == 0 &&
+			payload.temporalLayers == 1 \
+		)
+	}
 	return(
-		payload.roomId > 0 &&
-		videoStreamKindIsKnown(payload.kind) &&
-		videoCodecIsKnown(payload.codec) &&
 		payload.width >= 1 &&
 		payload.width <= VIDEO_START_DIMENSION_MAX &&
 		payload.height >= 1 &&

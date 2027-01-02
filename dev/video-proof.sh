@@ -46,6 +46,11 @@ set -euo pipefail
 #      with the reason, A's stream list empties, B stays in voice, and its next start is refused
 #      with the minutes left, also after it joined voice again and after a reconnect. A's moderation
 #      log has the entry.
+#   9. the sound of a shared screen (protocol 61, #226), which no client plays yet, so A sends
+#      made-up frames (sound-send, each twice) and B asks by hand (sound-ask): a start without a
+#      screen is refused, and one while the admin has sound off; B gets nothing without asking,
+#      and then each frame once; B's client lists no such stream of its own accord and sends no
+#      wish for it; turning sound off ends it and leaves the screen; the screen's end ends it.
 #
 # dev/live-proof.sh --video runs it against its throwaway server (and --all, so CI does too).
 # HAYCHAT_VIDEO_PROOF_ENCRYPTED=0 skips the encrypted stage (it needs psql to make A an admin,
@@ -131,12 +136,14 @@ json_object() {
 
 # settings_command JSON: the video-settings arguments that set exactly JSON's settings.
 settings_command() {
-	local json=$1 camera screen on_camera=off on_screen=off
+	local json=$1 camera screen on_camera=off on_screen=off on_sound=off
 	[[ "$json" == *'"cameraEnabled":true'* ]] && on_camera=on
 	[[ "$json" == *'"screenEnabled":true'* ]] && on_screen=on
+	[[ "$json" == *'"screenSoundEnabled":true'* ]] && on_sound=on
 	camera=$(json_object "$json" camera)
 	screen=$(json_object "$json" screen)
-	printf '%s' "camera=$on_camera screen=$on_screen"
+	printf '%s' "camera=$on_camera screen=$on_screen sound=$on_sound"
+	printf ' sound-kbps=%s' "$(json_number "$json" screenSoundMaxKbps)"
 	printf ' room-streams=%s' "$(json_number "$json" maxStreamsPerRoom)"
 	printf ' server-streams=%s' "$(json_number "$json" maxStreamsPerServer)"
 	printf ' total-kbps=%s' "$(json_number "$json" maxTotalKbps)"
@@ -820,6 +827,100 @@ expect_event a "^\\{\"event\":\"moderation_log\",.*$logged[^{}]*\"reason\":\"$st
 expect_ok a voice-leave
 expect_ok b voice-leave
 echo "==> [video] 8. B's video ended with the reason and stayed refused; the log has the stop"
+
+# ── 9. the sound of a shared screen ─────────────────────────────────
+echo "==> [video] 9. sound needs A's screen and the admin's leave, and reaches who asked"
+SOUND_FRAMES=50
+# expect_sound_refused REASON WHY: A's next start of sound is refused.
+expect_sound_refused() {
+	local astart
+	astart=$(lines a)
+	expect_ok a sound-start
+	expect_event a "^\\{\"event\":\"video_rejected\",.*\"kind\":\"sound\",\"reason\":\"$1\"" \
+		"$astart" "$2"
+}
+# start_sound: A starts sound, and B's list has it.
+start_sound() {
+	local astart bstart
+	astart=$(lines a)
+	bstart=$(lines b)
+	expect_ok a sound-start
+	expect_event a '^\{"event":"video_bitrate",.*"kind":"sound","targetKbps":128,' "$astart" \
+		"A's sound never got a target"
+	expect_event b "^\\{\"event\":\"video_streams\",.*\"userID\":$user_a,\"kind\":\"sound\"" \
+		"$bstart" "B never listed A's sound"
+}
+# sounds_at_b: how many frames of sound have reached B.
+sounds_at_b() {
+	expect_ok b video-stats >/dev/null
+	[[ "$last_result" =~ \"SoundNotPlayed\":([0-9]+) ]] || BASH_REMATCH=(x 0)
+	printf '%s\n' "${BASH_REMATCH[1]}"
+}
+# send_sound: A sends a second of it. Returns once the relay has room for another one.
+send_sound() {
+	expect_ok a sound-send "$SOUND_FRAMES"
+	sleep 1.5
+}
+join_voice a "$room"
+join_voice b "$room"
+expect_sound_refused "Share your screen first" "sound without a screen was not refused"
+expect_ok a video-source screen "$pattern_spec"
+astart=$(lines a)
+expect_ok a video-start screen
+expect_event a '^\{"event":"video_bitrate",.*"kind":"screen",' "$astart" \
+	"A's screen never got a target"
+set_video_settings sound=off
+expect_sound_refused "Sharing sound is turned off on this server" \
+	"sound was not refused while it is turned off"
+restore_video_settings
+start_sound
+before=$(sounds_at_b)
+send_sound
+unasked=$(($(sounds_at_b) - before))
+((unasked == 0)) || fail "[9] B got $unasked frames of sound without asking"
+expect_ok b sound-ask "$user_a" on
+sleep 0.5
+send_sound
+asked=$(($(sounds_at_b) - before))
+((asked == SOUND_FRAMES)) ||
+	fail "[9] B got $asked frames of sound after asking, not each of the $SOUND_FRAMES once"
+expect_ok b sound-ask "$user_a" off
+sleep 0.5
+send_sound
+(($(sounds_at_b) - before == asked)) || fail "[9] B got sound after it asked for none"
+# B's client knows of the screen only.
+expect_ok b video-stats
+[[ "$last_result" == *"\"userID\":$user_a,\"kind\":\"screen\""* ]] ||
+	fail "[9] B lists no screen of A: $last_result"
+[[ "$last_result" != *'"kind":"sound"'* ]] || fail "[9] B's client took the sound for video"
+# The switch ends the sound alone.
+astart=$(lines a)
+bstart=$(lines b)
+set_video_settings sound=off
+sound_off='"reason":"Sharing sound is turned off on this server"'
+expect_event a "^\\{\"event\":\"video_ended\",.*\"kind\":\"sound\",.*$sound_off" "$astart" \
+	"turning sound off did not end A's sound"
+only_screen="\\[\\{\"userID\":$user_a,\"kind\":\"screen\",[^{}]*\\}\\]"
+expect_event b "^\\{\"event\":\"video_streams\",.*\"streams\":$only_screen\\}" "$bstart" \
+	"B's list is not A's screen alone"
+restore_video_settings
+# The screen takes its sound along.
+start_sound
+astart=$(lines a)
+bstart=$(lines b)
+set_video_settings screen=off
+screen_off='"reason":"Screen sharing is turned off on this server"'
+for kind in sound screen; do
+	expect_event a "^\\{\"event\":\"video_ended\",.*\"kind\":\"$kind\",.*$screen_off" "$astart" \
+		"turning screen sharing off did not end A's $kind"
+done
+expect_event b "^\\{\"event\":\"video_streams\",.*\"roomID\":$room,\"streams\":\\[\\]\\}" \
+	"$bstart" "B still lists a stream of A"
+restore_video_settings
+expect_ok a voice-leave
+expect_ok b voice-leave
+echo "==> [video] 9. without asking B got nothing, and then $asked frames that A sent twice;" \
+	"the sound ended with its switch and with the screen"
 
 stop_client a
 stop_client b

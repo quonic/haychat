@@ -958,7 +958,7 @@ def voice_payload_vector():
 # Video (protocol 36, docs/plan/2026-11-29-video-and-screen-sharing.md 6, V16) -------------
 
 VIDEO_STREAM_SESSION = label_bytes("haychat-e2ee-test-video-stream-session", 16)
-VIDEO_KIND_CAMERA, VIDEO_KIND_SCREEN = 0, 1
+VIDEO_KIND_CAMERA, VIDEO_KIND_SCREEN, VIDEO_KIND_SOUND = 0, 1, 2
 VIDEO_CODEC_VP9 = 1
 VIDEO_FLAG_SEALED = 0x08
 
@@ -968,10 +968,12 @@ def video_key(voice_key, stream_session, kind):
 
 
 def video_key_vectors():
-    """alice's camera and screen keys for one stream run, from the voice key above."""
+    """alice's keys of each kind for one stream run, from the voice key above."""
     voice_key = label_bytes("haychat-e2ee-test-voice-key")
     show("KAT_VIDEO_KEY_CAMERA", video_key(voice_key, VIDEO_STREAM_SESSION, VIDEO_KIND_CAMERA))
     show("KAT_VIDEO_KEY_SCREEN", video_key(voice_key, VIDEO_STREAM_SESSION, VIDEO_KIND_SCREEN))
+    # The sound of a shared screen (protocol 61, #226) is kind 2.
+    show("KAT_VIDEO_KEY_SOUND", video_key(voice_key, VIDEO_STREAM_SESSION, VIDEO_KIND_SOUND))
 
 
 def video_frame_vector():

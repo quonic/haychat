@@ -2266,7 +2266,7 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				valid &&
 				stream.userId > 0 &&
 				common.videoStreamKindIsKnown(stream.kind) &&
-				common.videoCodecIsKnown(stream.codec) &&
+				common.videoKindTakesCodec(stream.kind, stream.codec) &&
 				common.videoTemporalLayersAreValid(stream.temporalLayers)
 		}
 		if !valid {

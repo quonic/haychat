@@ -148,7 +148,7 @@ formatServerStatus :: proc(
 		"video_bytes_out=%d video_send_failures=%d video_enet_drops=%d video_gate_skips=%d " +
 		"video_layer_skips=%d " +
 		"video_unexpected_at_router=%d video_drop_reports=%d video_nacks=%d " +
-		"video_fragments_resent=%d video_bytes_resent=%d",
+		"video_fragments_resent=%d video_bytes_resent=%d video_sound_copies=%d",
 		snapshot.videoStreams,
 		snapshot.videoViewers,
 		snapshot.videoRouter.streamsStarted,
@@ -172,6 +172,7 @@ formatServerStatus :: proc(
 		snapshot.videoRelay.nacksIn,
 		snapshot.videoRelay.fragmentsResent,
 		snapshot.videoRelay.bytesResent,
+		snapshot.videoRelay.soundCopies,
 	)
 	for reason in VideoRelayDropReason {
 		fmt.sbprintf(

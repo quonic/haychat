@@ -34,6 +34,7 @@ VIDEO_WANTED_DEBOUNCE_MS :: 500
 VIDEO_TEMPORAL_LAYERS_SENT :: VIDEO_DEFAULT_TEMPORAL_LAYERS
 
 VIDEO_NOT_IN_VOICE_MESSAGE :: "Join this room's voice to share video"
+VIDEO_NO_SOUND_SOURCE_MESSAGE :: "This version cannot share sound"
 VIDEO_SCREEN_UNAVAILABLE_MESSAGE :: "Screen sharing is not available on this system"
 VIDEO_SOURCE_ENDED_MESSAGE :: "The video source stopped"
 VIDEO_EXHAUSTED_MESSAGE :: "The stream ran out of frame numbers"
@@ -118,7 +119,11 @@ VideoStateSink :: struct {
 	path:   string, // owned
 }
 
-// One room's streams as the server last listed them. Owned.
+// The kinds that are pictures: what is encoded, decoded, drawn and has a button here. The sound of
+// a shared screen is none of them (#226).
+VIDEO_PICTURE_KINDS :: bit_set[common.VideoStreamKind]{.Camera, .Screen}
+
+// One room's streams as the server last listed them, without the sound of shared screens. Owned.
 VideoRoomStreams :: struct {
 	serverID: int,
 	roomID:   int,
@@ -302,6 +307,9 @@ State_videoCanStart :: proc(
 	ok: bool,
 	reason: string,
 ) {
+	if kind not_in VIDEO_PICTURE_KINDS {
+		return false, VIDEO_NO_SOUND_SOURCE_MESSAGE
+	}
 	voice := &state.voice
 	if voice.status != .Joined || voice.roomID == 0 {
 		return false, VIDEO_NOT_IN_VOICE_MESSAGE
@@ -786,6 +794,10 @@ State_videoSettingsChanged :: proc(state: ^State, serverID: int, settings: commo
 
 // ServerVideoStreams: takes streams^ (cleared) as roomID's full list. The video session's
 // receiver and this client's subscriptions follow it.
+//
+// This client plays no sound of a shared screen yet (#226). It is taken out here, so nothing behind
+// it sees such a stream: no tile, no subscription, no picture in the corner. Its frames, should
+// some come, end in ClientServerTransport_receiveVideoDatagram.
 State_videoReceiveStreams :: proc(
 	state: ^State,
 	serverID, roomID: int,
@@ -797,6 +809,11 @@ State_videoReceiveStreams :: proc(
 		delete(streams^)
 		streams^ = nil
 		return
+	}
+	for index := len(streams) - 1; index >= 0; index -= 1 {
+		if streams[index].kind not_in VIDEO_PICTURE_KINDS {
+			ordered_remove(streams, index)
+		}
 	}
 	append(
 		&state.video.roomStreams,
@@ -1138,7 +1155,7 @@ State_videoVoiceJoined :: proc(
 	for sink in state.video.sinks {
 		_ = VideoReceiver_setSink(&session.receiver, sink.userID, sink.kind, sink.mode, sink.path)
 	}
-	for kind in common.VideoStreamKind {
+	for kind in VIDEO_PICTURE_KINDS {
 		if state.video.local[kind].wanted {
 			_ = State_videoOpenLocal(state, kind)
 		}
@@ -1212,7 +1229,7 @@ State_videoShowTooDetailed :: proc(state: ^State, kind: common.VideoStreamKind) 
 State_videoTick :: proc(state: ^State) {
 	// Admin → Video's load (#237), while Server settings is open on an admin's server.
 	State_videoLoadTick(state)
-	for kind in common.VideoStreamKind {
+	for kind in VIDEO_PICTURE_KINDS {
 		local := &state.video.local[kind]
 		if opener := local.opener; opener != nil && sync.atomic_load(&opener.done) {
 			thread.join(opener.thread)
@@ -1267,7 +1284,7 @@ State_videoNextDeadlineMS :: proc(state: ^State) -> i64 {
 	if state.video.session == nil {
 		return wait
 	}
-	for kind in common.VideoStreamKind {
+	for kind in VIDEO_PICTURE_KINDS {
 		if state.video.local[kind].sender != nil || state.video.local[kind].opener != nil {
 			poll := i64(VIDEO_RECEIVE_POLL_MS * 10)
 			wait = wait < 0 ? poll : min(wait, poll)

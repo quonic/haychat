@@ -24,7 +24,8 @@ import "core:encoding/endian"
 //   16     4    timestamp      u32            20     4    timestamp      u32
 //   20     m    payload (1..1200 bytes)       24     m    payload (1..1200 bytes)
 //
-// - kind: VideoStreamKind (Camera 0, Screen 1). codec: VideoCodec (VP9 1).
+// - kind: VideoStreamKind (Camera 0, Screen 1, ScreenSound 2). codec: VideoCodec (VP9 1, Opus 2).
+//   Only pictures with VP9 and sound with Opus are valid.
 // - layer: the temporal layer ID in bits 0..2 and the spatial layer ID in bits 3..5 (always 0
 //   this round); bits 6..7 are zero.
 // - frameNumber counts the frames of one stream run (one streamSessionId) from 0 and never
@@ -32,6 +33,16 @@ import "core:encoding/endian"
 // - fragmentCount is 1..VIDEO_FRAME_FRAGMENTS_MAX, fragmentIndex < fragmentCount, and every
 //   fragment of a frame carries the same header except fragmentIndex.
 // - timestamp is the capture time on a 90 kHz clock.
+//
+// The sound of a shared screen (protocol 61, #226, docs/plan/2027-01-02-shared-sound.md 2) is a
+// stream of its own, and its fragments are stricter:
+// - A frame is one Opus packet of 20 ms, at most VIDEO_SOUND_PACKET_MAX_BYTES, or the same sealed,
+//   and always one fragment (index 0 of 1).
+// - layer is 0. KEYFRAME, LAYER_SYNC and DISCARDABLE are refused.
+// - frameNumber is one more for each frame that is sent, so a silence makes no gap in it. The gap
+//   is in timestamp, which is that of the frame's first sample.
+// - The sender sends each frame twice (S19): the same bytes again, without a mark. The relay
+//   forwards the one that comes first.
 //
 // There is no length field: the payload runs to the end of the plaintext, whose length the AEAD
 // authenticates. The header is in clear to the server (V17), so the relay can select layers and
@@ -61,6 +72,15 @@ VIDEO_FRAME_MAX_BYTES :: 1024 * 1024
 #assert(VIDEO_FRAME_FRAGMENTS_MAX * VIDEO_FRAGMENT_PAYLOAD_MAX >= VIDEO_FRAME_MAX_BYTES)
 #assert((VIDEO_FRAME_FRAGMENTS_MAX - 1) * VIDEO_FRAGMENT_PAYLOAD_MAX < VIDEO_FRAME_MAX_BYTES)
 
+// The sound of a shared screen: 20 ms in each frame, and the largest Opus packet one may hold.
+VIDEO_SOUND_FRAMES_PER_SECOND :: 50
+VIDEO_SOUND_PACKET_MAX_BYTES :: 700
+#assert(
+	VIDEO_SETTINGS_SOUND_KBPS_MAX * 1000 / 8 / VIDEO_SOUND_FRAMES_PER_SECOND <=
+	VIDEO_SOUND_PACKET_MAX_BYTES,
+)
+#assert(VIDEO_SOUND_PACKET_MAX_BYTES + VIDEO_E2EE_OVERHEAD <= VIDEO_FRAGMENT_PAYLOAD_MAX)
+
 CLIENT_VIDEO_FRAGMENT_HEADER_SIZE :: 20
 SERVER_VIDEO_FRAGMENT_HEADER_SIZE :: 24
 // Where the flags are in an encoded ServerVideoFragment (the relay marks its cached copies).
@@ -81,14 +101,18 @@ VIDEO_LAYER_ID_MAX :: 7
 // Which source a stream comes from (V1). The value is the wire's, in fragments and in every
 // video control payload; pinned in protocol_test.odin.
 VideoStreamKind :: enum u8 {
-	Camera = 0,
-	Screen = 1,
+	Camera      = 0,
+	Screen      = 1,
+	// The sound of a shared screen (protocol 61, #226): beside the same user's Screen stream only,
+	// and it ends with that.
+	ScreenSound = 2,
 }
 
 // The codec of a stream's frames (V2). On the wire so another codec can be added without a new
 // frame layout; pinned in protocol_test.odin. 0 is never a codec.
 VideoCodec :: enum u8 {
-	VP9 = 1,
+	VP9  = 1,
+	Opus = 2, // ScreenSound only
 }
 
 // Names one run of a stream (section 1): 16 random bytes the sender picks on every start, so a
@@ -106,11 +130,18 @@ generateVideoStreamSessionID :: proc() -> (id: VideoStreamSessionID, ok: bool) {
 }
 
 videoStreamKindIsKnown :: proc(kind: VideoStreamKind) -> bool {
-	return kind == .Camera || kind == .Screen
+	return kind == .Camera || kind == .Screen || kind == .ScreenSound
 }
 
-videoCodecIsKnown :: proc(codec: VideoCodec) -> bool {
-	return codec == .VP9
+// Whether a stream of kind may have codec: pictures VP9, sound Opus. false for an unknown kind.
+videoKindTakesCodec :: proc(kind: VideoStreamKind, codec: VideoCodec) -> bool {
+	switch kind {
+	case .Camera, .Screen:
+		return codec == .VP9
+	case .ScreenSound:
+		return codec == .Opus
+	}
+	return false
 }
 
 // The layer byte for a temporal and a spatial layer ID, each 0..VIDEO_LAYER_ID_MAX.
@@ -166,8 +197,9 @@ VideoFragmentDecodeResult :: enum u8 {
 	PayloadTooLarge, // more than VIDEO_FRAGMENT_PAYLOAD_MAX payload bytes
 	// fragmentCount is 0 or over VIDEO_FRAME_FRAGMENTS_MAX, or fragmentIndex >= fragmentCount
 	BadFragmentIndex,
-	UnknownKind, // a kind other than Camera or Screen
-	UnknownCodec, // a codec other than VP9
+	UnknownKind, // not a VideoStreamKind
+	UnknownCodec, // a codec that streams of this kind do not have
+	BadSoundHeader, // ScreenSound with a layer, or with a flag that only pictures have
 }
 
 // The checks every fragment passes, in the order decode reports them after the length.
@@ -178,6 +210,8 @@ videoFragmentCheck :: proc(
 	fragmentCount: u16,
 	kind: u8,
 	codec: u8,
+	flags: u8,
+	layer: u8,
 ) -> VideoFragmentDecodeResult {
 	if payloadLength == 0 {
 		return .EmptyPayload
@@ -193,17 +227,46 @@ videoFragmentCheck :: proc(
 	if !videoStreamKindIsKnown(VideoStreamKind(kind)) {
 		return .UnknownKind
 	}
-	if !videoCodecIsKnown(VideoCodec(codec)) {
+	if !videoKindTakesCodec(VideoStreamKind(kind), VideoCodec(codec)) {
 		return .UnknownCodec
+	}
+	if VideoStreamKind(kind) == .ScreenSound {
+		return videoSoundFragmentCheck(payloadLength, fragmentCount, flags, layer)
+	}
+	return .Ok
+}
+
+// What ScreenSound asks of a fragment on top of that.
+@(private = "file")
+videoSoundFragmentCheck :: proc(
+	payloadLength: int,
+	fragmentCount: u16,
+	flags: u8,
+	layer: u8,
+) -> VideoFragmentDecodeResult {
+	PICTURE_FLAGS ::
+		VIDEO_FRAGMENT_FLAG_KEYFRAME |
+		VIDEO_FRAGMENT_FLAG_LAYER_SYNC |
+		VIDEO_FRAGMENT_FLAG_DISCARDABLE
+	longest := VIDEO_SOUND_PACKET_MAX_BYTES
+	if flags & VIDEO_FRAGMENT_FLAG_SEALED != 0 {
+		longest += VIDEO_E2EE_OVERHEAD
+	}
+	switch {
+	case fragmentCount != 1:
+		return .BadFragmentIndex
+	case payloadLength > longest:
+		return .PayloadTooLarge
+	case layer != 0 || flags & PICTURE_FLAGS != 0:
+		return .BadSoundHeader
 	}
 	return .Ok
 }
 
 // Writes fragment into dst and returns the byte count. Fails, writing nothing, when the fragment
-// would not decode (an empty or oversized payload, a bad index or count, an unknown kind or
-// codec), or when dst is shorter than CLIENT_VIDEO_FRAGMENT_HEADER_SIZE + len(payload).
-// Allocates nothing. dst may overlap fragment.payload: the payload is moved before the header is
-// written.
+// would not decode (VideoFragmentDecodeResult), or when dst is shorter than
+// CLIENT_VIDEO_FRAGMENT_HEADER_SIZE + len(payload). Allocates nothing. dst may overlap
+// fragment.payload: the payload is moved before the header is written.
 encodeClientVideoFragment :: proc(fragment: ClientVideoFragment, dst: []u8) -> (n: int, ok: bool) {
 	check := videoFragmentCheck(
 		len(fragment.payload),
@@ -211,6 +274,8 @@ encodeClientVideoFragment :: proc(fragment: ClientVideoFragment, dst: []u8) -> (
 		fragment.fragmentCount,
 		u8(fragment.kind),
 		u8(fragment.codec),
+		fragment.flags,
+		fragment.layer,
 	)
 	if check != .Ok {
 		return 0, false
@@ -252,6 +317,8 @@ decodeClientVideoFragment :: proc(
 		fragmentCount,
 		data[4],
 		data[7],
+		data[5],
+		data[6],
 	)
 	if result != .Ok {
 		return {}, result
@@ -282,6 +349,8 @@ encodeServerVideoFragment :: proc(fragment: ServerVideoFragment, dst: []u8) -> (
 		fragment.fragmentCount,
 		u8(fragment.kind),
 		u8(fragment.codec),
+		fragment.flags,
+		fragment.layer,
 	)
 	if check != .Ok {
 		return 0, false
@@ -324,6 +393,8 @@ decodeServerVideoFragment :: proc(
 		fragmentCount,
 		data[8],
 		data[11],
+		data[SERVER_VIDEO_FRAGMENT_FLAGS_OFFSET],
+		data[10],
 	)
 	if result != .Ok {
 		return {}, result

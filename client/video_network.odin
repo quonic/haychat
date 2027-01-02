@@ -80,6 +80,7 @@ ClientVideoReceiveDropReason :: enum u8 {
 	FragmentMalformed, // opened, but not a valid ServerVideoFragment
 	NotJoined, // no video session bound for this transport session
 	WrongRoom, // a fragment for a room other than the session's
+	SoundNotPlayed, // the sound of a shared screen, which this client cannot play yet (#226)
 	FaultDropped, // the test fault hook dropped it (HAYCHAT_TEST_FAULTS builds only)
 	BeforeSession, // channel 3 during the handshake
 }
@@ -155,6 +156,10 @@ ClientServerTransport_receiveVideoDatagram :: proc(
 	}
 	if int(fragment.roomId) != transport.video.roomID {
 		stats.receiveDropped[.WrongRoom] += 1
+		return
+	}
+	if fragment.kind not_in VIDEO_PICTURE_KINDS {
+		stats.receiveDropped[.SoundNotPlayed] += 1
 		return
 	}
 	arrivedAtMS := videoMonotonicMS()
@@ -435,7 +440,7 @@ ClientServerTransport_sendVideoControl :: proc(
 				roomId = request.roomID,
 				kind = request.streamKind,
 				streamSessionId = request.streamSessionID,
-				codec = .VP9,
+				codec = request.streamKind == .ScreenSound ? .Opus : .VP9,
 				width = request.width,
 				height = request.height,
 				fps = request.fps,

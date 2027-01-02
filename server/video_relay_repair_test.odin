@@ -275,7 +275,6 @@ testVideoRelayRepeatCounts :: proc(t: ^testing.T) {
 // ── NACKs ────────────────────────────────────────────────────────
 
 // Sends a NACK of client's for fragments (frame, index) of senderUserId's stream.
-@(private = "file")
 videoNackTestSend :: proc(
 	relay: ^VideoRelay,
 	client: ^VideoRelayTestClient,
@@ -298,7 +297,6 @@ videoNackTestSend :: proc(
 	videoNackTestSendPlaintext(relay, client, plaintext[:n])
 }
 
-@(private = "file")
 videoNackTestSendPlaintext :: proc(
 	relay: ^VideoRelay,
 	client: ^VideoRelayTestClient,
@@ -315,14 +313,12 @@ videoNackTestSendPlaintext :: proc(
 	VideoRelay_handleDatagram(relay, client.peerId, datagram[:n])
 }
 
-@(private = "file")
 VideoNackTestSetup :: struct {
 	relay:   VideoRelay,
 	sink:    VideoRelayTestSink,
 	a, b, c: VideoRelayTestClient, // A sends; B and C may watch
 }
 
-@(private = "file")
 videoNackTestInit :: proc(setup: ^VideoNackTestSetup) {
 	videoRelayTestInit(&setup.relay, &setup.sink)
 	setup.a = videoRelayTestOpenPeer(&setup.relay, 1, 101)
@@ -330,7 +326,6 @@ videoNackTestInit :: proc(setup: ^VideoNackTestSetup) {
 	setup.c = videoRelayTestOpenPeer(&setup.relay, 3, 103)
 }
 
-@(private = "file")
 videoNackTestDeinit :: proc(setup: ^VideoNackTestSetup) {
 	VideoRelayTestClient_deinit(&setup.a)
 	VideoRelayTestClient_deinit(&setup.b)

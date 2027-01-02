@@ -4,20 +4,21 @@ import "../common"
 import "core:fmt"
 import "pg"
 
-// The video settings row (protocol 36, migration 20, video design 4.1, V4, V20). The router
+// The video settings row (protocol 36, migration 20, video design 4.1, V4, V20; the sound of a
+// shared screen with protocol 61 and migration 39, #226). The router
 // loads it once at startup and keeps it in memory (MainRouterState.video.settings); an admin's
 // ClientAdminSetVideoSettings writes the whole row with DATABASE_SET_VIDEO_SETTINGS_SQL, which
 // checks the admin in the statement. A change made with SQL applies at the next start (V20).
 
 // The settings columns, in VideoSettings order.
-DATABASE_VIDEO_SETTINGS_COLUMN_COUNT :: 13
+DATABASE_VIDEO_SETTINGS_COLUMN_COUNT :: 15
 
 DATABASE_VIDEO_SETTINGS_COLUMNS_SQL ::
 	"video_camera_enabled, video_screen_enabled, video_max_streams_per_room, " +
 	"video_max_streams_per_server, video_max_total_kbps, video_camera_max_kbps, " +
 	"video_camera_max_width, video_camera_max_height, video_camera_max_fps, " +
 	"video_screen_max_kbps, video_screen_max_width, video_screen_max_height, " +
-	"video_screen_max_fps"
+	"video_screen_max_fps, video_screen_sound_enabled, video_screen_sound_max_kbps"
 
 // The startup load: zero rows or one, the columns in VideoSettings order as text.
 DATABASE_LOAD_VIDEO_SETTINGS_SQL ::
@@ -26,9 +27,10 @@ DATABASE_LOAD_VIDEO_SETTINGS_SQL ::
 	"video_max_total_kbps::text, video_camera_max_kbps::text, video_camera_max_width::text, " +
 	"video_camera_max_height::text, video_camera_max_fps::text, video_screen_max_kbps::text, " +
 	"video_screen_max_width::text, video_screen_max_height::text, " +
-	"video_screen_max_fps::text FROM server_settings WHERE id = 1"
+	"video_screen_max_fps::text, video_screen_sound_enabled::text, " +
+	"video_screen_sound_max_kbps::text FROM server_settings WHERE id = 1"
 
-// $1 the requester, $2..$14 the settings in VideoSettings order. Admins only: the check is in
+// $1 the requester, $2..$16 the settings in VideoSettings order. Admins only: the check is in
 // the statement (DATABASE_ACTOR_IS_ADMIN_SQL), like the registration mode's. It writes the whole
 // row (inserting it if it is missing) only when something differs, and the table's CHECK
 // constraints hold every bound. One row: allowed, changed, then the row after the statement in
@@ -41,7 +43,9 @@ DATABASE_SET_VIDEO_SETTINGS_SQL ::
 	"$7::integer AS video_camera_max_kbps, $8::integer AS video_camera_max_width, " +
 	"$9::integer AS video_camera_max_height, $10::integer AS video_camera_max_fps, " +
 	"$11::integer AS video_screen_max_kbps, $12::integer AS video_screen_max_width, " +
-	"$13::integer AS video_screen_max_height, $14::integer AS video_screen_max_fps), " +
+	"$13::integer AS video_screen_max_height, $14::integer AS video_screen_max_fps, " +
+	"$15::boolean AS video_screen_sound_enabled, " +
+	"$16::integer AS video_screen_sound_max_kbps), " +
 	"updated AS (INSERT INTO server_settings (id, " + DATABASE_VIDEO_SETTINGS_COLUMNS_SQL +
 	") SELECT 1, w.* FROM wanted w, actor a WHERE a.ok " +
 	"ON CONFLICT (id) DO UPDATE SET " +
@@ -57,20 +61,25 @@ DATABASE_SET_VIDEO_SETTINGS_SQL ::
 	"video_screen_max_kbps = EXCLUDED.video_screen_max_kbps, " +
 	"video_screen_max_width = EXCLUDED.video_screen_max_width, " +
 	"video_screen_max_height = EXCLUDED.video_screen_max_height, " +
-	"video_screen_max_fps = EXCLUDED.video_screen_max_fps " +
+	"video_screen_max_fps = EXCLUDED.video_screen_max_fps, " +
+	"video_screen_sound_enabled = EXCLUDED.video_screen_sound_enabled, " +
+	"video_screen_sound_max_kbps = EXCLUDED.video_screen_sound_max_kbps " +
 	"WHERE (server_settings.video_camera_enabled, server_settings.video_screen_enabled, " +
 	"server_settings.video_max_streams_per_room, server_settings.video_max_streams_per_server, " +
 	"server_settings.video_max_total_kbps, server_settings.video_camera_max_kbps, " +
 	"server_settings.video_camera_max_width, server_settings.video_camera_max_height, " +
 	"server_settings.video_camera_max_fps, server_settings.video_screen_max_kbps, " +
 	"server_settings.video_screen_max_width, server_settings.video_screen_max_height, " +
-	"server_settings.video_screen_max_fps) IS DISTINCT FROM (EXCLUDED.video_camera_enabled, " +
+	"server_settings.video_screen_max_fps, server_settings.video_screen_sound_enabled, " +
+	"server_settings.video_screen_sound_max_kbps) " +
+	"IS DISTINCT FROM (EXCLUDED.video_camera_enabled, " +
 	"EXCLUDED.video_screen_enabled, EXCLUDED.video_max_streams_per_room, " +
 	"EXCLUDED.video_max_streams_per_server, EXCLUDED.video_max_total_kbps, " +
 	"EXCLUDED.video_camera_max_kbps, EXCLUDED.video_camera_max_width, " +
 	"EXCLUDED.video_camera_max_height, EXCLUDED.video_camera_max_fps, " +
 	"EXCLUDED.video_screen_max_kbps, EXCLUDED.video_screen_max_width, " +
-	"EXCLUDED.video_screen_max_height, EXCLUDED.video_screen_max_fps) " +
+	"EXCLUDED.video_screen_max_height, EXCLUDED.video_screen_max_fps, " +
+	"EXCLUDED.video_screen_sound_enabled, EXCLUDED.video_screen_sound_max_kbps) " +
 	"RETURNING " + DATABASE_VIDEO_SETTINGS_COLUMNS_SQL + "), " +
 	// The statement's snapshot does not see its own write, so the row after it is the updated
 	// one when there is one and the stored one (unchanged) otherwise.
@@ -83,7 +92,8 @@ DATABASE_SET_VIDEO_SETTINGS_SQL ::
 	"r.video_camera_max_width::text, r.video_camera_max_height::text, " +
 	"r.video_camera_max_fps::text, r.video_screen_max_kbps::text, " +
 	"r.video_screen_max_width::text, r.video_screen_max_height::text, " +
-	"r.video_screen_max_fps::text FROM actor a LEFT JOIN after r ON true"
+	"r.video_screen_max_fps::text, r.video_screen_sound_enabled::text, " +
+	"r.video_screen_sound_max_kbps::text FROM actor a LEFT JOIN after r ON true"
 
 // Reads VideoSettings from DATABASE_VIDEO_SETTINGS_COLUMN_COUNT columns starting at first. found
 // is false when the row is missing (NULL columns); settings are then V12's defaults.
@@ -119,6 +129,8 @@ databaseGetVideoSettings :: proc(
 			maxHeight = value(result, row, first + 11),
 			maxFps = value(result, row, first + 12),
 		},
+		screenSoundEnabled  = databaseGetBool(result, row, first + 13),
+		screenSoundMaxKbps  = value(result, row, first + 14),
 	}
 	return settings, true
 }
@@ -162,6 +174,8 @@ databaseExecuteVideoSettings :: proc(
 		databaseIntParam(settings.screen.maxWidth),
 		databaseIntParam(settings.screen.maxHeight),
 		databaseIntParam(settings.screen.maxFps),
+		fmt.caprintf("%v", settings.screenSoundEnabled),
+		databaseIntParam(settings.screenSoundMaxKbps),
 	}
 	defer for text in texts {
 		delete(text)

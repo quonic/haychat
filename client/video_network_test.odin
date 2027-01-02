@@ -528,7 +528,7 @@ testVideoSessionPacesUnderTheAnnouncedCaps :: proc(t: ^testing.T) {
 // no share.
 @(test)
 testVideoSessionFitsTheTargets :: proc(t: ^testing.T) {
-	both := [common.VideoStreamKind]int {
+	both := #partial [common.VideoStreamKind]int {
 		.Camera = 1500,
 		.Screen = 3000,
 	}
@@ -540,19 +540,19 @@ testVideoSessionFitsTheTargets :: proc(t: ^testing.T) {
 	packets, bytes = videoSessionPaceRates({maxPacketsPerSecond = 3000, maxKbps = 2000})
 	fitted := videoSessionFitTargets(both, packets, bytes)
 	assert(
-		fitted == {.Camera = 538, .Screen = 1076},
+		fitted == #partial {.Camera = 538, .Screen = 1076},
 		fmt.tprintf("expected 538 and 1076, got %v", fitted),
 	)
-	fitted = videoSessionFitTargets({.Camera = 1500, .Screen = 0}, packets, bytes)
+	fitted = videoSessionFitTargets(#partial {.Camera = 1500, .Screen = 0}, packets, bytes)
 	assert(
-		fitted == {.Camera = 1500, .Screen = 0},
+		fitted == #partial {.Camera = 1500, .Screen = 0},
 		fmt.tprintf("expected the camera alone to fit, got %v", fitted),
 	)
 	// 100 packets a second x 0.95 x 1200 bytes = 912 kbps, x 0.85.
 	packets, bytes = videoSessionPaceRates({maxPacketsPerSecond = 100, maxKbps = 20_000})
-	fitted = videoSessionFitTargets({.Camera = 1500, .Screen = 0}, packets, bytes)
+	fitted = videoSessionFitTargets(#partial {.Camera = 1500, .Screen = 0}, packets, bytes)
 	assert(
-		fitted == {.Camera = 775, .Screen = 0},
+		fitted == #partial {.Camera = 775, .Screen = 0},
 		fmt.tprintf("expected the packet cap to give 775, got %v", fitted),
 	)
 }
@@ -2444,6 +2444,41 @@ testVideoSessionTakesTheServersCaps :: proc(t: ^testing.T) {
 	)
 }
 
+// The sound of a shared screen (#226), should it come unasked, ends at the network worker with a
+// count of its own, and the receiver never hears of it.
+@(test)
+testVideoSoundEndsAtTheNetworkWorker :: proc(t: ^testing.T) {
+	config, transport, serverTransport := testVideoTransportPair(404)
+	defer Config_deinit(&config)
+	defer ClientServerTransport_deinit(&transport)
+	session := new(VideoSession)
+	defer free(session)
+	session.transport = &transport
+	session.roomID = 6
+	transport.video = {session = session, roomID = 6, sessionGeneration = 1}
+	defer transport.video = {}
+	payload := [3]u8{1, 2, 3}
+	fragment := common.ServerVideoFragment {
+		roomId        = 6,
+		senderUserId  = 9,
+		kind          = .ScreenSound,
+		codec         = .Opus,
+		fragmentCount = 1,
+		payload       = payload[:],
+	}
+	buffer: [common.VIDEO_DATAGRAM_MAX_SIZE]u8
+	for _ in 0 ..< 3 {
+		fragment.frameNumber += 1
+		ClientServerTransport_receiveVideoDatagram(
+			&transport,
+			testSealServerFragment(&serverTransport, fragment, buffer[:]),
+		)
+	}
+	testing.expect_value(t, transport.videoStats.receiveDropped[.SoundNotPlayed], 3)
+	testing.expect_value(t, transport.videoStats.fragmentsDelivered, 0)
+	testing.expect_value(t, VideoReceiver_overflow(&session.receiver), 0)
+}
+
 // The user is told while a stream's frames are all too large (#351), until one gets through or
 // the stream ends, and never loses an error that came later.
 @(test)
@@ -2458,11 +2493,12 @@ testVideoTooDetailedIsShownAndGoesAway :: proc(t: ^testing.T) {
 			loc,
 		)
 	}
-	messages := [common.VideoStreamKind]string {
+	messages := #partial [common.VideoStreamKind]string {
 		.Camera = VIDEO_CAMERA_TOO_DETAILED_MESSAGE,
 		.Screen = VIDEO_SCREEN_TOO_DETAILED_MESSAGE,
 	}
-	for message, kind in messages {
+	for kind in VIDEO_PICTURE_KINDS {
+		message := messages[kind]
 		local := &state.video.local[kind]
 		local.sender = new(VideoStreamSender)
 		local.status = .Live

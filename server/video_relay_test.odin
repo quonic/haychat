@@ -156,13 +156,14 @@ videoRelayTestSeal :: proc(
 	}
 	payload[0] = spec.first if spec.first != 0 else 0x55
 	plaintext: [common.CLIENT_VIDEO_FRAGMENT_MAX_SIZE]u8
+	codec: common.VideoCodec = .Opus if spec.kind == .ScreenSound else .VP9
 	n, ok := common.encodeClientVideoFragment(
 		common.ClientVideoFragment {
 			roomId = spec.roomId if spec.roomId != 0 else VIDEO_RELAY_TEST_ROOM,
 			kind = spec.kind,
 			flags = spec.flags,
 			layer = spec.layer,
-			codec = spec.codec if spec.codec != common.VideoCodec(0) else .VP9,
+			codec = spec.codec if spec.codec != common.VideoCodec(0) else codec,
 			frameNumber = spec.frame,
 			fragmentIndex = spec.index,
 			fragmentCount = spec.count if spec.count != 0 else 1,
