@@ -173,6 +173,7 @@ testSoundSourceSpecs :: proc(t: ^testing.T) {
 		{"none", {kind = .None}},
 		{"system", {kind = .System}},
 		{"file:/tmp/a:b.f32", {kind = .File, path = "/tmp/a:b.f32"}},
+		{"gaps:/tmp/a.f32", {kind = .File, path = "/tmp/a.f32", gaps = true}},
 		{"tone:440", {kind = .Tone, toneHz = {440, 440}, amplitude = 0.5}},
 		{"tone:440:660", {kind = .Tone, toneHz = {440, 660}, amplitude = 0.5}},
 		{"tone:440:0.25", {kind = .Tone, toneHz = {440, 440}, amplitude = 0.25}},
@@ -183,7 +184,7 @@ testSoundSourceSpecs :: proc(t: ^testing.T) {
 		testing.expectf(t, ok && spec == testCase.spec, "%s: %v %v", testCase.text, ok, spec)
 	}
 	refused := [?]string {
-		"", "none:", "system:x", "file:", "tone", "tone:", "tone:x", "tone:0.5", "tone:-3",
+		"", "none:", "system:x", "file:", "gaps:", "tone", "tone:", "tone:x", "tone:0.5", "tone:-3",
 		"tone:440:660:880", "tone:440:660:0.5:0.5", "tone:440:0.5:660", "tone:30000", "music",
 	}
 	for text in refused {
@@ -302,25 +303,103 @@ testSoundFramerStampsFrames :: proc(t: ^testing.T) {
 		trembling := i64(index % 4) * 3 * MS
 		SoundRing_push(ring, piece[:], stampNS + i64(index) * 10 * MS + trembling)
 	}
+	nowNS := stampNS + 300 * MS
 	for frame in 0 ..< 15 {
-		testing.expect(t, SoundFramer_next(framer, ring), "expected a whole frame")
+		testing.expect(t, SoundFramer_next(framer, ring, nowNS), "expected a whole frame")
 		want := (3000 + i64(frame) * 20) * TICKS_PER_MS
 		testing.expect_value(t, framer.timestamp, want)
 	}
-	testing.expect(t, !SoundFramer_next(framer, ring), "expected no more")
-	// Half a frame, and the computer is quiet for 2 s: that half goes out with silence after it.
+	testing.expect(t, !SoundFramer_next(framer, ring, nowNS), "expected no more")
+	// Half a frame, and the next piece is from 40 ms later: that half goes out with silence.
 	stampNS += 300 * MS
+	nowNS += 60 * MS
 	SoundRing_push(ring, piece[:], stampNS)
-	testing.expect(t, !SoundFramer_next(framer, ring), "expected to wait for the other half")
-	SoundRing_push(ring, piece[:], stampNS + 2000 * MS)
-	SoundRing_push(ring, piece[:], stampNS + 2010 * MS)
-	testing.expect(t, SoundFramer_next(framer, ring), "expected the half frame")
+	testing.expect(t, !SoundFramer_next(framer, ring, nowNS), "expected to wait for the other half")
+	SoundRing_push(ring, piece[:], stampNS + 50 * MS)
+	SoundRing_push(ring, piece[:], stampNS + 60 * MS)
+	testing.expect(t, SoundFramer_next(framer, ring, nowNS), "expected the half frame")
 	testing.expect_value(t, framer.timestamp, 3300 * TICKS_PER_MS)
 	testing.expect_value(t, framer.samples[480 * SOUND_CHANNELS - 1], 0.25)
 	testing.expect_value(t, framer.samples[480 * SOUND_CHANNELS], 0)
-	testing.expect(t, SoundFramer_next(framer, ring), "expected the frame after the silence")
-	testing.expect_value(t, framer.timestamp, 5300 * TICKS_PER_MS)
+	testing.expect(t, SoundFramer_next(framer, ring, nowNS), "expected the frame after the gap")
+	testing.expect_value(t, framer.timestamp, 3350 * TICKS_PER_MS)
 	testing.expect_value(t, framer.samples[SOUND_FRAME_SAMPLES * SOUND_CHANNELS - 1], 0.25)
+}
+
+// A computer that falls quiet delivers nothing at all. What is left of its sound goes out then, and
+// one frame of silence, as soon as the next piece is overdue, and nothing after that. How long a
+// piece takes is known from the last one: a capture with long ones is not cut to pieces.
+@(test)
+testSoundFramerEndsASoundByItself :: proc(t: ^testing.T) {
+	MS :: i64(1_000_000)
+	TICKS_PER_MS :: i64(common.VIDEO_TIMESTAMP_RATE / 1000)
+	Case :: struct {
+		pieceMS: int,
+		pieces:  int,
+		// What is left after the whole frames.
+		restMS:  int,
+	}
+	for testCase in ([?]Case{{10, 51, 10}, {10, 50, 0}, {170, 3, 10}, {2, 7, 14}}) {
+		ring := new(SoundRing)
+		defer free(ring)
+		framer := new(SoundFramer)
+		defer free(framer)
+		framer.originNS = SOUND_TEST_ORIGIN_NS
+		piece := make([]f32, testCase.pieceMS * 48 * SOUND_CHANNELS)
+		defer delete(piece)
+		for &sample in piece {
+			sample = 0.25
+		}
+		// Each piece is there when it ends, and up to 30 ms late.
+		lengthNS := i64(testCase.pieceMS) * MS
+		startNS := SOUND_TEST_ORIGIN_NS + 1000 * MS
+		nowNS := startNS
+		frames := 0
+		for index in 0 ..< testCase.pieces {
+			arrivesNS := startNS + i64(index + 1) * lengthNS + i64(index % 2) * 30 * MS
+			for ; nowNS < arrivesNS; nowNS += MS {
+				for SoundFramer_next(framer, ring, nowNS) {
+					frames += 1
+				}
+			}
+			SoundRing_push(ring, piece, startNS + i64(index) * lengthNS)
+		}
+		for SoundFramer_next(framer, ring, nowNS) {
+			frames += 1
+		}
+		totalMS := testCase.pieceMS * testCase.pieces
+		testing.expectf(t, frames == totalMS / 20, "%v: %d whole frames", testCase, frames)
+
+		endNS := nowNS + lengthNS + SOUND_QUIET_NS
+		for ; nowNS <= endNS; nowNS += MS {
+			early := SoundFramer_next(framer, ring, nowNS)
+			testing.expectf(t, !early, "%v: cut off before the next one was due", testCase)
+		}
+		if testCase.restMS > 0 {
+			testing.expectf(t, SoundFramer_next(framer, ring, nowNS), "%v: the rest stayed", testCase)
+			last := testCase.restMS * 48 * SOUND_CHANNELS - 1
+			testing.expect_value(t, framer.samples[last], 0.25)
+			testing.expect_value(t, framer.samples[last + 1], 0)
+			testing.expect_value(t, framer.timestamp, i64(1000 + frames * 20) * TICKS_PER_MS)
+			frames += 1
+		}
+		testing.expectf(t, SoundFramer_next(framer, ring, nowNS), "%v: no silence", testCase)
+		testing.expect(t, soundIsSilent(framer.samples[:]), "expected silence")
+		testing.expect_value(t, framer.timestamp, i64(1000 + frames * 20) * TICKS_PER_MS)
+		for _ in 0 ..< 100 {
+			nowNS += 10 * MS
+			testing.expect(t, !SoundFramer_next(framer, ring, nowNS), "nothing more may come")
+		}
+		// The next sound has the time at which it began.
+		stampNS := nowNS - 20 * MS
+		for at := i64(0); at < 20 * MS; at += lengthNS {
+			SoundRing_push(ring, piece, stampNS + at)
+		}
+		testing.expect(t, SoundFramer_next(framer, ring, nowNS), "expected the next sound")
+		want := (stampNS - SOUND_TEST_ORIGIN_NS) / MS * TICKS_PER_MS
+		testing.expect_value(t, framer.timestamp, want)
+		testing.expect_value(t, framer.samples[0], 0.25)
+	}
 }
 
 // ── What is sent ──────────────────────────────────────────────────
@@ -686,7 +765,7 @@ testSoundSenderKeepsToFiftyFrames :: proc(t: ^testing.T) {
 	testing.expect(t, SoundSender_stats(sender).framesTooFast > 0, "expected some to be left out")
 
 	SoundSender_setTarget(sender, 64, true, false)
-	_ = SoundTestSharer_run(sharer, 50)
+	_ = SoundTestSharer_run(sharer, 100) // with the end of that sound
 	SoundCapture_push(&sender.capture, piece[:], sharer.nowNS)
 	SoundCapture_push(&sender.capture, piece[:], sharer.nowNS + 10_000_000)
 	smaller := SoundTestSharer_run(sharer, 5)

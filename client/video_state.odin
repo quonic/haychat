@@ -799,6 +799,46 @@ State_videoKeyframeRequested :: proc(
 	}
 }
 
+// Whether the server has listed the run of kind that this client shares now.
+@(private = "file")
+State_videoRunIsListed :: proc(state: ^State, kind: common.VideoStreamKind) -> bool {
+	local := &state.video.local[kind]
+	session := state.video.session
+	id: common.VideoStreamSessionID
+	streams: []common.VideoStreamInfo
+	if local.sender != nil {
+		id = local.sender.streamSessionID
+		streams = State_videoRoomStreams(state, session.serverID, session.roomID)
+	} else if local.sound != nil {
+		id = local.sound.streamSessionID
+		streams = State_soundRoomStreams(state, session.serverID, session.roomID)
+	}
+	for stream in streams {
+		if stream.streamSessionId == id {
+			return true
+		}
+	}
+	return false
+}
+
+// ServerVideoStreamEnded. It does not say which run it means, and it may have crossed a stop and a
+// new start of the user's. But the server lists each run that it takes, and ends none before: one
+// that it has not listed goes on. Were it closed here, the server would keep it without a sender.
+State_videoStreamEnded :: proc(
+	state: ^State,
+	serverID, roomID: int,
+	kind: common.VideoStreamKind,
+	reason: ^string,
+) {
+	if State_videoSessionIs(state, serverID, roomID) &&
+	   common.videoStreamKindIsKnown(kind) &&
+	   state.video.local[kind].status != .Off &&
+	   !State_videoRunIsListed(state, kind) {
+		return
+	}
+	State_videoStreamOver(state, serverID, roomID, kind, reason)
+}
+
 // ServerVideoStartRejected and ServerVideoStreamEnded: kind's stream is over, with the server's
 // reason (taken from reason^ when it applies).
 State_videoStreamOver :: proc(

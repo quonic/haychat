@@ -674,7 +674,7 @@ it shared again with new `streamSessionId`s. Streams need the video wrapper
 | `video-forge camera\|screen COUNT` | **Test only:** the next COUNT frames of this client's stream go out with a clear header field (the timestamp) changed after sealing, as a hostile server could; in an encrypted room every receiver must fail to open them (`openFailures`), and frames depending on them wait for a keyframe. In a plaintext room they claim to be sealed instead, so the server's relay drops them and tells this client (`video_drops`, reason `UnexpectedSeal`). |
 | `video-delay MS` | Hands on the video datagrams this client receives MS (0 to 2000) later, as if the round trip were that much longer; see [Video Loss Injection](#video-loss-injection). |
 | `video-loss FRACTION [even]` | Drops that share (0 to 1) of the video datagrams this client receives, after they opened: each by chance, or with `even` exactly that share of the original fragments; see [Video Loss Injection](#video-loss-injection). |
-| `sound-source tone:HZ[:HZ][:AMP]\|file:PATH\|system\|none` | What the next `sound-start` shares (protocol 61, #226): a tone for each side (or the same one for both) at amplitude AMP (0.5 by default), or a file of raw F32LE stereo samples at 48 kHz, played once and silent after it. `system` is what the computer plays: **never in a script that runs on a host**, as with `camera`; no system can do it yet, so the start fails with the reason. `none` sends nothing. |
+| `sound-source tone:HZ[:HZ][:AMP]\|file:PATH\|gaps:PATH\|system\|none` | What the next `sound-start` shares (protocol 61, #226): a tone for each side (or the same one for both) at amplitude AMP (0.5 by default), or a file of raw F32LE stereo samples at 48 kHz, played once and silent after it. `gaps` plays such a file too, but delivers nothing at all where it is silent, as PipeWire does while nothing plays. `system` is what the computer plays: **never in a script that runs on a host**, as with `camera`; no system can do it yet, so the start fails with the reason. `none` sends nothing. |
 | `sound-start`, `sound-stop` | Shares that source beside this client's screen, and stops it. The start waits for the screen: without one it is refused ("Share your screen first"), and it ends with it. The answer is `video_bitrate` or `video_rejected` with the kind `sound`. |
 | `sound-sink file:PATH\|null` | Writes the sound of every screen that this client watches, as `voice-sink` does for voices: into `PATH.USER_ID` for each sharer (raw F32LE, stereo, 48 kHz, with silence between), or with `null` nowhere. Without it the client listens as well, as the window does. A file or null `voice-sink` hears it too. |
 | `sound-volume USER_ID PERCENT`, `sound-mute USER_ID on\|off` | How loud this client plays that user's shared sound (0 to 200), and whether at all. Muted, the server sends none of it. Needs a voice room. |
@@ -845,11 +845,15 @@ client has its source and sink set, and SDL gets its `dummy` driver. The rows ar
   the copies leave at most 10 % of those to N, and nothing comes twice. A request and its answer may
   be lost too, so when the first 12 s are not enough, two more windows are added to them.
 - **6:** a file with three seconds of silence between two tones: in it S sends nothing after the
-  first second, and in A's recording the pause is three seconds long (`voice-check --pause 3`).
+  first second, and in A's recording the pause is three seconds long (`voice-check --pause 3`). In the
+  plain room the capture delivers the silence (`file:`), in the encrypted one nothing at all
+  (`gaps:`). It is tried up to three times, because a machine that stands still right before the
+  pause moves its beginning.
 - **4:** the admin's switch, taking `share-screen` from the room, the end of the screen and
   `admin-stop-video` each end the sound, for S and in A's list.
 - **7:** the beginnings of three packets, as they were before sealing (`lastPacket`), stand nowhere in
-  what went through the tap.
+  what went through the tap, and the server told S of nothing that it refused as not sealed
+  (`video_drops`).
 
 It takes about three minutes with both builds of the client. `HAYCHAT_SOUND_PROOF_ROOMS` names the
 kinds of room (`plain encrypted`). It puts the admin's switch for sound back, also after a failure.

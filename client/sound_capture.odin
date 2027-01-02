@@ -18,6 +18,8 @@ package client
 //   tone:HZ[:HZ][:AMP]   a sine wave, or one on the left and one on the right; an amplitude is at
 //                        most 1, which no tone is
 //   file:PATH            raw F32LE stereo samples at 48 kHz, once, and then silence
+//   gaps:PATH            the same, but nothing at all where a piece of it is silent, as PipeWire
+//                        does while nothing plays
 //   system               the computer's sound: never in a script that runs on a host
 //   none                 nothing at all, as from a computer that plays nothing
 // Strings in a parsed spec are borrowed from the spec text.
@@ -165,7 +167,8 @@ SoundCapture :: struct {
 // The one door for captured sound, from any one thread: samples are left and right in turn at
 // 48 kHz, and stampNS is when the first of them was played on this computer, on the client's clock
 // (soundStampFromSystem makes it from the system's). Pieces may have any length up to the ring's;
-// where the computer plays nothing, none need to come.
+// where the computer plays nothing, none need to come. While it plays, the next one should be there
+// SOUND_QUIET_NS after its time at the latest: otherwise the sound counts as ended.
 SoundCapture_push :: proc "contextless" (capture: ^SoundCapture, samples: []f32, stampNS: i64) {
 	for &ring in capture.rings {
 		_ = SoundRing_push(&ring, samples, stampNS)
@@ -270,6 +273,8 @@ SoundSourceSpec :: struct {
 	toneHz:    [SOUND_CHANNELS]f64,
 	amplitude: f32,
 	path:      string,
+	// A file's silence does not come at all.
+	gaps:      bool,
 }
 
 // What the send thread does with a source. data is the source's own state.
@@ -301,9 +306,10 @@ soundParseSourceSpec :: proc(text: string) -> (spec: SoundSourceSpec, ok: bool) 
 	case "none", "system":
 		spec.kind = kind == "none" ? .None : .System
 		return spec, text == kind
-	case "file":
+	case "file", "gaps":
 		spec.kind = .File
 		spec.path = rest
+		spec.gaps = kind == "gaps"
 		return spec, len(rest) > 0
 	case "tone":
 	case:
@@ -339,7 +345,7 @@ SOUND_TEST_PIECE_SAMPLES :: SOUND_SAMPLE_RATE / 100
 // source.
 SOUND_TEST_BACKLOG_NS :: i64(200_000_000)
 
-// The source of tone: and file:.
+// The source of tone:, file: and gaps:.
 @(private = "file")
 SoundTestSource :: struct {
 	capture:   ^SoundCapture,
@@ -410,7 +416,8 @@ soundTestSourcePoll :: proc(data: rawptr, nowNS: i64) {
 				sample = test.samples[place]
 			}
 		}
-		if nowNS - stampNS <= SOUND_TEST_BACKLOG_NS {
+		quiet := test.spec.gaps && soundIsSilent(piece[:])
+		if !quiet && nowNS - stampNS <= SOUND_TEST_BACKLOG_NS {
 			SoundCapture_push(test.capture, piece[:], stampNS)
 		}
 		test.position += SOUND_TEST_PIECE_SAMPLES

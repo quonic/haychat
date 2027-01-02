@@ -590,8 +590,9 @@ VoiceEngine :: struct {
 	// Empty unless built with HAYCHAT_TEST_FAULTS.
 	faults:              VoiceReceiveFaults,
 	// The sound of shared screens (#226, VoiceEngine_bindSound). The voice thread holds soundMutex
-	// while it plays it, others only to change what is bound, so it never waits for them; and it
-	// only looks there while soundBound (atomic).
+	// while it plays it, and takes the worker mutex under it to ask for lost frames. Others hold it
+	// only to change what is bound, and the voice thread waits for them that long. It only looks
+	// there while soundBound (atomic).
 	soundMutex:          sync.Mutex,
 	soundBound:          bool,
 	// The voice thread has soundMutex.

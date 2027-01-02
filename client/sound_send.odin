@@ -11,7 +11,8 @@ package client
 // - Sound does not wait behind the picture's fragments, but both of the session's pacers count it,
 //   so the pictures make room (VideoPacer_charge, videoSessionFitTargets).
 // - After one second of complete silence nothing is sent (S8), and while nobody listens the server
-//   says so (paused): the capture stays open, and what it delivers is thrown away.
+//   says so (paused): the capture stays open, and what it delivers is thrown away. A capture that
+//   delivers nothing in a silence ends the sound before it at once (SoundFramer_next).
 // - A frame's time stamp counts from the video session's start, as the screen's do
 //   (VideoSender's timestampBase), so the listener can compare the two. It goes on by 20 ms with
 //   each captured frame, sent or not, and is set anew when the capture's own stamps are more than
@@ -29,6 +30,9 @@ SOUND_FRAME_NS :: i64(1e9) / common.VIDEO_SOUND_FRAMES_PER_SECOND
 SOUND_FRAME_TICKS :: common.VIDEO_TIMESTAMP_RATE / common.VIDEO_SOUND_FRAMES_PER_SECOND
 // How far the capture's stamps may go from the counted ones.
 SOUND_STAMP_SLACK_NS :: i64(10_000_000)
+// The computer plays nothing any more when the next piece is this much later than one as long as
+// the last one would be.
+SOUND_QUIET_NS :: i64(40_000_000)
 // Nothing is sent after this much silence.
 SOUND_SILENCE_FRAMES :: common.VIDEO_SOUND_FRAMES_PER_SECOND
 // The loudest sample that still counts as silence: half a step of 16 bits.
@@ -97,18 +101,42 @@ SoundFramer :: struct {
 	stampNS:    i64,
 	// Taken of the ring's oldest piece.
 	offset:     int,
+	// When the last piece was there, and how long it is.
+	pieceSeenNS: i64,
+	pieceNS:    i64,
+	// Something came since the frame of silence that ended the sound before.
+	sounding:   bool,
 	// The stamp of the whole frame that SoundFramer_next gave, and what the next one's will be.
 	timestamp:  i64,
 	started:    bool,
 }
 
-// Fills samples with the next whole frame of ring. False when the ring has no more.
-SoundFramer_next :: proc(framer: ^SoundFramer, ring: ^SoundRing) -> bool {
+// Fills samples with the next whole frame of ring. False when there is none at nowNS.
+//
+// Where the capture delivers nothing while the computer is quiet, a sound ends with what is left of
+// it and one frame of silence. Otherwise that rest would wait here, and be heard right before the
+// next sound. And without the silence the listener's Opus would go on with the last tone for
+// 100 ms: what it makes up when nothing comes follows what came last.
+SoundFramer_next :: proc(framer: ^SoundFramer, ring: ^SoundRing, nowNS: i64) -> bool {
 	for framer.filled < SOUND_FRAME_SAMPLES {
 		piece, ok := SoundRing_peek(ring)
 		if !ok {
-			return false
+			quietNS := nowNS - framer.pieceSeenNS - framer.pieceNS
+			if !framer.sounding || quietNS <= SOUND_QUIET_NS {
+				return false
+			}
+			if framer.filled == 0 {
+				// The rest has gone out.
+				framer.sounding = false
+				framer.stampNS += SOUND_FRAME_NS
+			}
+			mem.zero_slice(framer.samples[framer.filled * SOUND_CHANNELS:])
+			framer.filled = SOUND_FRAME_SAMPLES
+			break
 		}
+		framer.pieceSeenNS = nowNS
+		framer.pieceNS = i64(f64(piece.count) * SOUND_SAMPLE_NS)
+		framer.sounding = true
 		if framer.offset >= piece.count {
 			SoundRing_done(ring)
 			framer.offset = 0
@@ -336,7 +364,7 @@ SoundSender_setTarget :: proc(sender: ^SoundSender, kbps: int, twice, paused: bo
 
 // Sends all that the capture has delivered by nowNS, and a copy that is due.
 SoundSender_step :: proc(sender: ^SoundSender, nowNS: i64) {
-	for SoundFramer_next(&sender.framer, &sender.capture.rings[.Send]) {
+	for SoundFramer_next(&sender.framer, &sender.capture.rings[.Send], nowNS) {
 		soundSendAdd(&sender.stats.framesCaptured)
 		if SoundSender_wantsFrame(sender, nowNS) && SoundSender_encode(sender) {
 			SoundSender_deliver(sender, &sender.packet, nowNS)

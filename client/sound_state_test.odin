@@ -332,6 +332,21 @@ soundStateTestBitrate :: proc(test: ^SoundStateTest, kbps: int, paused: bool) {
 	ClientTransportRuntimeEvent_deinit(&event)
 }
 
+// The room's list as the server sends it once it has taken this client's runs of now.
+@(private = "file")
+soundStateTestListOwn :: proc(test: ^SoundStateTest) {
+	state := &test.state
+	screen := soundStateTestStream(TEST_VIDEO_UI_SELF_USER_ID, .Screen)
+	if sender := state.video.local[.Screen].sender; sender != nil {
+		screen.streamSessionId = sender.streamSessionID
+	}
+	sound := soundStateTestStream(TEST_VIDEO_UI_SELF_USER_ID, .ScreenSound)
+	if sender := state.video.local[.ScreenSound].sound; sender != nil {
+		sound.streamSessionId = sender.streamSessionID
+	}
+	testVideoUIStreams(state, test.serverID, 2, screen, sound)
+}
+
 // Ticks until the own sound has status; its thread opens the source.
 @(private = "file")
 soundStateTestWait :: proc(
@@ -404,9 +419,12 @@ testSoundBelongsToTheOwnScreen :: proc(t: ^testing.T) {
 	// The server ends the screen, which takes the sound along and says why.
 	screen.wanted = true
 	screen.status = .Live
+	screen.sender = new(VideoStreamSender)
+	screen.sender.streamSessionID = {0 = 7}
 	testing.expect(t, State_soundStart(state), "again")
 	soundStateTestWait(&test, .Starting)
 	testing.expect(t, local.sound.streamSessionID != starts[0].streamSessionID, "a new run")
+	soundStateTestListOwn(&test)
 	soundStateTestEvent(&test, .VideoStreamEnded, .Screen, "An admin stopped it")
 	testing.expect(t, local.sound == nil && !State_soundIsShared(state), "the sound went on")
 	testing.expect_value(t, state.video.lastError, "An admin stopped it")
@@ -416,12 +434,62 @@ testSoundBelongsToTheOwnScreen :: proc(t: ^testing.T) {
 	screen.status = .Live
 	testing.expect(t, State_soundStart(state), "once more")
 	soundStateTestWait(&test, .Starting)
+	soundStateTestListOwn(&test)
 	soundStateTestEvent(&test, .VideoStreamEnded, .ScreenSound, "Sound is turned off")
 	testing.expect(t, local.sound == nil && !State_soundIsShared(state), "the sound went on")
 	testing.expect_value(t, state.video.lastError, "Sound is turned off")
 	testing.expect_value(t, screen.status, VideoLocalStatus.Live)
 	screen.wanted = false
 	screen.status = .Off
+}
+
+// The server ends a run while the user stops it and starts another one. Its word comes late then,
+// and the new run goes on: the server takes that one, and nobody would send for it. So it is with a
+// picture.
+@(test)
+testVideoEndOfAnEarlierRunComesLate :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	test: SoundStateTest
+	SoundStateTest_init(&test, t, 448)
+	defer SoundStateTest_deinit(&test)
+	state := &test.state
+	screen := &state.video.local[.Screen]
+	local := &state.video.local[.ScreenSound]
+	screen.wanted = true
+	screen.status = .Live
+	screen.sender = new(VideoStreamSender)
+	screen.sender.streamSessionID = {0 = 7}
+	_ = State_soundSetSourceSpec(state, "none")
+	testing.expect(t, State_soundStart(state), "expected it to open")
+	soundStateTestWait(&test, .Starting)
+	soundStateTestListOwn(&test)
+
+	State_soundStop(state)
+	testing.expect(t, State_soundStart(state), "expected another run")
+	soundStateTestWait(&test, .Starting)
+	second := local.sound.streamSessionID
+	soundStateTestEvent(&test, .VideoStreamEnded, .ScreenSound, "the first run is over")
+	testing.expect_value(t, state.video.lastError, "")
+	testing.expect(t, local.sound != nil && State_soundIsShared(state), "the second run ended")
+	// The server takes it, and ends it later.
+	soundStateTestBitrate(&test, 128, false)
+	soundStateTestListOwn(&test)
+	testing.expect_value(t, local.sound.streamSessionID, second)
+	soundStateTestEvent(&test, .VideoStreamEnded, .ScreenSound, "the second run is over")
+	testing.expect(t, local.sound == nil && !State_soundIsShared(state), "the sound went on")
+	testing.expect_value(t, state.video.lastError, "the second run is over")
+
+	// The same for the screen: the list still has the run before.
+	screen.sender.streamSessionID = {0 = 8}
+	screen.status = .Starting
+	soundStateTestEvent(&test, .VideoStreamEnded, .Screen, "the first screen is over")
+	testing.expect(t, screen.sender != nil && screen.wanted, "the second screen ended")
+	soundStateTestListOwn(&test)
+	soundStateTestEvent(&test, .VideoStreamEnded, .Screen, "the second screen is over")
+	testing.expect(t, screen.sender == nil && !screen.wanted, "the screen went on")
+	testing.expect_value(t, state.video.lastError, "the second screen is over")
 }
 
 // A source that fails ends the sharing of sound alone, at the server too, with a sentence.

@@ -411,6 +411,11 @@ voice thread must not wait for the sound of a film, nor the picture's encoder fo
 nobody listens the server says so (`paused` in `ServerVideoBitrate`, as for the picture): the
 capture stays open, and the send thread throws away what it delivers.
 
+PipeWire delivers nothing while nothing plays. So when the next piece is 40 ms overdue, the send
+thread ends the sound by itself: what is left of the last frame goes out, filled up with silence, and
+one frame of silence after it. Otherwise that rest would wait for the next sound and be heard right
+before it, and the listener's Opus would go on with the last tone for 100 ms.
+
 **The session's limits.** The server tells the client its caps for packets and bytes of a session
 (3000 a second and 20 Mbit/s, which an operator may lower to 100 and 500 kbit/s). Sound comes first:
 
@@ -420,7 +425,7 @@ capture stays open, and the send thread throws away what it delivers.
   sound out before, with headers and copy, and fit the pictures into the rest. The arrays by kind at
   `client/video_state.odin:146` and `:670` get a third place that stays out of this.
 - The copy is sent only if the sound with its copy is at most a quarter of each cap: 100 packets a
-  second, and at 128 kbit/s 307 kbit/s in an encrypted room and 292 in a plain one. So it needs caps
+  second, and at 128 kbit/s 306 kbit/s in an encrypted room and 292 in a plain one. So it needs caps
   of 400 packets and of 1226 or 1168 kbit/s. The caps count datagrams, without IP and UDP headers;
   with those it is the 340 of section 2. Below that each frame goes once, and loss on the uplink is
   concealed.
@@ -589,7 +594,7 @@ second. Not the loudness or the kind of sound, because every frame has the same 
 
 | Command | Meaning |
 | --- | --- |
-| `sound-source tone:HZ[:HZ][:AMP]\|file:PATH\|system\|none` | What the next start sends: two tones are left and right; `system` is the real capture: never in a script that runs on a host, as with `camera` |
+| `sound-source tone:HZ[:HZ][:AMP]\|file:PATH\|gaps:PATH\|system\|none` | What the next start sends: two tones are left and right; `gaps` is a file whose silence is not delivered, as with PipeWire; `system` is the real capture: never in a script that runs on a host, as with `camera` |
 | `sound-start`, `sound-stop` | Beside `video-start screen` |
 | `sound-sink file:PATH\|null` | Raw stereo float of each shared sound, with silence between. Also what makes the client listen at all, as long as nothing in the interface does |
 | `sound-volume USER PERCENT`, `sound-mute USER on\|off` | The listener's own |
