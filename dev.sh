@@ -83,7 +83,7 @@ Checks (each run uses fresh containers and a throwaway database):
                         --ui drives the real window offscreen (screenshots: see below)
   ci                    check, then live: exactly what Forgejo CI runs
   crash-report          after a failed run: what crashed in the last two hours, and the stack
-                        traces of the compiler when it was the compiler (CI runs this itself)
+                        traces when it was the dev image's compiler (CI runs this itself)
 
 Dev environment (pod "$POD": PostgreSQL + server, state kept in volumes):
   up                    build the server from the working tree and start the pod
@@ -445,18 +445,12 @@ run_ci() {
 # it is needed, which takes seconds; in the image it would cost every CI run its download.
 # CI calls this after a failed step on a machine that is deleted afterwards (#403).
 cmd_crash_report() {
-	local dump_dir=/var/lib/systemd/coredump waited=0
-	# The dump is packed after the process is gone, and a failed step ends right after that.
-	while ((waited < 60)) && [[ -n "$(systemctl list-units --plain --no-legend \
-		'systemd-coredump@*' 2>/dev/null || true)" ]]; do
-		sleep 1
-		waited=$((waited + 1))
-	done
-
-	local dumps=()
+	# A crashed process ends only when its dump is stored (kernel.core_pipe_limit), so a step that
+	# failed because of it ends after that.
+	local dump_dir=/var/lib/systemd/coredump dumps=()
 	if [[ -d "$dump_dir" ]]; then
-		mapfile -t dumps < <(find "$dump_dir" -maxdepth 1 -name 'core.*.zst' -mmin -120 \
-			-readable -printf '%T@ %p\n' | sort -rn | cut -d' ' -f2-)
+		mapfile -t dumps < <(find "$dump_dir" -maxdepth 1 -name 'core.*' -mmin -120 \
+			-printf '%T@ %p\n' | sort -rn | cut -d' ' -f2-)
 	fi
 	if [[ ${#dumps[@]} -eq 0 ]]; then
 		log_step "No program left a core dump in $dump_dir in the last two hours"
@@ -465,11 +459,15 @@ cmd_crash_report() {
 	log_step "Core dumps of the last two hours (program.user.boot.process.time), newest first"
 	printf '%s\n' "${dumps[@]##*/}"
 
-	# Only the compiler's program file is in the image; everything else was built in the container
-	# that is gone.
+	if ! podman image exists "$(image_ref)"; then
+		log_step "The dev image is not built, so there are no stack traces"
+		return 0
+	fi
+	# Only the compiler's program file is in the image; the rest was mostly built in the container
+	# that is gone. What ran there under another user (PostgreSQL) cannot be read from here.
 	local dump traced=0
 	for dump in "${dumps[@]}"; do
-		[[ "${dump##*/}" == core.odin.* && $traced -lt 3 ]] || continue
+		[[ "${dump##*/}" == core.odin.*.zst && -r "$dump" && $traced -lt 3 ]] || continue
 		traced=$((traced + 1))
 		log_step "Stack traces of ${dump##*/}"
 		# shellcheck disable=SC2016  # the container's shell expands it
