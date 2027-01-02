@@ -9,6 +9,7 @@ package voice_check
 //   odin run dev/tools/voice-check -- --write-noisy-tone FILE --freq 440 --seconds 30
 //   odin run dev/tools/voice-check -- FILE --freq 440 --min-seconds 1 --max-floor -60
 //   odin run dev/tools/voice-check -- FILE --freq 440 --tone-level 5 --max-level -40
+//   odin run dev/tools/voice-check -- FILE --channels 2 --channel 2 --freq 660 --pause 3
 //
 // The noisy tone (#170, noise suppression) is tone bursts (--burst seconds on, --gap seconds
 // off) over white noise at --noise-db dBFS RMS, from a fixed seed (toneanalysis.NoisyTone).
@@ -18,6 +19,9 @@ package voice_check
 // and that none of them is shorter than --burst: one frame missing in a burst shows. It names every
 // burst that is.
 //
+// --pause S (#226, the sound of a shared screen) checks the longest silence between two stretches of
+// tone: it has to be S seconds, give or take PAUSE_TOLERANCE_SECONDS.
+//
 // --tone-level S (#171, echo cancellation) measures instead of checking: the RMS level of
 // --freq alone (toneanalysis.toneLevelDB) over the last S seconds, which reads an echo's
 // residual even next to a louder near-end tone at another frequency. --max-level and
@@ -25,9 +29,9 @@ package voice_check
 //
 // Files are raw F32LE samples at 48 kHz, the format of the client's file sink and source
 // (mono) and of SDL's disk audio driver (interleaved, so pass --channels 2 for a playback
-// device's output; the first channel is analysed). It prints one line with the measured
-// frequency, level and SNR, and exits 0 when the tone passes, 1 when it does not, and 2 on a
-// usage or file error.
+// device's output; --channel N says which one is analysed, the first without it). It prints one
+// line with the measured frequency, level and SNR, and exits 0 when the tone passes, 1 when it does
+// not, and 2 on a usage or file error.
 
 import "../../../client/toneanalysis"
 import "core:fmt"
@@ -49,12 +53,13 @@ USAGE ::
 	"usage: voice-check FILE --freq HZ [--tolerance HZ] [--min-seconds S] [--amplitude A]\n" +
 	"                   [--level-tolerance DB] [--min-snr DB] [--channels N] [--rate HZ]\n" +
 	"                   [--max-floor DB] [--min-floor DB] [--bursts N --burst S]\n" +
+	"                   [--channel N] [--pause S]\n" +
 	"       voice-check --write-tone FILE --freq HZ --seconds S [--amplitude A]\n" +
 	"                   [--channels N] [--rate HZ]\n" +
 	"       voice-check --write-noisy-tone FILE --freq HZ --seconds S [--amplitude A]\n" +
 	"                   [--noise-db DB] [--burst S] [--gap S]\n" +
 	"       voice-check FILE --freq HZ --tone-level S [--max-level DB] [--min-level DB]\n" +
-	"                   [--channels N] [--rate HZ]\n" +
+	"                   [--channels N] [--channel N] [--rate HZ]\n" +
 	"  FILE                raw F32LE samples (the client's file sink: mono, 48 kHz)\n" +
 	"  --freq HZ           the expected tone, 50 to 4050 Hz (the analyser's scan range)\n" +
 	"  --tolerance HZ      how far the dominant frequency may be off (default 5)\n" +
@@ -63,7 +68,8 @@ USAGE ::
 	"                      (default 0.5, -9 dBFS RMS)\n" +
 	"  --level-tolerance DB  how far the RMS level may be off (default 6)\n" +
 	"  --min-snr DB        the tone bin over the median bin (default 20)\n" +
-	"  --channels N        interleaved channels in FILE (default 1; the first is used)\n" +
+	"  --channels N        interleaved channels in FILE (default 1)\n" +
+	"  --channel N         the one that is analysed (default 1, the first)\n" +
 	"  --rate HZ           sample rate (default 48000)\n" +
 	"  --write-tone FILE   write a tone instead (for SDL_AUDIO_DISK_INPUT_FILE)\n" +
 	"  --write-noisy-tone FILE  write tone bursts over white noise instead (mono)\n" +
@@ -72,6 +78,7 @@ USAGE ::
 	"  --max-floor DB      fail when the noise floor between the bursts is above DB\n" +
 	"  --min-floor DB      fail when it is below DB (the noise must be there)\n" +
 	"  --bursts N          fail with fewer than N bursts, or one shorter than --burst S\n" +
+	"  --pause S           fail unless the longest pause between tones is S seconds (+-0.06)\n" +
 	"  --tone-level S      print the level of --freq alone over the last S seconds instead\n" +
 	"  --max-level DB, --min-level DB  fail when that level is above or below DB"
 
@@ -85,6 +92,7 @@ Options :: struct {
 	levelTolerance:   f64,
 	minSNR:           f64,
 	channels:         int,
+	channel:          int, // from 1 on
 	rate:             f64,
 	seconds:          f64,
 	writeNoisyTone:   bool,
@@ -95,6 +103,8 @@ Options :: struct {
 	minFloor:         Maybe(f64),
 	// --bursts N: how many whole bursts of burstSeconds there must be (0: do not check them).
 	bursts:           int,
+	// --pause S: how long the longest pause between two tones has to be (0: do not check it).
+	pauseSeconds:     f64,
 	// --tone-level S: seconds at the end of FILE to measure (0: check the tone instead).
 	toneLevelSeconds: f64,
 	maxLevel:         Maybe(f64),
@@ -104,6 +114,8 @@ Options :: struct {
 DEFAULT_NOISE_DB :: -34.0
 DEFAULT_BURST_SECONDS :: 1.5
 DEFAULT_GAP_SECONDS :: 1.0
+// What steering the speed by half a percent makes of a few seconds, and the edges of the tones.
+PAUSE_TOLERANCE_SECONDS :: 0.06
 // The noisy tone's seed; any fixed value works, this one names the issue.
 NOISY_TONE_SEED :: 170
 
@@ -116,6 +128,7 @@ parseOptions :: proc(args: []string) -> (options: Options, err: string) {
 		levelTolerance = toneanalysis.RMS_TOLERANCE_DB,
 		minSNR         = toneanalysis.MIN_SNR_DB,
 		channels       = 1,
+		channel        = 1,
 		rate           = DEFAULT_RATE,
 		noiseDB        = DEFAULT_NOISE_DB,
 		burstSeconds   = DEFAULT_BURST_SECONDS,
@@ -170,6 +183,12 @@ parseOptions :: proc(args: []string) -> (options: Options, err: string) {
 		case "--channels":
 			ok = number >= 1 && number <= MAX_CHANNELS && number == f64(int(number))
 			options.channels = int(number)
+		case "--channel":
+			ok = number >= 1 && number <= MAX_CHANNELS && number == f64(int(number))
+			options.channel = int(number)
+		case "--pause":
+			ok = number > 0 && number <= MAX_TONE_SECONDS
+			options.pauseSeconds = number
 		case "--rate":
 			ok = number >= 8000 && number <= 192000
 			options.rate = number
@@ -217,6 +236,8 @@ parseOptions :: proc(args: []string) -> (options: Options, err: string) {
 		return {}, "--freq is required"
 	case options.writeTone && options.seconds == 0:
 		return {}, "--write-tone needs --seconds"
+	case options.channel > options.channels:
+		return {}, "--channel is above --channels"
 	case options.rate / 2 <= options.freq:
 		return {}, "--freq must be below half of --rate"
 	case !options.writeTone &&
@@ -286,7 +307,7 @@ measureToneLevel :: proc(options: Options) -> int {
 	samples := make([]f32, wanted)
 	defer delete(samples)
 	for &sample, index in samples {
-		sample = interleaved[(frames - wanted + index) * options.channels]
+		sample = interleaved[(frames - wanted + index) * options.channels + options.channel - 1]
 	}
 	level, blocks := toneanalysis.toneLevelDB(samples, options.rate, options.freq)
 	free_all(context.temp_allocator)
@@ -328,7 +349,7 @@ checkFile :: proc(options: Options) -> int {
 	samples := make([]f32, frames)
 	defer delete(samples)
 	for &sample, index in samples {
-		sample = interleaved[index * options.channels]
+		sample = interleaved[index * options.channels + options.channel - 1]
 	}
 
 	expectedRMSDB := toneanalysis.sineRMSDB(options.amplitude)
@@ -362,6 +383,12 @@ checkFile :: proc(options: Options) -> int {
 			check.passed = false
 			check.failure = "a burst is shorter than --burst"
 		}
+	}
+	pause := toneanalysis.longestPause(samples, options.rate, activeLevel)
+	wrongPause := abs(pause - options.pauseSeconds) > PAUSE_TOLERANCE_SECONDS
+	if options.pauseSeconds > 0 && check.passed && wrongPause {
+		check.passed = false
+		check.failure = "the longest pause is not --pause"
 	}
 	floorFailure := ""
 	if maxFloor, has := options.maxFloor.?; has && floorDB > maxFloor {
@@ -404,6 +431,14 @@ checkFile :: proc(options: Options) -> int {
 			floorBlocks,
 			options.maxFloor,
 			options.minFloor,
+		)
+	}
+	if options.pauseSeconds > 0 {
+		fmt.printfln(
+			"voice-check: the longest pause between two tones is %.3f s (wanted %.3f ± %.3f)",
+			pause,
+			options.pauseSeconds,
+			PAUSE_TOLERANCE_SECONDS,
 		)
 	}
 	if options.bursts > 0 {

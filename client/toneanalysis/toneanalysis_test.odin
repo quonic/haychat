@@ -214,3 +214,27 @@ testToneBurstsSeeOneMissingFrame :: proc(t: ^testing.T) {
 	expectBursts(t, recording[RATE:][:RATE / 2], level)
 	expectBursts(t, recording[:RATE], level)
 }
+
+@(test)
+testLongestPauseIsBetweenTwoTones :: proc(t: ^testing.T) {
+	RATE :: 48000
+	recording := make([]f32, RATE * 6)
+	defer delete(recording)
+	// Quiet before the first tone and after the last one is no pause.
+	tone := proc(recording: []f32, from, to: f64) {
+		for index in int(from * RATE) ..< int(to * RATE) {
+			recording[index] = f32(0.5 * math.sin(f64(index) * math.TAU * 440 / RATE))
+		}
+	}
+	level := sineRMSDB(0.5) - ACTIVE_BELOW_EXPECTED_DB
+	testing.expect_value(t, longestPause(recording, RATE, level), 0)
+	tone(recording, 1.5, 2)
+	testing.expect_value(t, longestPause(recording, RATE, level), 0)
+	tone(recording, 2.3, 2.5)
+	tone(recording, 3.5, 4)
+	pause := longestPause(recording, RATE, level)
+	testing.expectf(t, abs(pause - 1) <= 0.01, "expected 1 s, got %f", pause)
+	// Steps of a tone are no pauses.
+	pause = longestPause(recording[RATE * 3 / 2:][:RATE / 2], RATE, level)
+	testing.expectf(t, pause == 0, "expected none within a tone, got %f", pause)
+}
