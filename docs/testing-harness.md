@@ -2633,8 +2633,8 @@ toggle while the window shares a screen ("Sound", "Sound…", "Sound on"); `voic
 in the note that the sound came along. `right-click-id voice-screen` opens the menu with the box
 **Share sound**, which the monitor picker has as `video-monitor-sound`. `video-sound SERVER ROOM
 USER` is the sign on a screen's tile and in the picture-in-picture; a click turns the sound off
-("🔇 sound off" where there is room) and on. The tile's and the user's menus have `Mute screen for
-me` and the slider `Screen volume: N %`.
+("🔇 sound off" where there is room) and on. The tile's and the user's menus have
+`Mute screen sound for me` and the slider `Screen volume: N %`.
 Settings → Video is `settings-tab 2`, and Server settings → Admin → Video's controls are
 `admin-video-camera`, `admin-video-screen`, `admin-video-field SERVER FIELD` (the
 `VideoAdminField` value, 0 Streams per room … 10 Screen frames per second), `admin-video-save`
