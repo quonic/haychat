@@ -5,7 +5,7 @@ import "core:os"
 import "core:strings"
 
 // A file that another program has open, for start_files_test.odin. Here no program can keep others
-// from reading, so the hook says that it does.
+// from reading, so the hook says that it does. Nor from replacing it.
 
 @(private = "file", thread_local)
 held: struct {
@@ -32,6 +32,22 @@ startTestHold :: proc(path: string, shortly := false) {
 startTestRelease :: proc() {
 	held = {}
 	deleteReadTestHook = nil
+}
+
+@(private = "file", thread_local)
+unreplaceable: string
+
+// path can be read, and not replaced. It is valid until startTestReleaseReplacing.
+startTestHoldReplacing :: proc(path: string) {
+	unreplaceable = path
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		return step == .Rename && path == unreplaceable
+	}
+}
+
+startTestReleaseReplacing :: proc() {
+	unreplaceable = ""
+	fileWriteTestHook = nil
 }
 
 // Nobody may read the file at path but root, until startTestAllow.

@@ -705,12 +705,13 @@ State_collectKeyBackup :: proc(
 ) {
 	// Every store the client did not load is read from the disk.
 	State_waitForKeyStores(state)
-	loaded := make([dynamic]^KeyStore, 0, len(state.e2ee), context.temp_allocator)
-	for &server in state.e2ee {
-		append(&loaded, &server.store)
-	}
 	failed: string
-	err, failed = keyBackupCollect(contents, state.config, loaded[:], state.keyStoreDir)
+	err, failed = keyBackupCollect(
+		contents,
+		state.config,
+		State_keyStores(state),
+		state.keyStoreDir,
+	)
 	if err == .StoreUnreadable || err == .BadNames {
 		return err, fmt.tprintf("%s (%s)", keyBackupErrorText(err), failed)
 	}
@@ -1221,9 +1222,7 @@ State_keyBackupConfirm :: proc(state: ^State) {
 	}
 	// Everything that was typed and answered stays, for the next try.
 	setResult(form, &form.importError, "")
-	profileDir := State_profileDir(state)
-	err := keyBackupCheckOwnFiles(&form.confirmation.contents, state.config, profileDir)
-	if err != .None {
+	if err := State_keyBackupCheckOwnFiles(state, &form.confirmation.contents); err != .None {
 		setResult(form, &form.importError, keyBackupErrorText(err))
 		return
 	}
@@ -1382,6 +1381,64 @@ State_profileDir :: proc(state: ^State) -> string {
 	return end > 0 ? state.keyStoreDir[:end] : ""
 }
 
+// An error while a restore of contents cannot have all that this computer learned since the backup:
+// it reads that from the profile's files (keyBackupKeepLearned). Waits only for a moment.
+@(private = "file")
+State_keyBackupCheckOwnFiles :: proc(
+	state: ^State,
+	contents: ^KeyBackupContents,
+) -> KeyBackupError {
+	keyBackupCheckOwnFiles(contents, state.config, State_profileDir(state)) or_return
+	return State_keyBackupSaveStores(state, contents)
+}
+
+// Writes the key stores whose files lack something that is in memory, before a restore of contents
+// over the same account reads them. On Windows a program that has such a file open can let others
+// read it and not replace it (#452). Then the file looks fine, and the client's last save failed.
+//
+// It compares in place of noting which saves failed: a file that is held and lacks nothing is no
+// reason to stop, and the worker's last answers may never be read (State_messageCacheStop).
+//
+// When the list has a server twice, its two stores have one file, and that counts as it is
+// (keyBackupStoreIsShared): nobody can tell here which of them knows more, and writing either could
+// take away what the other one wrote.
+@(private = "file")
+State_keyBackupSaveStores :: proc(
+	state: ^State,
+	contents: ^KeyBackupContents,
+) -> KeyBackupError {
+	if !keyBackupIsSameAccount(contents, state.config) {
+		return .None
+	}
+	// The worker writes none after this, so none of an older state comes over these.
+	State_waitForKeyStores(state)
+	stores := State_keyStores(state)
+	for store, index in stores {
+		if !store.loaded ||
+		   !store.writable ||
+		   keyBackupStoreIsShared(stores, index) ||
+		   KeyStore_isOnDisk(store^) {
+			continue
+		}
+		if ok, reason := KeyStore_save(store, {.Flush, .Patient}); !ok {
+			fmt.println("[Warning] Nothing was restored:", reason, store.path)
+			return .ProfileFileUnsaved
+		}
+	}
+	return .None
+}
+
+// The key stores that the client has in memory, also those that are not loaded. Borrowed, until the
+// next server is added, in the temporary allocator.
+@(private = "file")
+State_keyStores :: proc(state: ^State) -> []^KeyStore {
+	stores := make([]^KeyStore, len(state.e2ee), context.temp_allocator)
+	for &server, index in state.e2ee {
+		stores[index] = &server.store
+	}
+	return stores
+}
+
 // Puts an opened backup into the profile and the client. Every session is closed first. On an
 // error the profile, on disk and in memory, is the old one, and its servers connect again. On
 // success state holds nothing of the old account; what was running runs again as the new one.
@@ -1409,7 +1466,7 @@ State_applyKeyBackup :: proc(
 		return .ProfileWriteFailed
 	}
 	// Before the sessions end. Each file is looked at again when it is read.
-	keyBackupCheckOwnFiles(contents, state.config, profileDir) or_return
+	State_keyBackupCheckOwnFiles(state, contents) or_return
 	if keyBackupIsSameAccount(contents, state.config) && !State_lookForLockedKey(state) {
 		return .ProfileWriteFailed
 	}
@@ -1423,7 +1480,19 @@ State_applyKeyBackup :: proc(
 		contents.messages.present &&
 		len(state.messageCacheDir) > 0 &&
 		!State_keyBackupStages(state, contents)
-	next, err := keyBackupInstall(contents, state.config, profileDir, locked, importID, devices)
+	next: Config
+	// Again, for what the end of the sessions changed.
+	err := State_keyBackupSaveStores(state, contents)
+	if err == .None {
+		next, err = keyBackupInstall(
+			contents,
+			state.config,
+			profileDir,
+			locked,
+			importID,
+			devices,
+		)
+	}
 	if err == .None {
 		defer Config_deinit(&next)
 		// Usually the same directory again (keyStoreDirForProfile).

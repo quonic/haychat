@@ -450,6 +450,14 @@ passphrase: an account that has none yet gets the one its first backup is made w
   its start. In the window the opened backup and your answers stay, so you only press the button
   again. If the file becomes unreadable only after that, just before the restore reads it, you choose
   the file and type the passphrase again. Over a damaged key store the backup's is restored.
+
+  Nor is anything restored while a key store file lacks something that the client has in memory and
+  cannot be written (#452). On Windows another program can have the file open so that others may read
+  it and not replace it; a full disk does the same. The client saves it first, and tries that for half
+  a second. If it fails, HayChat says so, and you press the button again or choose the file again as
+  above. A file that is held and says the same as the client's memory stops no restore. When the list
+  has a server twice, under two addresses, both entries have the one file, and the restore takes that
+  as it is.
 - **What a failure leaves.** Until `config.json` is renamed into place the profile is the old
   one, afterwards it is the restored one; there is nothing between. The restored key stores are
   written first, to `keys.import-<random>` next to `keys`, and the new `config.json` names that

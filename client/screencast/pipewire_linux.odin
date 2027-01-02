@@ -15,7 +15,7 @@ import "core:strings"
 import "core:sync"
 
 // HCS_ABI_VERSION in native/haychat_screencast.h.
-PIPEWIRE_ABI_VERSION :: 1
+PIPEWIRE_ABI_VERSION :: 2
 PIPEWIRE_LIBRARY_PATH_ENV :: "HAYCHAT_SCREENCAST_LIBRARY"
 PIPEWIRE_LIBRARY_NAME :: "libhaychat-screencast.so"
 
@@ -97,6 +97,16 @@ PipeWireSymbols :: struct {
 	) -> i32,
 	stream_state:      proc "c" (stream: ^PipeWireStream, error: [^]u8, errorSize: i32) -> i32,
 	stream_stats:      proc "c" (stream: ^PipeWireStream, stats: ^PipeWireStats),
+	// What the stream's copy does with 10 bits per colour, for the tests.
+	convert_10_bit:    proc "c" (
+		spaFormat: u32,
+		destination: [^]u8,
+		destinationStride: i32,
+		source: [^]u8,
+		sourceStride: i32,
+		width: i32,
+		height: i32,
+	) -> PixelFormat,
 	stream_close:      proc "c" (stream: ^PipeWireStream),
 	__handle:          dynlib.Library,
 }
@@ -146,23 +156,24 @@ pipewireLoadPath :: proc(lib: ^PipeWireLibrary, path: string) -> bool {
 		)
 		return false
 	}
-	if !pipewireSymbolsComplete(&lib.symbols) {
-		lib.errorLength = len(
-			fmt.bprintf(lib.errorBuffer[:], "Screen capture library at %s is incomplete", path),
-		)
-		_ = dynlib.unload_library(lib.symbols.__handle)
-		lib.symbols = {}
-		return false
-	}
-	if abi := lib.symbols.abi_version(); abi != PIPEWIRE_ABI_VERSION {
+	// Before the other symbols: a library of another version may lack some of them.
+	if lib.symbols.abi_version != nil && lib.symbols.abi_version() != PIPEWIRE_ABI_VERSION {
 		lib.errorLength = len(
 			fmt.bprintf(
 				lib.errorBuffer[:],
 				"Screen capture library at %s has ABI %d, not %d",
 				path,
-				abi,
+				lib.symbols.abi_version(),
 				PIPEWIRE_ABI_VERSION,
 			),
+		)
+		_ = dynlib.unload_library(lib.symbols.__handle)
+		lib.symbols = {}
+		return false
+	}
+	if !pipewireSymbolsComplete(&lib.symbols) {
+		lib.errorLength = len(
+			fmt.bprintf(lib.errorBuffer[:], "Screen capture library at %s is incomplete", path),
 		)
 		_ = dynlib.unload_library(lib.symbols.__handle)
 		lib.symbols = {}

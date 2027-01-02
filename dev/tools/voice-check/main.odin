@@ -15,7 +15,8 @@ package voice_check
 // --max-floor and --min-floor check the recording's noise floor: the 25th percentile of its
 // 20 ms block levels between the first and last tone-loud block, which lies in the gaps.
 // --bursts N (#345, delay given back) checks that there are N bursts or more before the last one
-// and that none of them is shorter than --burst: one frame missing in a burst shows.
+// and that none of them is shorter than --burst: one frame missing in a burst shows. It names every
+// burst that is.
 //
 // --tone-level S (#171, echo cancellation) measures instead of checking: the RMS level of
 // --freq alone (toneanalysis.toneLevelDB) over the last S seconds, which reads an echo's
@@ -346,13 +347,18 @@ checkFile :: proc(options: Options) -> int {
 	activeLevel := expectedRMSDB - toneanalysis.ACTIVE_BELOW_EXPECTED_DB
 	floorDB, floorBlocks := toneanalysis.noiseFloorDB(samples, options.rate, activeLevel)
 	free_all(context.temp_allocator)
-	shortestBurst, bursts := toneanalysis.shortestBurst(samples, options.rate, activeLevel)
+	bursts := toneanalysis.toneBursts(samples, options.rate, activeLevel)
+	// Half a voice frame: a burst cannot be told more exactly than its edges.
+	shortBelow := options.burstSeconds - 0.01
+	shortest := len(bursts) > 0 ? max(f64) : 0
+	for burst in bursts {
+		shortest = min(shortest, burst.length)
+	}
 	if options.bursts > 0 && check.passed {
-		// Half a voice frame: a burst cannot be told more exactly than its edges.
-		if bursts < options.bursts {
+		if len(bursts) < options.bursts {
 			check.passed = false
 			check.failure = "there are fewer bursts than --bursts"
-		} else if shortestBurst < options.burstSeconds - 0.01 {
+		} else if shortest < shortBelow {
 			check.passed = false
 			check.failure = "a burst is shorter than --burst"
 		}
@@ -403,11 +409,29 @@ checkFile :: proc(options: Options) -> int {
 	if options.bursts > 0 {
 		fmt.printfln(
 			"voice-check: %d burst(s) before the last one, the shortest %.3f s (min %d of %.3f s)",
-			bursts,
-			shortestBurst,
+			len(bursts),
+			shortest,
 			options.bursts,
 			options.burstSeconds,
 		)
+		// Which one it is and the pauses beside it say what happened: a frame that is missing makes
+		// the recording shorter, a device that ran dry puts a pause into the burst.
+		for burst, index in bursts {
+			if burst.length >= shortBelow {
+				continue
+			}
+			before := burst.start
+			if index > 0 {
+				before -= bursts[index - 1].start + bursts[index - 1].length
+			}
+			fmt.printfln(
+				"voice-check: burst %d at %.3f s is %.3f s long, after a pause of %.3f s",
+				index + 1,
+				burst.start,
+				burst.length,
+				before,
+			)
+		}
 	}
 	if !check.passed {
 		fmt.printfln("voice-check: %s (needs %.2f s of tone)", check.failure, options.minSeconds)

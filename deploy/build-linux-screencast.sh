@@ -30,6 +30,7 @@ SCREENCAST_EXPORTS=(
 	hcs_stream_next_frame
 	hcs_stream_state
 	hcs_stream_stats
+	hcs_convert_10_bit
 	hcs_stream_close
 )
 

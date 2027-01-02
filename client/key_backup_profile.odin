@@ -314,8 +314,7 @@ keyBackupCollectDevices :: proc(contents: ^KeyBackupContents, config: Config) ->
 
 // Whether another loaded store has the same server key, because the list has the same server
 // under two addresses. Each writes the one file when it changes, so what the next start would
-// load, and the backup takes, is the file.
-@(private = "file")
+// load, and a backup and a restore take, is the file.
 keyBackupStoreIsShared :: proc(loaded: []^KeyStore, index: int) -> bool {
 	for other, otherIndex in loaded {
 		if otherIndex != index &&

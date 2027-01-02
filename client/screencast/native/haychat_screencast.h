@@ -10,11 +10,14 @@
  * list.
  *
  * Negotiation: raw video in BGRx, RGBx, BGRA, RGBA or NV12 (HCS_FORMAT_*, the same numbers
- * as libhaychat-video's HCV_FORMAT_*), at most max_width x max_height, in shared memory
- * (MemFd or MemPtr) only: no DMA-BUF is offered (no modifiers in the format, no DmaBuf in the
- * buffer types), so a producer that has only DMA-BUF fails the link and the stream ends with
- * an error. Each delivered buffer is copied out of PipeWire on its thread into a triple buffer
- * (the newest wins); hcs_stream_next_frame lends the newest copy to the caller.
+ * as libhaychat-video's HCV_FORMAT_*), or, when the producer has none of these, xRGB_210LE,
+ * xBGR_210LE, ARGB_210LE or ABGR_210LE (10 bits per colour, #429), at most
+ * max_width x max_height, in shared memory (MemFd or MemPtr) only: no DMA-BUF is offered (no
+ * modifiers in the format, no DmaBuf in the buffer types), so a producer that has only DMA-BUF
+ * fails the link and the stream ends with an error. Each delivered buffer is copied out of
+ * PipeWire on its thread into a triple buffer (the newest wins), and one with 10 bits per colour
+ * is brought down to 8 by that copy, so the caller sees it as BGRX or RGBX;
+ * hcs_stream_next_frame lends the newest copy to the caller.
  */
 #ifndef HAYCHAT_SCREENCAST_H
 #define HAYCHAT_SCREENCAST_H
@@ -25,7 +28,7 @@
 extern "C" {
 #endif
 
-#define HCS_ABI_VERSION 1
+#define HCS_ABI_VERSION 2
 
 /* Pixel formats, by byte order in memory (the X forms ignore the fourth byte). */
 #define HCS_FORMAT_NV12 1
@@ -80,7 +83,7 @@ typedef struct HcsStats {
 	uint64_t skipped_invalid;
 	/* Formats negotiated (more than one: the producer changed size or format). */
 	uint64_t format_changes;
-	/* The negotiated format and size (0 before negotiation). */
+	/* The format of the copied pictures and the negotiated size (0 before negotiation). */
 	int32_t format;
 	int32_t width;
 	int32_t height;
@@ -106,6 +109,13 @@ int32_t hcs_stream_next_frame(HcsStream *stream, HcsFrame *frame, int32_t timeou
 int32_t hcs_stream_state(HcsStream *stream, char *error, int32_t error_size);
 
 void hcs_stream_stats(HcsStream *stream, HcsStats *stats);
+
+/* Brings a picture with 10 bits per colour down to 8 as the stream's copy does; for the tests.
+ * spa_format is PipeWire's number (enum spa_video_format). Returns the HCS_FORMAT_* of
+ * destination, or 0 (nothing written) when spa_format is not one of the four. */
+int32_t hcs_convert_10_bit(uint32_t spa_format, uint8_t *destination,
+	int32_t destination_stride, const uint8_t *source, int32_t source_stride, int32_t width,
+	int32_t height);
 
 /* Disconnects and frees everything; safe with NULL. */
 void hcs_stream_close(HcsStream *stream);
