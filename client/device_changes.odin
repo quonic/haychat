@@ -299,7 +299,7 @@ State_marksCameFrom :: proc(state: ^State, from: common.DevicePublicKeyBytes) ->
 		   !KeyStore_marksCameFrom(store, from, e2eeNowUnix()) {
 			continue
 		}
-		if ok, reason := KeyStore_save(store, {.Flush}); !ok {
+		if ok, reason := State_writeKeyStoreNow(state, store, {.Flush}); !ok {
 			fmt.println("[Warning] The marks of this computer's old key are not stored:", reason)
 			return false
 		}

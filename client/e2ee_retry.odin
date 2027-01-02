@@ -322,6 +322,7 @@ State_e2eeSendKeyRequests :: proc(
 // what is wanted goes out once its pause has passed. Returns whether the window may have to say
 // something else now.
 State_e2eeTick :: proc(state: ^State) -> (changed: bool) {
+	State_unsavedKeyStoresTick(state)
 	State_earlyMessagesSettle(state)
 	for index in 0 ..< len(state.e2ee) {
 		if state.e2ee[index].deletesDue {

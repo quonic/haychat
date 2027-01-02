@@ -147,7 +147,10 @@ OwnMessageSession_mayAsk :: proc(session: ^OwnMessageSession, nowMS: i64) -> boo
 @(private = "file")
 State_ownReceivedIsStored :: proc(state: ^State) -> bool {
 	worker := State_messageCacheWorker(state)
-	return worker == nil || MessageCacheWorker_keyStoresAreWritten(worker)
+	return(
+		len(state.unsavedKeyStores) == 0 &&
+		(worker == nil || MessageCacheWorker_keyStoresAreWritten(worker)) \
+	)
 }
 
 // The worker could not write a key store. What was not confirmed yet is not: it is read again.
@@ -369,7 +372,7 @@ State_ownKeepReceived :: proc(state: ^State) -> (isKept: bool) {
 			e2ee.toldChanged = false
 			continue
 		}
-		ok, reason := KeyStore_save(&e2ee.store, {.Flush})
+		ok, reason := State_writeKeyStoreNow(state, &e2ee.store, {.Flush})
 		if ok {
 			e2ee.toldChanged = false
 		} else {

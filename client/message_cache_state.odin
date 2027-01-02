@@ -154,10 +154,12 @@ messageCacheUsageFree :: proc(cache: ^ClientMessageCache) {
 }
 
 // Waits until the key stores the worker was given are on the disk, for whoever reads them there.
+// Those that could not be written are in State.unsavedKeyStores then.
 State_waitForKeyStores :: proc(state: ^State) {
 	State_e2eeSaveDueStores(state)
 	if state.messageCache.worker != nil {
 		MessageCacheWorker_waitForKeyStores(state.messageCache.worker)
+		State_takeFailedKeyStores(state)
 	}
 }
 
@@ -1345,11 +1347,14 @@ State_pollMessageCache :: proc(state: ^State) -> (changed: bool) {
 			changed = true
 		case .Stats:
 		case .KeyStoreFailed:
-			State_setChatStatus(
-				state,
-				fmt.tprintf("Could not save encryption pins: %s", event.reason),
-			)
+			State_takeFailedKeyStores(state)
+			if !event.again {
+				State_keyStoreNotSaved(state, event.reason)
+				changed = true
+			}
 			State_ownReceivedNotStored(state)
+		case .KeyStoreRecovered:
+			State_keyStoreRecovered(state)
 			changed = true
 		case .SignInStored:
 			State_e2eeSignInStored(state, event.key.serverKey, event.signInNumber)

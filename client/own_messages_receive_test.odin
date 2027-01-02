@@ -693,26 +693,23 @@ testAMessageIsConfirmedOnceItIsStored :: proc(t: ^testing.T) {
 	OwnTestNet_run(&net, 1_000)
 	assert(OwnTestNet_waiting(&net, laptop) == 0, "expected it confirmed then")
 
-	// The worker fails: the message is read again, and confirmed when a later write is through.
+	// The worker fails: the message is read again, and not confirmed until a later write is
+	// through, although this computer knows by then what it says. Nothing has to change for that.
 	path := State_e2eeOfServerKey(state, net.serverKeys[.A]).store.path
-	good := strings.clone(path, context.temp_allocator)
-	setPath :: proc(state: ^State, key: common.IdentityPublicKeyBytes, path: string) {
-		store := &State_e2eeOfServerKey(state, key).store
-		delete(store.path)
-		store.path = strings.clone(path)
-	}
-	setPath(state, net.serverKeys[.A], configTestJoinPath({good, "not", "a", "directory"}))
+	path = strings.clone(path, context.temp_allocator)
+	startTestHoldReplacing(path)
+	defer startTestReleaseReplacing()
 	OwnTestComputer_meet(&net, desktop, .A, ownTestContact(42))
 	OwnTestNet_run(&net, 5_000)
-	pump(state)
-	OwnTestNet_run(&net, 1_000)
-	assert(OwnTestNet_waiting(&net, laptop) == 1, "expected it kept by the server")
-	setPath(state, net.serverKeys[.A], good)
-	State_e2eeSaveStore(state, State_e2eeOfServerKey(state, net.serverKeys[.A]))
+	for _ in 0 ..< 200 {
+		OwnTestNet_run(&net, 1_000)
+		pump(state)
+		assert(OwnTestNet_waiting(&net, laptop) == 1, "expected it kept by the server")
+	}
+	startTestReleaseReplacing()
+	OwnTestNet_run(&net, KEY_STORE_RETRY_MAX_MS)
 	pump(state)
 	OwnTestNet_run(&net, OWN_MESSAGES_WAIT_MAX_MS)
-	pump(state)
-	OwnTestNet_run(&net, 1_000)
 	assert(OwnTestNet_waiting(&net, laptop) == 0, "expected it confirmed after the write")
 }
 
