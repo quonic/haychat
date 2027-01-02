@@ -590,6 +590,14 @@ testAKeyStoreWithANegativeTimeIsNotWritten :: proc(t: ^testing.T) {
 		defer KeyStore_deinit(&read)
 		testing.expectf(t, read.writable == (heardAt > 0), "%d: got %v", heardAt, read.writable)
 	}
+	HeardTest_pin(&test).heardAt = 1
+	HeardTest_pin(&test).replacedAt = -1
+	data, encoded := keyStoreEncode(store^)
+	assert(encoded, "expected the store to encode")
+	defer delete(data)
+	read := keyStoreParse(data, store.serverPublicKey)
+	defer KeyStore_deinit(&read)
+	testing.expect(t, !read.writable, "expected a line from before 1970 refused")
 }
 
 // Nobody was here for two weeks. What Bob added meanwhile stands at its date, between the messages
@@ -667,7 +675,7 @@ testAPinOfAnOlderFormatKnowsWhenItWasMade :: proc(t: ^testing.T) {
 	assert(readErr == nil, "expected the key store")
 	older, wasThere := strings.replace(
 		string(data),
-		`"format": 15`,
+		`"format": 16`,
 		`"format": 14`,
 		1,
 		context.temp_allocator,
@@ -754,22 +762,252 @@ testANewPinBringsNoLines :: proc(t: ^testing.T) {
 	expectTranscript(t, &test, "after that", "message 11", "message 12", "message 13", said)
 }
 
-// Bob's account got its passphrase long ago by its date, and this client hears of it now: the same
-// computer, and no line.
+// What is said of a device that took the place of Bob's first one, with ", dated <day>" or "".
+@(private = "file")
+replacedLine :: proc(dated := "") -> string {
+	return fmt.tprintf(
+		"* A device with a new key took the place of Bob's first one%s. That happens when " +
+		"somebody sets a passphrase for their account.",
+		dated,
+	)
+}
+
+// A device goes on in the place of Bob's first one from that time on, as his account's list says.
+@(private = "file")
+HeardTest_replace :: proc(test: ^HeardTest, at: i64) -> TestDevice {
+	successor := HeardTest_add(test, at)
+	TestDeviceAccount_remove(&test.account, test.account.first, u64(at))
+	// The servers have its keys from then on, and none of the account key's.
+	list := TestDeviceAccount_list(test.account, u64(test.now))
+	for serverID in ([2]int{SERVER_A, SERVER_B}) {
+		server, _ := State_serverConfig(&test.state, serverID)
+		serverKey, _ := common.identityPublicKeyFromHex(server.pinned_server_public_key)
+		bundle := testBundleOf(test.account, successor, serverKey, 3_000, list)
+		bundle.userId = serverID == SERVER_A ? BOB : BOB_ON_B
+		test.bundles[serverID] = bundle
+	}
+	return successor
+}
+
+// A device with a new key took the first one's place (#453). Who was away sees that at its date,
+// once, and a list that dates it back later does not move the line.
 @(test)
-testAPassphraseThatIsHeardOfLateHasNoLine :: proc(t: ^testing.T) {
+testADeviceInTheFirstOnesPlaceHasItsLineOnce :: proc(t: ^testing.T) {
+	test: HeardTest
+	HeardTest_init(&test, "hc453_line")
+	defer HeardTest_deinit(&test)
+	defer free_all(context.temp_allocator)
+	HeardTest_answer(&test)
+	HeardTest_away(&test, 14)
+	at := test.now - 7 * DAY
+	successor := HeardTest_replace(&test, at)
+	HeardTest_answer(&test)
+	expected := [?]string{"message 11", "message 12", replacedLine(), "message 13"}
+	expectTranscript(t, &test, "while away", ..expected[:])
+	assert(State_openVerifyDialog(&test.state, SERVER_A, BOB), "expected the dialog")
+	testing.expect_value(
+		t,
+		buildVerifyDialogView(&test.state).devicesText,
+		fmt.tprintf("1 device: since 1970-01-01 (with a new key since %s)", dayOf(at)),
+	)
+	HeardTest_restart(&test)
+	HeardTest_answer(&test)
+	expectTranscript(t, &test, "after a restart", ..expected[:])
+
+	dated := test.now - 200 * DAY
+	HeardTest_date(&test, successor, dated)
+	HeardTest_answer(&test)
+	expected[2] = replacedLine(fmt.tprintf(", dated %s", dayOf(dated)))
+	expectTranscript(t, &test, "dated back", ..expected[:])
+
+	// It is a computer like any other when it goes.
+	HeardTest_add(&test, test.now - 2 * DAY)
+	TestDeviceAccount_remove(&test.account, successor, u64(test.now - DAY))
+	HeardTest_away(&test, 5)
+	HeardTest_answer(&test)
+	expectTranscript(
+		t,
+		&test,
+		"the removal",
+		"message 11",
+		"message 12",
+		expected[2],
+		"message 13",
+		"* Bob added a device.",
+		"* Bob removed a device.",
+	)
+}
+
+// The profile of a client before key store format 16 knew already that a device had taken the
+// first one's place, and did not say so. The update brings no line for it, or there would be one
+// for every contact with a passphrase, somewhere in what the user has read. The dialog says it.
+// What comes after the update is said.
+@(test)
+testAnUpdateBringsNoLineAboutWhatWasKnown :: proc(t: ^testing.T) {
+	test: HeardTest
+	HeardTest_init(&test, "hc453_update")
+	defer HeardTest_deinit(&test)
+	defer free_all(context.temp_allocator)
+	HeardTest_answer(&test)
+	at := test.now - DAY
+	HeardTest_replace(&test, at)
+	HeardTest_answer(&test)
+	State_e2eeSaveDueStores(&test.state)
+	path := State_e2eeServer(&test.state, SERVER_A).store.path
+	data, readErr := os.read_entire_file_from_path(path, context.temp_allocator)
+	assert(readErr == nil, "expected the key store")
+	older := make([dynamic]string, context.temp_allocator)
+	for line in strings.split_lines(string(data), context.temp_allocator) {
+		if !strings.contains(line, `"account_key_replaced_at"`) {
+			append(&older, line)
+		}
+	}
+	text := strings.join(older[:], "\n", context.temp_allocator)
+	text, _ = strings.replace(text, `"format": 16`, `"format": 15`, 1, context.temp_allocator)
+	assert(len(text) < len(data) && strings.contains(text, `"format": 15`), "both changed")
+	assert(os.write_entire_file(path, transmute([]u8)text) == nil, "expected it written")
+
+	nothing := [?]string{"message 11", "message 12", "message 13"}
+	for what in ([]string{"the update", "after another restart"}) {
+		HeardTest_restart(&test)
+		store := State_e2eeServer(&test.state, SERVER_A).store
+		testing.expectf(t, store.writable, "%s: got %q", what, store.loadError)
+		HeardTest_answer(&test)
+		expectTranscript(t, &test, what, ..nothing[:])
+		assert(State_openVerifyDialog(&test.state, SERVER_A, BOB), "expected the dialog")
+		testing.expect_value(
+			t,
+			buildVerifyDialogView(&test.state).devicesText,
+			fmt.tprintf("1 device: since 1970-01-01 (with a new key since %s)", dayOf(at)),
+		)
+	}
+
+	// Another server's pin that hears it from this one says nothing either.
+	other := KeyPin_init(BOB_ON_B, TestDeviceAccount_key(test.account))
+	defer KeyPin_deinit(&other)
+	assert(KeyPin_learnFrom(&other, HeardTest_pin(&test)^), "expected the list learned")
+	testing.expect_value(t, other.replacedAt, 0)
+
+	HeardTest_add(&test, test.now)
+	HeardTest_answer(&test)
+	added := "* Bob added a device."
+	expectTranscript(t, &test, "what comes", "message 11", "message 12", "message 13", added)
+}
+
+// Another server of the user's tells it first, or a key backup has it: the place is where the first
+// of them heard of it.
+@(test)
+testThePlaceOfTheLineIsTheSameOnEveryServer :: proc(t: ^testing.T) {
+	test: HeardTest
+	HeardTest_init(&test, "hc453_servers")
+	defer HeardTest_deinit(&test)
+	defer free_all(context.temp_allocator)
+	testApplyConnectedAs(&test.state, SERVER_B, SELF, false)
+	HeardTest_answer(&test)
+	HeardTest_answer(&test, SERVER_B)
+	HeardTest_away(&test, 14)
+	dated := test.now - 200 * DAY
+	HeardTest_replace(&test, dated)
+	HeardTest_answer(&test, SERVER_B)
+	a, b := HeardTest_pin(&test), HeardTest_pin(&test, SERVER_B)
+	testing.expect(t, b.replacedAt >= test.now, "expected it heard of now")
+	testing.expect_value(t, a.replacedAt, b.replacedAt)
+	said := replacedLine(fmt.tprintf(", dated %s", dayOf(dated)))
+	expectTranscript(t, &test, "told", "message 11", "message 12", "message 13", said)
+
+	b.replacedAt = test.now - 3 * DAY
+	backup, knew := KeyPin_clone(b^), KeyPin_clone(a^)
+	defer KeyPin_deinit(&backup)
+	defer KeyPin_deinit(&knew)
+	here := KeyPin_init(BOB, a.known.accountKey)
+	defer KeyPin_deinit(&here)
+	here.heardAt = test.now - DAY
+	KeyPin_catchUp(&here, backup)
+	testing.expect_value(t, here.replacedAt, test.now - 3 * DAY)
+	KeyPin_catchUp(&knew, backup)
+	testing.expect_value(t, knew.replacedAt, a.replacedAt)
+}
+
+// As testAnotherServerCannotDateADeviceIntoASession: the date fits on the server that tells it, and
+// not on the one of the conversation, which was there on that day. A key backup is no different.
+@(test)
+testAnotherServerCannotDateANewKeyIntoASession :: proc(t: ^testing.T) {
+	test: HeardTest
+	HeardTest_init(&test, "hc453_other_server")
+	defer HeardTest_deinit(&test)
+	defer free_all(context.temp_allocator)
+	testApplyConnectedAs(&test.state, SERVER_B, SELF, false)
+	HeardTest_answer(&test)
+	HeardTest_answer(&test, SERVER_B)
+	HeardTest_pin(&test).heardAt = test.now - 5 * DAY
+	HeardTest_packet(&test, test.now - 1)
+	HeardTest_away(&test, 14, SERVER_B)
+	dated := test.now - 4 * DAY
+	HeardTest_replace(&test, dated)
+	HeardTest_answer(&test, SERVER_B)
+	a, b := HeardTest_pin(&test), HeardTest_pin(&test, SERVER_B)
+	testing.expect_value(t, b.replacedAt, dated)
+	testing.expect(t, a.replacedAt >= test.now - 1, "expected it heard of now")
+	said := replacedLine(fmt.tprintf(", dated %s", dayOf(dated)))
+	expectTranscript(t, &test, "told", "message 11", "message 12", "message 13", said)
+	assert(State_openVerifyDialog(&test.state, SERVER_A, BOB), "expected the dialog")
+	testing.expect_value(
+		t,
+		buildVerifyDialogView(&test.state).devicesText,
+		fmt.tprintf(
+			"1 device: since 1970-01-01 (with a new key since %s, known here since %s)",
+			dayOf(dated),
+			dayOf(a.replacedAt),
+		),
+	)
+
+	// Restored over a pin that was last told everything after that day, and over one before it.
+	backup := KeyPin_clone(b^)
+	defer KeyPin_deinit(&backup)
+	for days in ([]i64{2, 9}) {
+		here := KeyPin_init(BOB, backup.known.accountKey)
+		defer KeyPin_deinit(&here)
+		here.heardAt = test.now - days * DAY
+		KeyPin_catchUp(&here, backup)
+		if days == 2 {
+			testing.expect(t, here.replacedAt >= test.now, "expected it heard of now")
+		} else {
+			testing.expect_value(t, here.replacedAt, dated)
+		}
+	}
+}
+
+// Bob's account got its passphrase long ago by its date, and this client hears of it now, although
+// it knew Bob after that day. The line stands where it is heard of, like that of an added one.
+@(test)
+testAPassphraseThatIsHeardOfLateHasItsLineNow :: proc(t: ^testing.T) {
 	test: HeardTest
 	HeardTest_init(&test, "hc442_passphrase")
 	defer HeardTest_deinit(&test)
 	defer free_all(context.temp_allocator)
 	HeardTest_answer(&test)
 	at := test.now - 200 * DAY
-	HeardTest_add(&test, at)
-	TestDeviceAccount_remove(&test.account, test.account.first, u64(at))
+	HeardTest_replace(&test, at)
 	HeardTest_answer(&test)
-	nothing := [?]string{"message 11", "message 12", "message 13"}
-	expectTranscript(t, &test, "a passphrase", ..nothing[:])
+	said := replacedLine(fmt.tprintf(", dated %s", dayOf(at)))
+	expected := [?]string{"message 11", "message 12", "message 13", said}
+	expectTranscript(t, &test, "a passphrase", ..expected[:])
 	testing.expect_value(t, len(HeardTest_pin(&test).heardLate), 0)
+	heardAt := HeardTest_pin(&test).replacedAt
+	assert(State_openVerifyDialog(&test.state, SERVER_A, BOB), "expected the dialog")
+	testing.expect_value(
+		t,
+		buildVerifyDialogView(&test.state).devicesText,
+		fmt.tprintf(
+			"1 device: since 1970-01-01 (with a new key since %s, known here since %s)",
+			dayOf(at),
+			dayOf(heardAt),
+		),
+	)
+	HeardTest_restart(&test)
+	HeardTest_answer(&test)
+	expectTranscript(t, &test, "after a restart", ..expected[:])
+	testing.expect_value(t, HeardTest_pin(&test).replacedAt, heardAt)
 }
 
 // The time of the last whole answer is written at most once an hour, and not at all for an answer

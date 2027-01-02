@@ -448,10 +448,10 @@ built, with step 2 first, and why):
    may be some.
 
 After step 3 the account key is no longer *a device*. It cannot sign in or write any more. It only
-signs lists, and is in memory only while it does. Contacts are not told about this change of the
-entry: for them nothing has happened. Settings → Devices shows which devices have not yet confirmed
-step 5 ("As far as this computer knows, your account's key is there without a passphrase. Start HayChat
-there once.").
+signs lists, and is in memory only while it does. Contacts read in one line that a device
+with a new key took the first one's place (#453, 12.1). Settings → Devices shows which devices have not
+yet confirmed step 5 ("As far as this computer knows, your account's key is there without a passphrase.
+Start HayChat there once.").
 
 The locked copy and the signed lists are in a file of their own next to `config.json`,
 `account.dat`, for the reason PR #279 gives for `storage.key`: an older build would drop unknown
@@ -841,7 +841,8 @@ lists belong to the account key, which is the same everywhere.
   "Bob removed a device." The key dialog lists the devices with their dates: "3 devices: since May
   2026, since 3 January 2027, …". There is no warning colour and nothing to confirm. Contacts can do
   nothing useful with a warning, and people learn to click warnings away. An account's first list
-  and the account key's own entry are not announced. A device whose date is from before this client
+  and the account key's own entry are not announced. A device that takes the account key's place has
+  other words (#453, 12.1). A device whose date is from before this client
   knew the account without it stands where the client heard of it, with the date: "Bob added a
   device, dated 2026-03-03." (#442, 12.1).
 - **The client does not show which device a message came from.** The information is there for
@@ -2140,8 +2141,49 @@ Points that sections 5.6 and 10 to 12 leave open or that turned out differently.
   if the signed one does not fit (below). The lines are not stored and cannot be lost or doubled.
   There is none in an empty conversation and none before its oldest loaded message.
 - **The account key's own entry has no line.** That computer was there from the start, and locking
-  the account (MD6) will mark the entry as removed without a computer going.
+  the account (MD6) marks the entry as removed without a computer going. The device that takes its
+  place then has one (#453, below).
 - **The key dialog** has the number of computers and the day each one came.
+
+**A device that takes the account key's place (#453)**
+
+When the account gets its passphrase, the first computer goes on with a key of its own, and until #453
+contacts saw nothing of it. But whoever has the account key in the clear can sign the same list with a
+computer of theirs. As long as the user's own computer was off, no contact had any sign of that.
+
+- **The line:** "A device with a new key took the place of Bob's first one. That happens when somebody
+  sets a passphrase for their account." The first half is what the list says, and the second one is
+  true whoever did it. It does not say that Bob set one, or that it is still his computer, because a
+  contact's client cannot know either. A contact can ask Bob whether he has set one.
+- **The dialog:** "1 device: since 2026-05-12 (with a new key since 2027-01-02)".
+- **Where it stands** is decided once, when this computer first hears that the account key is removed,
+  and kept (`KeyPin.replacedAt`, `account_key_replaced_at` in key store format 16). It is the device's
+  date, or the time at which it was heard of if the date does not fit, by the rule of #442, and then
+  with the date: "… took the place of Bob's first one, dated 2026-03-03. That happens …". A pin that
+  hears of it from another server's pin, or from a key backup, takes the time at which that one heard
+  of it. If the date fitted there, it is checked again with what this pin knows: its own server may have
+  been heard on that day, and have said nothing.
+- **An update brings no line.** A pin from before format 16 that knew of the device has no such time.
+  Every contact with a passphrase would get a line at the first start, above messages that the user has
+  read, or below the last one as if it had just happened. Nor could it be at the right place: these pins
+  did not note when they heard of it. The dialog has it for them too. What that misses is a
+  computer that took the place before the update.
+- **Nothing else is different.** Messages from the new key look as before, the safety number is the
+  account key's, and the contact stays verified.
+- **What the user's own computers show** was tried with a server and the real client, with a copy of
+  the profile from before the passphrase on which somebody sets one (#453):
+
+| The user has | Before #453 | Now | Can they take it back? |
+| --- | --- | --- | --- |
+| One computer, which goes by the account key (on, or started later) | It gets a new key by itself and said "This computer is now a device of its own. … Both can go on using it." Only after that came "Desktop got a key of its own, because your account has a passphrase now", with the name of the user's own computer for the stranger's. | "Another computer has taken this one's place in your account", and what it means if it was not the user. Then the rest. | No |
+| A second computer | That one said "Desktop got a key of its own, …" and "If nobody set a passphrase, somebody else has your account's key." | The same, and what to do | No |
+| A passphrase from before, and the copy is older | "Your account has a new passphrase. … Use that one from now on", and after **OK** "A device was added to your account". The contacts have the line "added a device". | The same, and what it means if it was not the user | No |
+
+- **Why not:** the stranger's computer sends its locked key to the user's other computers, as after
+  every passphrase. They take it, and delete the clear key or the locked one that they had. So from
+  then on **Remove it…** asks for a passphrase that only the stranger knows. An older key backup still
+  opens the account, but the stranger has its key all the same, and so the account is lost (4.2, "What
+  a thief can do"). The notices say so: make a new account, and ask an admin to ban this one.
 
 **A device whose date does not fit (#442)**
 
@@ -2178,7 +2220,8 @@ computer could be left out by whoever added it.
   the user.
 - **Who knew nothing before sees nothing new.** The first pin of an account, one that comes after the
   old one was removed, and a changed key that the user accepted begin without late devices. The
-  account key and the device that went on in its place (`successor`) never are.
+  account key never is one, and the device that went on in its place (`successor`) has its own time
+  (#453, below).
 - **Pins from before key store format 15** have `first_seen` as their `heardAt`. What they know stays
   as it was, and what comes with a date from before that is new.
 - **Several servers.** A list that one server tells counts for the pins of the others. The place is
@@ -2590,11 +2633,11 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
 **Which computer is which**
 
 - **A list cannot say that one device took the place of another.** It says that the account key was
-  removed and that a new key was added. Section 4.2 wants contacts to see nothing, so both get the
+  removed and that a new key was added. Section 4.2 wants contacts to see no new computer, so both get the
   same second, and nothing else that HayChat adds may get that second. When exactly one device was added in the
   second in which the account key was removed, it is the same computer
-  (`common.deviceAfterAccountKey`): contacts get no grey line, and the computer keeps its name and
-  its date. With two it is not clear which one, and both are shown as added.
+  (`common.deviceAfterAccountKey`): contacts do not read that one was added but that one took the first
+  one's place (#453, 12.1), and the computer keeps its name and its date. With two it is not clear which one, and both are shown as added.
 - **Which one it is has to be stored.** Lists join, and of two removals the earlier one counts. So
   somebody who has the clear key from before the passphrase can sign a list that dates the removal
   back and adds a device in that second, and in the joined lists that device then looks like the
@@ -2625,7 +2668,9 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
     (`testAnAccountWithoutAPassphraseIsNotAskedForItAgain`). Once the account has a passphrase that
     ends.
 - **The user's own computers are told all the same.** "Desktop got a key of its own, because your
-  account has a passphrase now", with **It was me** and **Remove it…**. A thief who has the clear key
+  account has a passphrase now", with **It was me** and **Remove it…**. A copy of the profile whose
+  place was taken reads "Another computer has taken this one's place in your account" first, and then
+  that it is a device of its own now (#453). A thief who has the clear key
   can write the same into a list, so no computer takes a new key as known by itself.
 - **A copy of the profile from before the passphrase** that is started for the first time finds
   itself removed from the list, by the account key's entry. It is not told that it was removed but
@@ -2777,7 +2822,8 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
 | "I have the passphrase", though a clear key is on it | Only that: the notice about it goes away. A thief who can say it has the clear key, and then the account is lost anyway (the table above). |
 
 With the clear key from before the passphrase a thief can sign a copy of their own, with a passphrase
-that the user does not know and any date. The user hears "Your account has a new passphrase". They
+that the user does not know and any date. The user hears "Your account has a new passphrase", and
+since #453 also what it means if it was somebody else. They
 could do as much harm with a list, so this changes nothing: whoever has had the clear key has the
 account for good.
 
