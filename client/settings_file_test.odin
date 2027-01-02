@@ -1087,10 +1087,6 @@ testSettingsImportDoesWhatItShows :: proc(t: ^testing.T) {
 // The config file is written once and first: when it cannot be, the client keeps its settings.
 @(test)
 testSettingsImportIsOneWrite :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		testSkipped("only on Linux")
-		return
-	}
 	dir := configTestCreateTempDir("haychat_settings_write")
 	defer configTestRemovePathIfExists(dir)
 	alice := testFullConfig()
@@ -1116,10 +1112,10 @@ testSettingsImportIsOneWrite :: proc(t: ^testing.T) {
 		testing.expect_value(t, testText(state.config), before)
 	}
 	before := testText(bob)
-	home := XDG_CONFIG_HOME
-	XDG_CONFIG_HOME = "/dev/null/nowhere"
+	home := configTestHome()^
+	configTestHome()^ = testFolderThatCannotBeMade(dir)
 	expectUnchanged(t, &state, text, before)
-	XDG_CONFIG_HOME = home
+	configTestHome()^ = home
 	// The file is there, and a write of the new one fails at each of its steps.
 	State_saveConfig(&state)
 	path := getConfigPath()
@@ -1154,10 +1150,6 @@ failingImportStep: FileWriteStep
 // has is as it was, in config.json too.
 @(test)
 testSettingsImportKeepsTheRest :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		testSkipped("only on Linux")
-		return
-	}
 	dir := configTestCreateTempDir("haychat_settings_rest")
 	defer configTestRemovePathIfExists(dir)
 	profile := keyBackupTestJoin(dir, "profile")

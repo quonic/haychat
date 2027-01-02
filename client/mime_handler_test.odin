@@ -243,41 +243,40 @@ testSchemeRegistrationFoundWindows :: proc(t: ^testing.T) {
 	testExpectString(t, plan.commands[2].argv[5], command, "the plan's open command")
 }
 
-// What is only nice to have is written alone when the rest is in place, and its failure is no
-// failure (#348).
-@(test)
-testSchemeRegistrationRunsOnlyWhatIsOptional :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		testSkipped("only on Linux")
-		return
+// Only the plan for Linux has such commands.
+when ODIN_OS == .Linux {
+	// What is only nice to have is written alone when the rest is in place, and its failure is no
+	// failure (#348).
+	@(test)
+	testSchemeRegistrationRunsOnlyWhatIsOptional :: proc(t: ^testing.T) {
+		dir, dirErr := os.make_directory_temp("", "haychat-scheme-*", context.temp_allocator)
+		assert(dirErr == nil, "expected a temporary directory")
+		defer _ = os.remove_all(dir)
+		required := strings.concatenate({dir, "/required"}, context.temp_allocator)
+		optional := strings.concatenate({dir, "/optional"}, context.temp_allocator)
+		desktopFile := strings.concatenate({dir, "/haychat.desktop"}, context.temp_allocator)
+		plan := SchemeRegistrationPlan {
+			desktopFilePath = strings.clone(desktopFile),
+			desktopFile     = strings.clone("[Desktop Entry]"),
+		}
+		defer SchemeRegistrationPlan_deinit(&plan)
+		SchemeRegistrationPlan_add(&plan, false, "touch", required)
+		SchemeRegistrationPlan_add(&plan, true, "false")
+		SchemeRegistrationPlan_add(&plan, true, "touch", optional)
+		testing.expect(
+			t,
+			runSchemeRegistration(plan, "[Warning]", onlyOptional = true) &&
+			os.exists(optional) &&
+			!os.exists(required) &&
+			!os.exists(desktopFile),
+			"expected every optional command and nothing else",
+		)
+		testing.expect(
+			t,
+			runSchemeRegistration(plan) && os.exists(required) && os.exists(desktopFile),
+			"expected all of the plan",
+		)
 	}
-	dir, dirErr := os.make_directory_temp("", "haychat-scheme-*", context.temp_allocator)
-	assert(dirErr == nil, "expected a temporary directory")
-	defer _ = os.remove_all(dir)
-	required := strings.concatenate({dir, "/required"}, context.temp_allocator)
-	optional := strings.concatenate({dir, "/optional"}, context.temp_allocator)
-	desktopFile := strings.concatenate({dir, "/haychat.desktop"}, context.temp_allocator)
-	plan := SchemeRegistrationPlan {
-		desktopFilePath = strings.clone(desktopFile),
-		desktopFile     = strings.clone("[Desktop Entry]"),
-	}
-	defer SchemeRegistrationPlan_deinit(&plan)
-	SchemeRegistrationPlan_add(&plan, false, "touch", required)
-	SchemeRegistrationPlan_add(&plan, true, "false")
-	SchemeRegistrationPlan_add(&plan, true, "touch", optional)
-	testing.expect(
-		t,
-		runSchemeRegistration(plan, "[Warning]", onlyOptional = true) &&
-		os.exists(optional) &&
-		!os.exists(required) &&
-		!os.exists(desktopFile),
-		"expected every optional command and nothing else",
-	)
-	testing.expect(
-		t,
-		runSchemeRegistration(plan) && os.exists(required) && os.exists(desktopFile),
-		"expected all of the plan",
-	)
 }
 
 // Windows starts the program without a console when it is there, and the check for what is

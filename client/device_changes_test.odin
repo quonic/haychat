@@ -639,18 +639,13 @@ testRemovingADeviceReachesEveryServer :: proc(t: ^testing.T) {
 // again.
 @(test)
 testNothingIsPublishedBeforeTheConfigIsSaved :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		_ = t
-		testSkipped("only on Linux")
-		return
-	}
 	bridgesBegin(t)
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	dir := configTestCreateTempDir("haychat_device_changes")
 	defer configTestRemovePathIfExists(dir)
-	XDG_CONFIG_HOME = dir
+	configTestHome()^ = dir
 
 	state := listedState()
 	defer State_deinit(&state)
@@ -740,18 +735,13 @@ startedAgain :: proc(path: string) -> State {
 // that the server does not know (sections 10.3 and 10.5).
 @(test)
 testAClientThatEndsInAChangeGoesOn :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		_ = t
-		testSkipped("only on Linux")
-		return
-	}
 	bridgesBegin(t)
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	dir := configTestCreateTempDir("haychat_device_crash")
 	defer configTestRemovePathIfExists(dir)
-	XDG_CONFIG_HOME = dir
+	configTestHome()^ = dir
 	path := fmt.tprintf("%s/haychat/config.json", dir)
 
 	@(thread_local)
@@ -851,18 +841,13 @@ testAClientThatEndsInAChangeGoesOn :: proc(t: ^testing.T) {
 // next start finds the list there: it is kept, with a new key, before anything is published.
 @(test)
 testAClientThatEndsBetweenPinAndProfile :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		_ = t
-		testSkipped("only on Linux")
-		return
-	}
 	bridgesBegin(t)
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	snapshot := configTestCaptureEnv()
 	defer configTestRestoreEnv(snapshot)
 	dir := configTestCreateTempDir("haychat_device_pin_crash")
 	defer configTestRemovePathIfExists(dir)
-	XDG_CONFIG_HOME = dir
+	configTestHome()^ = dir
 	path := fmt.tprintf("%s/haychat/config.json", dir)
 	keys := fmt.tprintf("%s/haychat/keys", dir)
 	defer fileWriteTestHook = nil

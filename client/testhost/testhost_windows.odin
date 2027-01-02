@@ -1,3 +1,3 @@
 package testhost
 
-// Nothing here: the client's tests run on Linux only (docs/windows-vm.md has what runs on Windows).
+// Nothing here: on Windows the tests run in a virtual machine of their own (docs/windows-vm.md).
