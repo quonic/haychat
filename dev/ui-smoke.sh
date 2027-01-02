@@ -2054,6 +2054,7 @@ click-id video-watch 1 1 $user_bob 1
 wait-id 30000 video-sound 1 1 $user_bob
 wait-gone "Waiting for video" 30000
 screenshot $screenshot_dir/81f-sound-small-stage.bmp
+scroll-until "verified" 180 200 1 20000
 click-id dm-conversation 1 $user_bob
 wait-id 10000 video-pip-stream 1 1 $user_bob 1
 wait-id 5000 video-sound 1 1 $user_bob
