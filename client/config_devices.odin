@@ -105,6 +105,8 @@ Config_swapDevices :: proc(config, next: ^Config) {
 	swap(&config.account_key_locked, &next.account_key_locked)
 	swap(&config.lockedKey, &next.lockedKey)
 	swap(&config.locked_key_devices, &next.locked_key_devices)
+	swap(&config.offered_locked_key, &next.offered_locked_key)
+	swap(&config.offered_key_refused_at, &next.offered_key_refused_at)
 }
 
 // Copies them into clone, which has none of them. For Config_clone.
@@ -165,6 +167,8 @@ Config_cloneDevices :: proc(clone: ^Config, config: Config) {
 		copied.device_key = strings.clone(device.device_key)
 		append(&clone.locked_key_devices, copied)
 	}
+	clone.offered_locked_key = strings.clone(config.offered_locked_key)
+	clone.offered_key_refused_at = config.offered_key_refused_at
 	clone.older_encryption_keys = make(
 		[dynamic]ConfigOlderKey,
 		0,
@@ -215,6 +219,7 @@ Config_deinitDevices :: proc(config: ^Config) {
 	}
 	delete(config.locked_key_devices)
 	config.locked_key_devices = nil
+	Config_forgetOfferedKey(config)
 	for told in config.told_device_names {
 		delete(told.device_key)
 		delete(told.told_by)

@@ -112,10 +112,16 @@ Config_setLockedKey :: proc(config: ^Config, locked: LockedAccountKey) {
 }
 
 // When the next copy says that it was made: now, or with a clock that is behind one second after
-// the copy that it replaces. Only somebody with the account key can date a copy at the last second.
-// The next one has the same then, and the bytes decide between the two.
+// the copy that it replaces, and after the one that waits for an answer or was refused: the other
+// computers may have that one, and the next one has to count for more there too. Only somebody with
+// the account key can date a copy at the last second. The next one has the same then, and the bytes
+// decide between the two.
 Config_nextLockedAt :: proc(config: Config, now: u64) -> u64 {
-	lockedAt := LockedAccountKey_lockedAt(config.lockedKey)
+	offered, _ := Config_offeredKey(config)
+	lockedAt := max(
+		LockedAccountKey_lockedAt(config.lockedKey),
+		LockedAccountKey_lockedAt(offered),
+	)
 	return min(max(now, lockedAt + 1), LOCKED_ACCOUNT_KEY_LAST_AT)
 }
 
@@ -346,6 +352,9 @@ Config_deviceLockedAt :: proc(config: Config, deviceKey: common.DevicePublicKeyB
 DeviceKeyProtection :: enum u8 {
 	Protected, // It has the copy that this one has, and nothing else
 	OlderPassphrase, // It has only a locked copy, but one from before the passphrase was changed
+	// Only a locked copy too, and a later one than this computer has: it waits for the user's
+	// answer here, or they have said that it was not them (offered_key.odin).
+	OtherPassphrase,
 	Unprotected, // As far as is known it still has the key in the clear
 }
 
@@ -354,11 +363,14 @@ Config_deviceKeyProtection :: proc(
 	deviceKey: common.DevicePublicKeyBytes,
 ) -> DeviceKeyProtection {
 	confirmedAt := Config_deviceLockedAt(config, deviceKey)
+	lockedAt := LockedAccountKey_lockedAt(config.lockedKey)
 	switch {
 	case confirmedAt == 0:
 		return .Unprotected
-	case confirmedAt < LockedAccountKey_lockedAt(config.lockedKey):
+	case confirmedAt < lockedAt:
 		return .OlderPassphrase
+	case confirmedAt > lockedAt:
+		return .OtherPassphrase
 	}
 	return .Protected
 }
@@ -366,7 +378,6 @@ Config_deviceKeyProtection :: proc(
 // How long after the account's first passphrase the computer that set it has a key of its own at
 // the latest: at once, or a minute later when the config could not be written
 // (State_accountLockTick).
-@(private = "file")
 ACCOUNT_KEY_LEFT_WITHIN_SECONDS :: 2 * 60
 
 // Whether a computer that was removed surely has the account key in the clear, whatever happens to
@@ -379,9 +390,10 @@ ACCOUNT_KEY_LEFT_WITHIN_SECONDS :: 2 * 60
 // Any other one has it when it was removed before the account had a passphrase. The locked key
 // alone does not say that: its time is that of the last change, and with the first passphrase the
 // computer may have got the key only locked. But the first computer gets a key of its own as soon
-// as it hears of a passphrase, and the lists say when. So a locked key from just before then is the
-// account's first one. When the first computer was not running then or is gone, or the passphrase
-// was changed since, nobody can tell, and this is false.
+// as it has the locked key, and the lists say when. So a locked key from just before then is the
+// account's first one. When the first computer was not running then or is gone, or its user said
+// only later that it was them (offered_key.odin), or the passphrase was changed since, nobody can
+// tell, and this is false.
 Config_removedWithOpenKey :: proc(
 	config: Config,
 	known: ^common.KnownDeviceLists,

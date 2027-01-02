@@ -27,6 +27,7 @@ DevicesPage :: enum u8 {
 	Tell, // A message to the members of an encrypted room about it
 	Delete, // Everything on this computer, which was removed (view_delete_everything.odin)
 	Kept, // Its messages, for reading (view_kept_messages.odin)
+	NotMine, // What to do after somebody else set a passphrase (view_offered_key.odin)
 }
 
 DevicesForm :: struct {
@@ -203,20 +204,32 @@ DEVICE_DAY_SECONDS :: 24 * 60 * 60
 // What another computer does not have yet of the account's passphrase, or "" (static).
 @(private = "file")
 State_deviceKeyHint :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) -> string {
+	protection := Config_deviceKeyProtection(state.config, deviceKey)
+	if protection == .OtherPassphrase {
+		// Only while this computer has not taken that one.
+		switch _, answer := Config_offeredKey(state.config); answer {
+		case .None:
+		case .Open:
+			return "It has the new passphrase, and this computer does not. Say first whether it was you who set it."
+		case .Refused:
+			return "It has the passphrase that you said was not set by you. If it is not your computer, remove it."
+		}
+		return ""
+	}
 	if state.config.lockedKey == {} {
 		return ""
 	}
-	protection := Config_deviceKeyProtection(state.config, deviceKey)
 	if protection != .Protected && !State_sharesServer(state, deviceKey) {
 		return "It is on none of this computer's servers. Look there whether it has the passphrase."
 	}
 	switch protection {
 	case .Protected:
 	case .OlderPassphrase:
-		return "Your passphrase from before still opens this account's key there. Start HayChat there once."
+		return "Your passphrase from before still opens this account's key there. Start HayChat there, and say that it was you who set the new one."
 	case .Unprotected:
 		// It may have it since, and have been off or not yet told of this one.
-		return "As far as this computer knows, your account's key is there without a passphrase. Start HayChat there once."
+		return "As far as this computer knows, your account's key is there without a passphrase. Start HayChat there, and say that it was you who set one."
+	case .OtherPassphrase:
 	}
 	return ""
 }
@@ -227,6 +240,7 @@ OwnDeviceNoticeKind :: enum u8 {
 	None,
 	Removed, // This computer was
 	Returnable, // The same, and nobody else is left on the list
+	Offered, // Another computer has a new passphrase. Was that the user? (offered_key.odin)
 	WhichGoes, // Five computers are there already
 	Copy, // Is HayChat also running on another computer with a copy of this profile?
 	BecameDevice, // This computer did, by itself
@@ -248,8 +262,11 @@ OwnDeviceNoticeKind :: enum u8 {
 // What the user has to know of or answer, one at a time and the most urgent first.
 OwnDeviceNotice :: struct {
 	kind:   OwnDeviceNoticeKind,
-	device: common.DevicePublicKeyBytes, // Gone, Added and NewKey
+	device: common.DevicePublicKeyBytes, // Gone, Added and NewKey, and Offered if there is one
+	// Offered, and NewKey after the user has said no to it: the copy that they are asked about.
+	offered: LockedAccountKey,
 	stays:  bool, // Protect: it cannot be put off
+	canReturn: bool, // Removed: it has the account key, and can add itself (State_canReturnWithKey)
 	title:  string,
 	text:   string,
 }
@@ -291,14 +308,28 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 			return
 		}
 		notice.kind = .Removed
+		if State_canReturnWithKey(state) {
+			notice.canReturn = true
+			notice.text =
+				"It can no longer sign in. If it was not you who removed it, somebody else has " +
+				"your account's key. It is on this computer too: add it again, and then remove " +
+				"every computer that is not yours. The messages that are on it stay here until " +
+				"you delete them."
+			return
+		}
 		notice.text =
 			"It can no longer sign in. The messages that are on it stay here until you delete them. " +
 			"To use it again, make a file with Add a computer… on one of your other computers, and " +
 			"restore it here."
 		return
 	}
+	// Before everything else: what the user does next can depend on it, and until they answer,
+	// the key stays here as it was. So it cannot be put off.
+	if notice = State_offeredKeyNotice(state, devices); notice.kind != .None {
+		return
+	}
 	if State_passphraseWasChanged(state) {
-		// Before everything that asks for the passphrase.
+		// Only in a profile of a version that took the passphrase without asking.
 		lockedAt := LockedAccountKey_lockedAt(state.config.lockedKey)
 		day := messageDeviceDate(lockedAt)
 		notice.kind = .Changed
@@ -384,6 +415,7 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 			"That happens when this computer and another one have copies of the same HayChat " +
 			"folder, and you have set a passphrase on the other one. If that was not you, " +
 			DEVICE_KEY_TAKEN_TEXT
+		State_newKeyAfterNo(state, devices, &notice)
 		return
 	}
 	if becameDevice {
@@ -410,6 +442,7 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 				"Every computer that had only the account's key gets one. If nobody set a " +
 				"passphrase, " +
 				DEVICE_KEY_TAKEN_TEXT
+			State_newKeyAfterNo(state, devices, &notice)
 			return
 		}
 		notice.kind = .Added
@@ -428,15 +461,32 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 	return State_passphraseNotice(state, devices)
 }
 
-// A removal alone does not help: whoever has the key can add a computer again, and if they have set
-// a passphrase, this computer needs it to remove theirs.
+// The user has said that the passphrase was not theirs, and the device of notice came with it: they
+// are not asked again, but told what is to be done with that one.
+@(private = "file")
+State_newKeyAfterNo :: proc(
+	state: ^State,
+	devices: []common.DeviceEntry,
+	notice: ^OwnDeviceNotice,
+) {
+	offered, answer := Config_offeredKey(state.config)
+	if answer != .Refused {
+		return
+	}
+	if device, found := State_offeredKeyDevice(state, offered, devices);
+	   found && device == notice.device {
+		notice.offered = offered
+		notice.text = OFFERED_KEY_REFUSED_NOTICE_TEXT
+	}
+}
+
+// A removal alone does not help: whoever has the key can add a computer again.
 @(private = "file")
 DEVICE_KEY_TAKEN_TEXT ::
 	"somebody else has your account's key, and this account is no longer safe: make a new one, " +
 	"and ask an admin to ban this one."
 
 // Whether the device is another active one that the user has not said they know.
-@(private = "file")
 State_deviceIsNews :: proc(
 	state: ^State,
 	devices: []common.DeviceEntry,
@@ -497,6 +547,14 @@ State_answerDeviceNotice :: proc(
 			return
 		}
 	case .No:
+		if notice.kind == .Offered {
+			change = State_answerOfferedKey(state, notice.offered, false)
+			if change == .Done {
+				State_openDevices(state)
+				State_showNotMine(state)
+			}
+			break
+		}
 		change = State_answerCopyQuestion(state, false)
 	case .AddAgain:
 		State_openDevices(state)
@@ -546,7 +604,9 @@ State_answerDeviceNotice :: proc(
 			State_devicesAskRemove(state, devices[1].deviceKey, .Unused)
 		}
 	case .ItWasMe:
-		if !State_knowDevice(state, notice.device) {
+		if notice.offered != {} {
+			change = State_offeredKeyWasMine(state, notice.offered, notice.device)
+		} else if !State_knowDevice(state, notice.device) {
 			change = .NotSaved
 		}
 	case .RemoveIt:
@@ -586,6 +646,14 @@ State_devicesShowPage :: proc(state: ^State, page: DevicesPage) {
 	form.problem = ""
 	form.done = ""
 	form.scrollToTop = true
+}
+
+// What there is to do for somebody who did not set the passphrase, while there is something: the
+// question may be another one by now.
+State_showNotMine :: proc(state: ^State) {
+	if _, answer := Config_offeredKey(state.config); answer == .Refused {
+		State_devicesShowPage(state, .NotMine)
+	}
 }
 
 State_devicesAskName :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) {

@@ -464,7 +464,7 @@ testAnOlderLockedKeyReplacesNoneThatWasNotRead :: proc(t: ^testing.T) {
 			asked += 1
 			return asked == 1 ? problems : .None, true
 		}
-		taken := State_takeLockedKey(state, older, isFromElsewhere = true)
+		taken := State_takeLockedKey(state, older, isLater = true)
 		deleteReadTestHook = nil
 		testing.expect_value(t, taken, LockedKeyTaken.NotSaved)
 		testing.expect(t, state.config.lockedKey == {}, "expected nothing taken")
@@ -472,7 +472,7 @@ testAnOlderLockedKeyReplacesNoneThatWasNotRead :: proc(t: ^testing.T) {
 		testing.expect(t, same, "expected the file kept")
 	}
 
-	taken := State_takeLockedKey(state, older, isFromElsewhere = true)
+	taken := State_takeLockedKey(state, older, isLater = true)
 	testing.expect_value(t, taken, LockedKeyTaken.NotNew)
 	testing.expect(t, state.config.lockedKey == newer, "expected the newer one")
 	testing.expect(t, slice.equal(keyBackupTestReadFile(path), before), "expected the file kept")
@@ -502,7 +502,7 @@ testANewLockedKeyMovesNoFileAwayThatCannotBeRead :: proc(t: ^testing.T) {
 		deleteReadTestHook = proc(path: string) -> (problem: DeleteReadProblem, again: bool) {
 			return strings.has_suffix(path, ACCOUNT_FILE_NAME) ? problems : .None, true
 		}
-		taken := State_takeLockedKey(state, newer, isFromElsewhere = true)
+		taken := State_takeLockedKey(state, newer, isLater = true)
 		deleteReadTestHook = nil
 		testing.expect_value(t, taken, LockedKeyTaken.NotSaved)
 		testing.expect(t, state.config.lockedKey == older, "expected the older one still here")
@@ -511,7 +511,7 @@ testANewLockedKeyMovesNoFileAwayThatCannotBeRead :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(keyBackupTestNames(test.dir)), names)
 	}
 
-	taken := State_takeLockedKey(state, newer, isFromElsewhere = true)
+	taken := State_takeLockedKey(state, newer, isLater = true)
 	testing.expect_value(t, taken, LockedKeyTaken.Taken)
 	testing.expect(t, accountFileIsCurrent(test.dir, state.config), "expected the newer one there")
 }

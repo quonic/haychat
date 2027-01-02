@@ -70,9 +70,10 @@ hand :: proc(net: ^OwnTestNet, from, to: ^OwnTestComputer, items: ..common.OwnIt
 	OwnTestNet_run(net, 2 * SECOND)
 }
 
-// A passphrase that is set on the account's first computer reaches every other one, and each of
-// them takes the clear key away by itself and says so. One that was away while it was set and while
-// it was changed gets the last one only. Then nobody says anything more.
+// A passphrase that is set on the account's first computer reaches every other one. Once the user
+// has said there that it was them, each takes the clear key away and says so. One that was away
+// while it was set and while it was changed asks about the last one only. Then nobody says anything
+// more.
 @(test)
 testAPassphraseReachesEveryComputer :: proc(t: ^testing.T) {
 	net: OwnTestNet
@@ -87,6 +88,10 @@ testAPassphraseReachesEveryComputer :: proc(t: ^testing.T) {
 	account := desktop.device.key
 	first := protect(desktop)
 	OwnTestNet_run(&net, 10 * SECOND)
+	testing.expect(t, !Config_hasPassphrase(laptop.state.config), "expected the laptop to ask")
+	testing.expect_value(t, len(State_unprotectedDevices(&desktop.state, &{})), 2)
+	OwnTestNet_agree(laptop)
+	OwnTestNet_run(&net, 10 * SECOND)
 	testing.expect(t, desktop.device.key != account, "expected the desktop to get its own key")
 	testing.expect(t, desktop.state.config.lockedKey == first, "expected the first passphrase")
 	testing.expect(t, laptop.state.config.lockedKey == first, "expected it on the laptop")
@@ -98,19 +103,22 @@ testAPassphraseReachesEveryComputer :: proc(t: ^testing.T) {
 		testing.expect(t, open[0].deviceKey == tablet.device.key, "expected the tablet named")
 	}
 
-	// Another one, set on the laptop. The desktop's user hears of it.
+	// Another one, set on the laptop. The desktop keeps the first until its user has answered.
 	second := protect(laptop)
 	OwnTestNet_run(&net, 10 * SECOND)
+	testing.expect(t, desktop.state.config.lockedKey == first, "expected the first one there")
+	OwnTestNet_agree(desktop)
+	OwnTestNet_run(&net, 10 * SECOND)
 	testing.expect(t, desktop.state.config.lockedKey == second, "expected the second one there")
-	testing.expect(t, State_passphraseWasChanged(&desktop.state), "expected the user told")
-	testing.expect(t, !State_passphraseWasChanged(&laptop.state), "expected nothing said here")
+	testing.expect(t, !State_passphraseWasChanged(&desktop.state), "expected it said only once")
 
-	// Both are in the tablet's mailbox. Its user knows none of before, so there is nothing to say.
+	// Both are in the tablet's mailbox. It asks once, about the last one.
 	testing.expect(t, OwnTestNet_waiting(&net, tablet) >= 4, "expected both passphrases to wait")
 	OwnTestComputer_connect(&net, tablet, .A)
 	OwnTestNet_run(&net, 10 * SECOND)
+	OwnTestNet_agree(tablet)
+	OwnTestNet_run(&net, 10 * SECOND)
 	expectLocked(t, second, desktop, laptop, tablet)
-	testing.expect(t, !State_passphraseWasChanged(&tablet.state), "expected only the last taken")
 	testing.expect_value(t, len(net.mail), 0)
 
 	// Not after a restart either, and a computer that is added later gets it too.
@@ -122,13 +130,16 @@ testAPassphraseReachesEveryComputer :: proc(t: ^testing.T) {
 	// other one is without it.
 	phone := OwnTestNet_add(&net, "phone", {.B})
 	OwnTestNet_run(&net, 10 * SECOND)
+	OwnTestNet_agree(phone)
+	OwnTestNet_run(&net, 10 * SECOND)
 	expectLocked(t, second, desktop, laptop, tablet, phone)
 	protection := Config_deviceKeyProtection(phone.state.config, tablet.device.key)
 	testing.expect_value(t, protection, DeviceKeyProtection.Unprotected)
 }
 
-// The passphrase is set on a computer that has a key of its own already. The first one, which still
-// goes by the account key, does all the steps by itself, on two servers that both bring it.
+// The passphrase is set on a computer that has a key of its own already. The first one still goes
+// by the account key, and so it does until its user has answered. Then it does all the steps by
+// itself, on two servers that both bring it.
 @(test)
 testTheFirstComputerIsLockedByAnother :: proc(t: ^testing.T) {
 	net: OwnTestNet
@@ -141,12 +152,74 @@ testTheFirstComputerIsLockedByAnother :: proc(t: ^testing.T) {
 	assert(State_nameDevice(&laptop.state, account, "Desktop"), "expected a name")
 	locked := protect(laptop)
 	OwnTestNet_run(&net, 20 * SECOND)
+	testing.expect(t, desktop.device.key == account, "expected nothing done without an answer")
+	OwnTestNet_agree(desktop)
+	OwnTestNet_run(&net, 20 * SECOND)
 	expectLocked(t, locked, desktop, laptop)
 	testing.expect(t, desktop.device.key != account, "expected the desktop to get its own key")
 	testing.expect_value(t, State_deviceTitle(&laptop.state, desktop.device.key), "Desktop")
 	testing.expect(t, !State_passphraseWasChanged(&desktop.state), "expected no news of the first")
 	OwnTestNet_run(&net, 120 * SECOND)
 	testing.expect_value(t, len(net.mail), 0)
+}
+
+// As long as the user of the other computer has not said that it was them, the first one does not
+// count it as one that has the passphrase, and the two have nothing more to tell each other. The
+// same after a no. The next passphrase is asked about again. When both set one in the same second,
+// one of the two asks, and in the end each knows what the other has.
+@(test)
+testAComputerThatDidNotTakeThePassphraseIsNotCounted :: proc(t: ^testing.T) {
+	net: OwnTestNet
+	OwnTestNet_begin(t, &net)
+	defer OwnTestNet_end(&net)
+	desktop := OwnTestNet_add(&net, "desktop", withFiles = true)
+	laptop := OwnTestNet_add(&net, "laptop", withFiles = true)
+	OwnTestNet_run(&net, 60 * SECOND)
+	protect(desktop)
+	OwnTestNet_run(&net, 60 * SECOND)
+	for answer in ([]OfferedKeyAnswer{.Open, .Refused}) {
+		if answer == .Refused {
+			offeredKeyTestAnswer(&laptop.state, false)
+		}
+		sent := net.sent
+		for computer in ([]^OwnTestComputer{laptop, desktop}) {
+			OwnTestComputer_restart(&net, computer)
+			OwnTestNet_run(&net, 300 * SECOND)
+			_, is := Config_offeredKey(laptop.state.config)
+			testing.expect_value(t, is, answer)
+			testing.expect(t, !Config_hasPassphrase(laptop.state.config), "expected it not taken")
+			open := State_unprotectedDevices(&desktop.state, &{})
+			testing.expect_value(t, len(open), 1)
+		}
+		testing.expect_value(t, net.sent, sent)
+		testing.expect_value(t, len(net.mail), 0)
+	}
+
+	next := protect(desktop)
+	OwnTestNet_run(&net, 10 * SECOND)
+	OwnTestNet_agree(laptop)
+	OwnTestNet_run(&net, 20 * SECOND)
+	expectLocked(t, next, desktop, laptop)
+
+	// The same second on both.
+	at := LockedAccountKey_lockedAt(next) + 1
+	copies: [2]LockedAccountKey
+	for computer, index in ([2]^OwnTestComputer{desktop, laptop}) {
+		copies[index] = accountTestLock(computer.state.config, at)
+		taken := State_takeLockedKey(&computer.state, copies[index])
+		assert(taken == .Taken, "expected the locked key taken")
+		// It may say everything again.
+		OwnTestNet_age(&net, computer, OWN_EVERYTHING_INTERVAL_SECONDS)
+	}
+	wins := lockedKeyCountsMore(copies[1], copies[0]) ? copies[1] : copies[0]
+	OwnTestNet_run(&net, 10 * SECOND)
+	OwnTestNet_agree(wins == copies[1] ? desktop : laptop)
+	OwnTestNet_run(&net, 60 * SECOND)
+	expectLocked(t, wins, desktop, laptop)
+	for pair in ([2][2]^OwnTestComputer{{desktop, laptop}, {laptop, desktop}}) {
+		protection := Config_deviceKeyProtection(pair[0].state.config, pair[1].device.key)
+		testing.expect_value(t, protection, DeviceKeyProtection.Protected)
+	}
 }
 
 // Whoever was removed gets no passphrase that is set later. One that was set before and not fetched
@@ -164,13 +237,16 @@ testARemovedComputerGetsNoLockedKey :: proc(t: ^testing.T) {
 	OwnTestNet_run(&net, 10 * SECOND)
 	locked := protect(desktop)
 	OwnTestNet_run(&net, 20 * SECOND)
+	OwnTestNet_agree(tablet)
+	OwnTestNet_run(&net, 20 * SECOND)
 	expectLocked(t, locked, desktop, tablet)
 	testing.expect(t, !Config_hasPassphrase(laptop.state.config), "expected nothing on the laptop")
 	testing.expect_value(t, OwnTestNet_waiting(&net, laptop), 0)
 }
 
 // A locked key comes to a computer that was just restored from a backup with the clear key, and
-// that waits for what the others know. It takes it, and says that it has it when the wait is over.
+// that waits for what the others know. It asks about it, and says that it has it when the wait is
+// over and the user has answered.
 @(test)
 testALockedKeyReachesARestoredComputer :: proc(t: ^testing.T) {
 	net: OwnTestNet
@@ -181,6 +257,8 @@ testALockedKeyReachesARestoredComputer :: proc(t: ^testing.T) {
 	OwnTestNet_run(&net, 60 * SECOND)
 	locked := protect(desktop)
 	OwnTestNet_run(&net, 60 * SECOND)
+	OwnTestNet_agree(laptop)
+	OwnTestNet_run(&net, 10 * SECOND)
 	// The laptop is off: it never says everything, and the wait takes its minute.
 	restored := OwnTestNet_add(&net, "restored", {.A, .B}, online = false)
 	for &server in restored.state.config.servers {
@@ -201,6 +279,7 @@ testALockedKeyReachesARestoredComputer :: proc(t: ^testing.T) {
 	for server in restored.state.config.servers {
 		testing.expect(t, !server.own_devices_awaited, "expected the wait over")
 	}
+	OwnTestNet_agree(restored)
 	for server in OwnTestServerID {
 		OwnTestComputer_connect(&net, laptop, server)
 	}
@@ -208,8 +287,8 @@ testALockedKeyReachesARestoredComputer :: proc(t: ^testing.T) {
 	expectLocked(t, locked, desktop, laptop, restored)
 }
 
-// account.dat was lost. The other computers have what was in it, and give it back. While none of
-// them is there, every start asks again.
+// account.dat was lost. The other computers have what was in it, and give it back: there is nothing
+// to keep, so the user is not asked. While none of them is there, every start asks them again.
 @(test)
 testALostLockedKeyComesFromTheOthers :: proc(t: ^testing.T) {
 	net: OwnTestNet
@@ -219,6 +298,8 @@ testALostLockedKeyComesFromTheOthers :: proc(t: ^testing.T) {
 	laptop := OwnTestNet_add(&net, "laptop", withFiles = true)
 	OwnTestNet_run(&net, 60 * SECOND)
 	locked := protect(desktop)
+	OwnTestNet_run(&net, 20 * SECOND)
+	OwnTestNet_agree(laptop)
 	OwnTestNet_run(&net, 20 * SECOND)
 	// The desktop has told the laptop everything within the hour, and does not do that again yet.
 	OwnTestNet_age(&net, desktop, OWN_EVERYTHING_INTERVAL_SECONDS)
@@ -239,7 +320,6 @@ testALostLockedKeyComesFromTheOthers :: proc(t: ^testing.T) {
 	}
 	OwnTestNet_run(&net, 20 * SECOND)
 	expectLocked(t, locked, desktop, laptop)
-	testing.expect(t, !State_passphraseWasChanged(&laptop.state), "expected no news of the same one")
 	sent = net.sent
 	OwnTestComputer_restart(&net, laptop)
 	OwnTestNet_run(&net, 120 * SECOND)
@@ -247,7 +327,8 @@ testALostLockedKeyComesFromTheOthers :: proc(t: ^testing.T) {
 }
 
 // The folder of a computer is put back as it was before the account had its passphrase. The others
-// have told that computer everything, as far as they know. It asks them, and is locked again.
+// have told that computer everything, as far as they know. It asks them, and then its user, and is
+// locked again.
 @(test)
 testAnOldFolderIsLockedAgain :: proc(t: ^testing.T) {
 	net: OwnTestNet
@@ -259,6 +340,8 @@ testAnOldFolderIsLockedAgain :: proc(t: ^testing.T) {
 	before := Config_clone(laptop.state.config)
 	defer Config_deinit(&before)
 	locked := protect(desktop)
+	OwnTestNet_run(&net, 60 * SECOND)
+	OwnTestNet_agree(laptop)
 	OwnTestNet_run(&net, 60 * SECOND)
 	expectLocked(t, locked, desktop, laptop)
 
@@ -279,6 +362,8 @@ testAnOldFolderIsLockedAgain :: proc(t: ^testing.T) {
 	testing.expect_value(t, asked(desktop), 0)
 	OwnTestNet_run(&net, 60 * SECOND)
 	testing.expect_value(t, asked(desktop), 1)
+	OwnTestNet_agree(laptop)
+	OwnTestNet_run(&net, 10 * SECOND)
 	expectLocked(t, locked, desktop, laptop)
 }
 
@@ -294,6 +379,8 @@ testAStolenComputerSendsLockedKeys :: proc(t: ^testing.T) {
 	OwnTestNet_run(&net, 60 * SECOND)
 	old := accountTestLock(desktop.state.config, 1_700_000_000)
 	locked := protect(desktop)
+	OwnTestNet_run(&net, 20 * SECOND)
+	OwnTestNet_agree(laptop)
 	OwnTestNet_run(&net, 20 * SECOND)
 	expectLocked(t, locked, desktop, laptop)
 	stranger := testConfigWithServers({})
@@ -319,7 +406,8 @@ testAStolenComputerSendsLockedKeys :: proc(t: ^testing.T) {
 	send(&net, laptop, desktop, old[:])
 	expectLocked(t, locked, desktop)
 	testing.expect_value(t, OwnTestNet_waiting(&net, desktop), 0)
-	testing.expect(t, !State_passphraseWasChanged(&desktop.state), "expected nothing said")
+	_, asks := Config_offeredKey(desktop.state.config)
+	testing.expect_value(t, asks, OfferedKeyAnswer.None)
 
 	// Sixty in one message are one signature to look at.
 	many: [60]LockedAccountKey
@@ -633,6 +721,8 @@ testQueuedItemsFollowTheFirstComputersKey :: proc(t: ^testing.T) {
 	OwnTestNet_run(&net, 10 * SECOND)
 	testing.expect_value(t, queuedBy(laptop), 0)
 	testing.expect_value(t, len(net.mail), 0)
+	OwnTestNet_agree(laptop, tablet)
+	OwnTestNet_run(&net, 20 * SECOND)
 	for device in laptop.state.ownMessages.devices {
 		testing.expect(t, device.deviceKey != account, "expected nothing left of the old key")
 	}
@@ -644,8 +734,9 @@ protectedKey :: proc(computer: ^OwnTestComputer) -> LockedAccountKey {
 	return computer.state.config.lockedKey
 }
 
-// The disk does not take the locked key. The message stays on the server until it does. Then the
-// clear key cannot be taken off it: the others are not told that this computer has the passphrase.
+// The disk does not take the locked key. The message stays on the server until it does, and so does
+// the question after the answer. Then the clear key cannot be taken off it: the others are not told
+// that this computer has the passphrase.
 @(test)
 testALockedKeyThatIsNotStoredComesAgain :: proc(t: ^testing.T) {
 	net: OwnTestNet
@@ -666,20 +757,35 @@ testALockedKeyThatIsNotStoredComesAgain :: proc(t: ^testing.T) {
 	// Only the laptop has a profile on the disk.
 	laptop.state.persistConfig = true
 	defer laptop.state.persistConfig = false
-	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
-		return step == .Write && strings.contains(path, ACCOUNT_FILE_NAME)
+	noConfig := proc(step: FileWriteStep, path: string) -> bool {
+		return step == .Write && strings.contains(path, "config.json")
 	}
+	fileWriteTestHook = noConfig
 	defer fileWriteTestHook = nil
 	locked := protect(desktop)
 	OwnTestNet_run(&net, 60 * SECOND)
-	testing.expect(t, !Config_hasPassphrase(laptop.state.config), "expected it not taken")
+	offered, answer := Config_offeredKey(laptop.state.config)
+	testing.expect_value(t, answer, OfferedKeyAnswer.None)
 	testing.expect_value(t, OwnTestNet_waiting(&net, laptop), 1)
 	testing.expect_value(t, len(State_unprotectedDevices(&desktop.state, &{})), 1)
 
 	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
-		return step == .Write && strings.contains(path, "config.json")
+		return step == .Write && strings.contains(path, ACCOUNT_FILE_NAME)
 	}
 	OwnTestNet_run(&net, OWN_MESSAGES_WAIT_MAX_MS)
+	offered, answer = Config_offeredKey(laptop.state.config)
+	testing.expect(t, answer == .Open && offered == locked, "expected the question")
+	testing.expect_value(t, OwnTestNet_waiting(&net, laptop), 0)
+	change := State_answerOfferedKey(&laptop.state, offered, true)
+	testing.expect_value(t, change, DeviceChange.NotSaved)
+	testing.expect(t, !Config_hasPassphrase(laptop.state.config), "expected it not taken")
+	_, answer = Config_offeredKey(laptop.state.config)
+	testing.expect_value(t, answer, OfferedKeyAnswer.Open)
+
+	fileWriteTestHook = noConfig
+	change = State_answerOfferedKey(&laptop.state, offered, true)
+	testing.expect_value(t, change, DeviceChange.Done)
+	OwnTestNet_run(&net, 60 * SECOND)
 	testing.expect(t, laptop.state.config.lockedKey == locked, "expected it taken")
 	testing.expect(t, !Config_isLocked(laptop.state.config), "expected the clear key still there")
 	testing.expect_value(t, len(State_unprotectedDevices(&desktop.state, &{})), 1)
@@ -694,6 +800,7 @@ testALockedKeyThatIsNotStoredComesAgain :: proc(t: ^testing.T) {
 	state, _, _ := accountFileLoad(profile, &saved, deviceNow())
 	testing.expect(t, state == .Loaded && saved.lockedKey == locked, "expected it on the disk")
 	testing.expect_value(t, saved.private_key, "")
+	testing.expect_value(t, saved.offered_locked_key, "")
 }
 
 // Before accounts had passphrases another device could take the place of the first computer in its
@@ -747,6 +854,8 @@ testAnAccountWithoutAPassphraseIsNotAskedForItAgain :: proc(t: ^testing.T) {
 
 	// The account gets its passphrase after all, and nothing is left of the question.
 	locked := protect(laptop)
+	OwnTestNet_run(&net, 60 * SECOND)
+	OwnTestNet_agree(tablet)
 	OwnTestNet_run(&net, 60 * SECOND)
 	expectLocked(t, locked, laptop, tablet)
 	testing.expect_value(t, tablet.state.config.passphrase_seek_after, 0)

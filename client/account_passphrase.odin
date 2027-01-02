@@ -17,8 +17,9 @@ import "core:thread"
 // - With the account key that a job opened, one thing is done, and then it is wiped
 //   (State_useAccountKey). What needs it says so by DeviceChange.Locked, and the window asks for
 //   the passphrase (State_askPassphrase) and goes on where it was.
-// - A new locked key comes from here or from another computer of the account, and goes one way from
-//   then on: State_takeLockedKey writes it, State_accountLockTick takes the clear key away, and
+// - A new locked key comes from here or from another computer of the account. One from there waits
+//   until the user has said that it was them (offered_key.odin). Both go one way from then on:
+//   State_takeLockedKey writes it, State_accountLockTick takes the clear key away, and
 //   then the account's other computers are told (State_retellLockedKey).
 
 AccountKeyJob :: struct {
@@ -130,16 +131,9 @@ LockedKeyTaken :: enum u8 {
 	NotSaved,
 }
 
-// Takes a locked key in the place of the one that is here, if there is one: it is written, and the
-// old one is gone with that. The clear key in config.json goes by the steps of
-// State_accountLockTick, which begin at once. isFromElsewhere: another computer sent it, so the
-// user hears of a passphrase that is not the one of before, and the steps begin with the next tick:
-// the first one can end the sessions, whose messages are being read now.
-State_takeLockedKey :: proc(
-	state: ^State,
-	locked: LockedAccountKey,
-	isFromElsewhere := false,
-) -> LockedKeyTaken {
+// Whether a locked key can take the place of the one that is here, if there is one. Taken: it can.
+@(private = "file")
+State_weighLockedKey :: proc(state: ^State, locked: LockedAccountKey) -> LockedKeyTaken {
 	if !State_lookForLockedKey(state) {
 		return .NotSaved
 	}
@@ -150,24 +144,34 @@ State_takeLockedKey :: proc(
 	if !ok || !lockedAccountKeyIsValid(locked, accountKey) {
 		return .Refused
 	}
-	if !lockedKeyCountsMore(locked, state.config.lockedKey) {
-		return .NotNew
+	return lockedKeyCountsMore(locked, state.config.lockedKey) ? .Taken : .NotNew
+}
+
+// Takes a locked key in the place of the one that is here, if there is one: it is written, and the
+// old one is gone with that. So is a copy that waits for an answer, if it does not count for more.
+// The clear key in config.json goes by the steps of State_accountLockTick, which begin at once, or
+// isLater with the next tick: the first one can end the sessions, whose messages are being read
+// while a key from another computer is taken.
+State_takeLockedKey :: proc(
+	state: ^State,
+	locked: LockedAccountKey,
+	isLater := false,
+) -> LockedKeyTaken {
+	if taken := State_weighLockedKey(state, locked); taken != .Taken {
+		return taken
 	}
 	next := Config_clone(state.config)
 	defer Config_deinit(&next)
 	lockedAt := LockedAccountKey_lockedAt(locked)
-	isAnother := isFromElsewhere && state.config.lockedKey != {}
-	// One that was set here is no news, also when another computer's of the same second came first.
-	next.passphrase_changed_at = isAnother ? lockedAt : 0
 	marksChange := lockedAt == LockedAccountKey_lockedAt(state.config.lockedKey)
 	Config_setLockedKey(&next, locked)
 	if State_keepsProfile(state) {
 		directory := getConfigDir()
 		defer delete(directory)
 		// What config.json says about this copy goes first. If the client ends in between, the
-		// copy comes again. The other way round nobody would tell the user of the passphrase, and
-		// this computer would think that the others have this copy.
-		if (isAnother || marksChange) && !saveConfig(next) {
+		// copy comes again, or still waits for the answer. The other way round this computer would
+		// think that the others have this copy.
+		if marksChange && !saveConfig(next) {
 			return .NotSaved
 		}
 		if !accountFileSave(directory, next) {
@@ -175,14 +179,16 @@ State_takeLockedKey :: proc(
 		}
 	}
 	Config_setLockedKey(&state.config, locked)
-	state.config.passphrase_changed_at = next.passphrase_changed_at
+	Config_tidyOfferedKey(&state.config)
+	// The user has set it, or said that they did: it is no news.
+	state.config.passphrase_changed_at = 0
 	// What was put off was about another passphrase, and whoever set this one knows it.
 	state.config.passphrase_ask_after = 0
 	state.config.passphrase_files_after = 0
 	state.config.passphrase_seek_after = 0
 	state.config.passphrase_try_after = e2eeNowUnix() + ACCOUNT_PASSPHRASE_TRY_SECONDS
 	state.passphrase.retryMS = 0
-	if !isFromElsewhere {
+	if !isLater {
 		State_accountLockTick(state)
 	}
 	State_saveConfig(state)
@@ -315,8 +321,10 @@ State_lockedKeyIsSafe :: proc(state: ^State) -> bool {
 //
 // Each of them tells the others the copy that it has, once it has the account key in no other form
 // (State_retellLockedKey). So nothing is noted here of who was sent what: own_messages.odin knows
-// that. What comes from another computer says two things: a locked key, which is taken if it counts
-// for more, and that this computer has just that one (ConfigLockedKeyDevice.confirmed_at).
+// that. What comes from another computer says two things: a locked key, which the user is asked
+// about if it counts for more (offered_key.odin), and that the other computer has just that one
+// (ConfigLockedKeyDevice.confirmed_at). A computer that waits for the answer tells nothing, so no
+// other one thinks that it has the copy.
 
 // A locked key as another computer of the account sent it. Nothing of it was checked.
 OwnHeardKey :: struct {
@@ -352,9 +360,9 @@ OwnMessages_hearLockedKey :: proc(own: ^OwnMessages, from: OwnItemFrom, data: []
 	}
 }
 
-// Takes the locked keys that came together (OwnMessages_hearLockedKey), the one that counts most
-// first. So a computer that was away while the passphrase was set and changed writes only the last
-// one. Returns which of the messages have to come again, because the disk was full. In the
+// Looks at the locked keys that came together (OwnMessages_hearLockedKey), the one that counts most
+// first. So a computer that was away while the passphrase was set and changed asks only about the
+// last one. Returns which of the messages have to come again, because the disk was full. In the
 // temporary allocator.
 State_takeHeardKeys :: proc(state: ^State) -> (notStored: [dynamic]int) {
 	heardKeys := state.ownMessages.heardKeys
@@ -385,20 +393,29 @@ State_receivedLockedKey :: proc(
 ) -> (
 	isDone: bool,
 ) {
-	switch State_takeLockedKey(state, locked, isFromElsewhere = true) {
+	switch State_weighLockedKey(state, locked) {
 	case .NotSaved:
 		return false
 	case .Refused:
 		fmt.println("[Warning] Another computer of the account sent a locked key that is not one")
 		return true
 	case .Taken:
+		if !State_takesUnasked(state, from, locked) {
+			if !State_offerLockedKey(state, locked) {
+				return false
+			}
+			break
+		}
+		if State_takeLockedKey(state, locked, isLater = true) != .Taken {
+			return false
+		}
 		fmt.println("[Info] The account has a new passphrase, set on another computer")
 	case .NotNew:
 	}
 	lockedAt := LockedAccountKey_lockedAt(locked)
 	if locked != state.config.lockedKey &&
 	   lockedAt == LockedAccountKey_lockedAt(state.config.lockedKey) {
-		// Its copy is from the same second and does not count, so it is told as an older one.
+		// Its copy is from the same second and not the one of here, so it is told as an older one.
 		lockedAt -= 1
 	}
 	if index := Config_lockedKeyDeviceIndex(state.config, from);
@@ -511,7 +528,7 @@ State_finishAccountKeyJob :: proc(
 	problem: string,
 ) {
 	if job.err != .None {
-		return .NotPossible, accountKeyErrorText(job.err, len(job.backupPath) > 0)
+		return .NotPossible, State_accountKeyErrorText(state, job.err, len(job.backupPath) > 0)
 	}
 	if job.newLocked != {} {
 		switch State_takeLockedKey(state, job.newLocked) {

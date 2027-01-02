@@ -93,6 +93,11 @@ DEVICE_REMOVAL_LOCKED_WARNING ::
 DEVICE_REMOVAL_OLDER_WARNING ::
 	"Your account's key is on it too, locked with the passphrase that you had before. Whoever has " +
 	"the computer and knows or finds that one can add it again."
+// It has a later one, which this computer has not taken (offered_key.odin).
+DEVICE_REMOVAL_OTHER_WARNING ::
+	"Your account's key is on it too, locked with a passphrase that this computer does not have. " +
+	"Whoever knows that one can add it again. If that is somebody else, this account is no longer " +
+	"safe: make a new one, and ask an admin to ban this one."
 
 // After a restore. The file can be from an earlier computer than the one that was lost.
 DEVICES_OTHERS_TEXT ::
@@ -114,15 +119,18 @@ State_deviceRemovalWarning :: proc(
 	state: ^State,
 	deviceKey: common.DevicePublicKeyBytes,
 ) -> string {
+	protection := Config_deviceKeyProtection(state.config, deviceKey)
+	if protection == .OtherPassphrase {
+		return DEVICE_REMOVAL_OTHER_WARNING
+	}
 	if state.config.lockedKey == {} {
 		return DEVICE_REMOVAL_WARNING
 	}
-	switch Config_deviceKeyProtection(state.config, deviceKey) {
+	#partial switch protection {
 	case .Protected:
 		return DEVICE_REMOVAL_LOCKED_WARNING
 	case .OlderPassphrase:
 		return DEVICE_REMOVAL_OLDER_WARNING
-	case .Unprotected:
 	}
 	known := State_ownDeviceLists(state)
 	// Without a server nobody has told anything.
@@ -338,9 +346,10 @@ State_deviceIsLockedOut :: proc(state: ^State, deviceKey: common.DevicePublicKey
 			return false
 		}
 	}
+	protection := Config_deviceKeyProtection(state.config, deviceKey)
 	return(
 		state.config.lockedKey != {} &&
-		Config_deviceKeyProtection(state.config, deviceKey) != .Unprotected \
+		(protection == .Protected || protection == .OlderPassphrase) \
 	)
 }
 
@@ -451,9 +460,12 @@ State_tellContacts :: proc(state: ^State) {
 // What is next after a computer was lost, by itself: what it did, or a passphrase for an account
 // that has none, or the list, which has a notice about both.
 State_devicesAfterLost :: proc(state: ^State) {
+	_, offeredKey := Config_offeredKey(state.config)
 	switch {
 	case State_hasLostToShow(state):
 		State_devicesShowPage(state, .Lost)
+	case offeredKey == .Refused:
+		State_showNotMine(state)
 	case State_passphraseIsDue(state):
 		State_askNewPassphrase(state)
 	case:
@@ -464,8 +476,10 @@ State_devicesAfterLost :: proc(state: ^State) {
 // Whether the notice about a passphrase stays until there is one (section 4.2): a computer of the
 // account was lost, and the next one shall not be worth as much.
 State_passphraseIsDue :: proc(state: ^State) -> bool {
+	_, answer := Config_offeredKey(state.config)
 	return(
 		len(state.config.lost_devices) > 0 &&
+		answer != .Refused && // They are to make a new account
 		!Config_hasPassphrase(state.config) &&
 		len(State_newPassphraseRefusal(state)) == 0 \
 	)

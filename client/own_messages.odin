@@ -593,7 +593,10 @@ State_lacksLockedKey :: proc(state: ^State) -> bool {
 	account := common.DevicePublicKeyBytes(known.accountKey)
 	isReplaced := common.KnownDeviceLists_currentDevice(known, account) != account
 	isLocked := Config_isLocked(state.config)
-	if state.config.lockedKey != {} || !(isLocked || isReplaced) {
+	// The one that waits for the user's answer, or was refused, is what the others have.
+	_, answer := Config_offeredKey(state.config)
+	isOffered := answer != .None && !isLocked
+	if state.config.lockedKey != {} || isOffered || !(isLocked || isReplaced) {
 		own.askForKeyMS = 0
 		return false
 	}

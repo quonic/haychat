@@ -2404,6 +2404,9 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"device-passphrase", 0, 0, .Required, "device-passphrase PASSPHRASE",
 		"the account's passphrase for the next command that needs it; it is never printed",
 		headlessCommandDevicePassphrase},
+	{"device-offered", 1, 0, .None, "device-offered yes|no",
+		"answers whether it was the user who set the passphrase that another computer of the " +
+		"account has (device-status offered); yes takes it", headlessCommandDeviceOffered},
 	{"settings-export", 1, 0, .None, "settings-export PATH",
 		"writes a settings file: voice, video and server settings, with no key in it",
 		headlessCommandSettingsExport},

@@ -7,10 +7,11 @@ import "ui"
 // The pages of Settings → Devices about the account's passphrase (#86 MD6), and its part of the
 // list. What they say and do is in passphrase_window.odin.
 //
-// Widget IDs, for the UI script: passphrase-protect, passphrase-try and passphrase-files in the
-// list; passphrase-current, passphrase-new, passphrase-repeat, passphrase-other-words,
-// passphrase-own, passphrase-forgotten, passphrase-choose, passphrase-confirm and
-// passphrase-cancel on the pages; passphrase-files-deleted and passphrase-files-back.
+// Widget IDs, for the UI script: passphrase-protect, passphrase-try, passphrase-files and
+// passphrase-not-mine (view_offered_key.odin) in the list; passphrase-current, passphrase-new,
+// passphrase-repeat, passphrase-other-words, passphrase-own, passphrase-forgotten,
+// passphrase-choose, passphrase-confirm and passphrase-cancel on the pages;
+// passphrase-files-deleted and passphrase-files-back.
 
 ACCOUNT_PASSPHRASE_INTRO ::
 	"Your account is a key that is on each of your computers. Without a passphrase, whoever " +
@@ -21,7 +22,8 @@ ACCOUNT_PASSPHRASE_OWN_NOTE ::
 	"At least 12 characters. Whoever steals one of your computers can try passphrases for years. " +
 	"Five random words hold, a name with a year does not."
 ACCOUNT_PASSPHRASE_CHANGE_NOTE ::
-	"Your other computers get the new one when they are started. On a computer that was stolen " +
+	"Your other computers ask you once whether it was you, and then use the new one. On a computer " +
+	"that was stolen " +
 	"before, and in older key backups, the old passphrase goes on opening your account."
 ACCOUNT_PASSPHRASE_FORGOTTEN_NOTE ::
 	"Nobody can reset it. But a key backup that you made with another passphrase still opens your " +
@@ -65,6 +67,7 @@ PassphraseListAction :: enum u8 {
 	Protect,
 	Try,
 	Files,
+	NotMine,
 }
 
 viewPassphraseSection :: proc(
@@ -95,6 +98,9 @@ viewPassphraseSection :: proc(
 	}
 	serverSettingsWrapped(ctx, column, note, color)
 	_ = ui.cutTop(column, labelGap * 2)
+	if viewOfferedKeyNote(state, ctx, column) {
+		action = .NotMine
+	}
 	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
 	protectID := ui.idOf("passphrase-protect")
 	if !hasPassphrase {
