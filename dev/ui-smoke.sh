@@ -132,6 +132,12 @@ set -euo pipefail
 #      no camera is ever opened. After her window has closed, one of the smallest size shows bob's
 #      camera in the picture-in-picture over a direct conversation, a menu over that, hides it and
 #      goes back to the call by it.
+#      The sound of a shared screen (#226), from test sources only: bob's screen gets a tone, whose
+#      sign alice turns off (his sound_bitrate pauses) and on. She shares a pattern screen: the
+#      first click on Sound asks, Share sound sends it, and bob lists it. With her next screen it
+#      comes along, and a note says so; Turn off ends it. A source that cannot be opened and the
+#      admin's switch each say why there is no sound. The smallest window has the button, the note
+#      and the sign, too.
 #  17. settings file (#68): at the end of Settings → General alice writes a settings file
 #      (`save-path`), which must hold no key, and imports another (`attach-file`) through its
 #      confirmation: one change, and a server that is not added while its box is empty.
@@ -375,6 +381,13 @@ carol_reason="ui smoke unwanted $run_tag"
 # Step 16's streams-per-room limit: the server's, and the one alice saves for a moment.
 video_limit_original=""
 video_limit=""
+# What the window says about the sound of a shared screen (client/sound_ui.odin).
+sound_shares_text="Everybody who watches your screen hears everything this computer plays, also \
+notifications and other calls. Only the voices from HayChat are left out."
+sound_ended_text="HayChat does not get the sound of this computer any more, so nobody hears it \
+now. Click Sound to try again."
+sound_missing_text="Your screen is shared without sound. Sharing sound is turned off on this \
+server. An admin can turn it on."
 # Step 17's settings files: the one alice exports, and the one she imports.
 settings_export="$work_dir/alice-settings.json"
 settings_import="$work_dir/other-settings.json"
@@ -1286,6 +1299,80 @@ wait-gone "Waiting for video" 30000
 screenshot $screenshot_dir/71-video-screen.bmp
 key Escape
 wait-gone "Click or press Esc for the grid" 5000
+# The sound of bob's screen (#226): the sign on its tile, which turns it off and on, and its volume.
+wait-id 30000 video-sound 1 1 $user_bob
+hover-id video-sound 1 1 $user_bob
+# A script does not see a tooltip: the picture has it.
+wait 800
+screenshot $screenshot_dir/71a-sound-heard.bmp
+# Not before bob has heard that somebody listens.
+wait 1500
+click-id video-sound 1 1 $user_bob
+wait-text "🔇 sound off" 5000
+# The click was the sign's, not the tile's.
+wait-gone "Click or press Esc for the grid" 5000
+screenshot $screenshot_dir/71b-sound-off.bmp
+click-id video-sound 1 1 $user_bob
+wait-gone "🔇 sound off" 5000
+right-click-id video-tile 1 1 $user_bob 1
+wait-text "Screen volume: 100 %" 5000
+screenshot $screenshot_dir/71c-sound-menu.bmp
+key Escape
+wait-gone "Screen volume: 100 %" 5000
+# Her own screen: what the menu of Screen offers, and the question before the first time.
+video-source screen pattern:1280x720@5
+sound-source tone:440
+right-click-id voice-screen
+wait-text "Share sound" 5000
+screenshot $screenshot_dir/71d-sound-screen-menu.bmp
+key Escape
+wait-gone "Share sound" 5000
+click-id voice-screen
+wait-text "Sharing" 30000
+hover-id voice-screen-sound
+wait 800
+screenshot $screenshot_dir/71e-sound-button.bmp
+click-id voice-screen-sound
+wait-text "$sound_shares_text" 5000
+screenshot $screenshot_dir/71f-sound-question.bmp
+click-id voice-sound-cancel
+wait-gone "$sound_shares_text" 5000
+click-id voice-screen-sound
+click-id voice-sound-share
+wait-text "Sound on" 30000
+wait-id 10000 video-sound 1 1 $user_alice_for_dave
+screenshot $screenshot_dir/71g-sound-on.bmp
+# The next screen has the sound again, and says so.
+click-id voice-screen
+wait-gone "Sound on" 5000
+click-id voice-screen
+wait-text "The sound of this computer is shared too." 30000
+screenshot $screenshot_dir/71h-sound-came-along.bmp
+click-id voice-sound-off
+wait-gone "The sound of this computer is shared too." 5000
+# A source that is not there, as when the computer's sound ends by itself.
+sound-source file:$work_dir/no-such-sound.f32
+click-id voice-screen-sound
+wait-text "$sound_ended_text" 15000
+screenshot $screenshot_dir/71i-sound-ended.bmp
+sound-source tone:440
+click-id voice-screen-sound
+wait-text "Sound on" 30000
+screenshot $screenshot_dir/71j-sound-again.bmp
+# An admin's other session turns sound off for the server now. The screens go on.
+wait-text "Sharing sound is turned off on this server" 30000
+hover-id voice-screen-sound
+wait 800
+screenshot $screenshot_dir/71k-sound-server-off.bmp
+click-id voice-screen
+wait-gone "Sharing" 5000
+click-id voice-screen
+wait-text "$sound_missing_text" 30000
+screenshot $screenshot_dir/71l-sound-missing.bmp
+click-id voice-screen
+wait-gone "Sharing" 5000
+# Time for the shell to turn it on again.
+wait-id 30000 video-sound 1 1 $user_bob
 # Settings → Video while her camera is on shows its self view.
 click-id rail-settings
 click-id settings-tab 2
@@ -1918,7 +2005,8 @@ screenshot $screenshot_dir/87i-lost-passphrase.bmp
 quit
 EOF
 
-# The smallest window (step 16): bob's camera over his conversation with alice.
+# The smallest window (step 16): bob's camera over his conversation with alice, and the sound of her
+# screen and of his.
 small_script="$work_dir/small.uis"
 cat >"$small_script" <<EOF
 # Generated by dev/ui-smoke.sh for run $run_tag.
@@ -1951,6 +2039,29 @@ click-id dm-conversation 1 $user_bob
 click-id video-pip-close
 wait 500
 screenshot $screenshot_dir/81d-video-pip-small-closed.bmp
+video-source screen pattern:640x360@5
+sound-source tone:440
+click-id voice-screen
+wait-text "The sound of this computer is shared too." 30000
+screenshot $screenshot_dir/81e-sound-small.bmp
+click-id voice-screen
+wait-gone "The sound of this computer is shared too." 10000
+# The rooms are above his conversation again.
+scroll-until "# general" 180 200 -1 20000
+click "# general"
+wait-id 60000 video-watch 1 1 $user_bob 1
+click-id video-watch 1 1 $user_bob 1
+wait-id 30000 video-sound 1 1 $user_bob
+wait-gone "Waiting for video" 30000
+screenshot $screenshot_dir/81f-sound-small-stage.bmp
+click-id dm-conversation 1 $user_bob
+wait-id 10000 video-pip-stream 1 1 $user_bob 1
+wait-id 5000 video-sound 1 1 $user_bob
+wait 1000
+screenshot $screenshot_dir/81g-sound-pip.bmp
+click-id video-sound 1 1 $user_bob
+wait 500
+screenshot $screenshot_dir/81h-sound-pip-off.bmp
 click-id voice-leave
 quit
 EOF
@@ -2328,6 +2439,36 @@ expect_ok bob video-start camera
 wait_for_shot 69-video-grid-again.bmp
 expect_ok bob video-source screen pattern:1280x720@5
 expect_ok bob video-start screen
+
+echo "==> [ui] the sound of the screens (#226), from test sources"
+wait_for_shot 71-video-screen.bmp
+expect_ok bob sound-source tone:440
+expect_ok bob sound-start
+# bob_sound PAUSED: the server tells him that somebody, or nobody, listens.
+bob_sound() {
+	wait_for_match bob \
+		"^\\{\"event\":\"video_bitrate\",.*\"kind\":\"sound\",.*\"paused\":$1\\}$" "$sound_start" ||
+		fail "[sound] bob's sound was not paused=$1"
+}
+sound_start=$video_start
+echo "    bob< $(bob_sound false)"
+wait_for_shot 71a-sound-heard.bmp
+sound_start=$(wc -l <"$work_dir/bob.out")
+echo "    bob< $(bob_sound true)"
+wait_for_shot 71g-sound-on.bmp
+alice_sound="^\\{\"event\":\"video_streams\",.*\"userID\":$user_alice,[^}]*\"kind\":\"sound\""
+sound_line=$(wait_for_match bob "$alice_sound" "$sound_start") ||
+	fail "[sound] bob never heard that alice shares sound"
+echo "    bob< $sound_line"
+wait_for_shot 71j-sound-again.bmp
+expect_ok alice-watch video-settings sound=off
+wait_for_shot 71l-sound-missing.bmp
+sound_start=$(wc -l <"$work_dir/bob.out")
+expect_ok alice-watch video-settings sound=on
+wait_for_match bob '^\{"event":"video_settings",.*"screenSoundEnabled":true' "$sound_start" \
+	>/dev/null || fail "[sound] bob never heard that sound is on again"
+expect_ok bob sound-start
+
 wait_for_shot 73-admin-video.bmp
 limit_pattern="^\\{\"event\":\"video_settings\",\"serverID\":1,.*"
 limit_pattern+="\"maxStreamsPerRoom\":$video_limit,"

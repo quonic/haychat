@@ -554,7 +554,9 @@ buildServerVoiceUserRows :: proc(
 	}
 	// Stored settings for users this client cannot see right now, so they can be reset.
 	for entry in server.user_voice {
-		listed := entry.user_id == selfUserID
+		// One that is only about their shared screens has nothing to show here.
+		volume, muted := serverUserVoiceVolume(entry), entry.muted
+		listed := entry.user_id == selfUserID || (volume == 1 && !muted)
 		for row in rows {
 			listed ||= row.userID == entry.user_id
 		}
@@ -566,8 +568,8 @@ buildServerVoiceUserRows :: proc(
 			ServerVoiceUserRow {
 				userID = entry.user_id,
 				label = userLabel("", entry.user_id, allocator),
-				volume = serverUserVoiceVolume(entry),
-				muted = entry.muted,
+				volume = volume,
+				muted = muted,
 			},
 		)
 	}

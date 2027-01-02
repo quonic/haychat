@@ -12,7 +12,7 @@ import "ui"
 // entries and their enabled state are testable without a window, and a target that no longer
 // exists (a deleted room, a removed server, a message that left the cache) closes the menu.
 // view_context_menu.odin draws it in a ui overlay and calls State_runContextMenuAction for the
-// chosen entry (State_setContextMenuVolume for the voice participant's volume slider). The
+// chosen entry (State_setContextMenuVolume for the sliders of a voice and of a screen's sound). The
 // menus offer only actions the client already has. Entries that manage something are shown to
 // whoever holds the permission for them: Edit room… and Delete room… on channels, and Rename…,
 // Make admin / Remove admin, Kick… and Ban… / Unban on accounts (AdminActor_may in
@@ -86,6 +86,12 @@ VideoTileMenuTarget :: struct {
 	kind:     common.VideoStreamKind,
 }
 
+// The voice bar's Screen button (#226), while this client is in the voice of that room.
+ShareScreenMenuTarget :: struct {
+	serverID: int,
+	roomID:   int,
+}
+
 ContextMenuTarget :: union {
 	ChannelMenuTarget,
 	ConversationMenuTarget,
@@ -97,6 +103,7 @@ ContextMenuTarget :: union {
 	TextFieldMenuTarget,
 	AttachmentMenuTarget,
 	VideoTileMenuTarget,
+	ShareScreenMenuTarget,
 }
 
 ContextMenuState :: struct {
@@ -240,6 +247,12 @@ ContextMenuAction :: enum u8 {
 	MessageSigner,
 	// Protocol 58 (#230): a video tile's Stop video…, for whoever may kick that person.
 	AdminStopVideo,
+	// The sound of a shared screen (#226): somebody else's, here only, and the own one.
+	MuteScreenForMe,
+	UnmuteScreenForMe,
+	ScreenVolume,
+	ShareSound,
+	ShareSoundNote,
 }
 
 // Item keys of the Invite to room… list: this plus the room ID, above every action's value.
@@ -251,9 +264,14 @@ ContextMenuEntry :: struct {
 	enabled:         bool,
 	danger:          bool,
 	separatorBefore: bool,
-	// A slider row instead of an item (Volume): value is the current linear volume.
+	// A slider row instead of an item (Volume, ScreenVolume): value is the current linear volume.
 	slider:          bool,
 	value:           f32,
+	// An item with a box (ShareSound).
+	checkbox:        bool,
+	checked:         bool,
+	// Text about the entry above (ShareSoundNote).
+	note:            bool,
 	// InviteToRoomPick: the room.
 	roomID:          int,
 }
@@ -430,28 +448,13 @@ buildContextMenu :: proc(
 			ContextMenuEntry{action = .CopyName, label = "Copy name", enabled = true},
 		)
 		contextMenuAppendInviteEntry(state, &entries, target.serverID, target.userID)
-		// Volume and Mute for me (issue 47) are local: only this client plays them differently.
 		if target.userID != selfUserID {
-			volume, muted := State_userVoice(state, target.serverID, target.userID)
-			append(
+			contextMenuAppendSoundEntries(
+				state,
 				&entries,
-				ContextMenuEntry {
-					action = muted ? .UnmuteForMe : .MuteForMe,
-					label = muted ? "Unmute for me" : "Mute for me",
-					enabled = true,
-					separatorBefore = true,
-				},
-				ContextMenuEntry {
-					action = .Volume,
-					label = fmt.aprintf(
-						"Volume: %d %%",
-						int(volume * 100 + 0.5),
-						allocator = allocator,
-					),
-					enabled = true,
-					slider = true,
-					value = volume,
-				},
+				target.serverID,
+				target.userID,
+				allocator,
 			)
 		}
 		contextMenuAppendAdminEntries(state, &entries, target.serverID, target.userID)
@@ -660,6 +663,31 @@ buildContextMenu :: proc(
 		if !contextMenuAppendVideoTileEntries(state, &entries, target, allocator) {
 			return
 		}
+	case ShareScreenMenuTarget:
+		voice := &state.voice
+		if voice.status != .Joined ||
+		   voice.serverID != target.serverID ||
+		   voice.roomID != target.roomID {
+			return
+		}
+		ticked := State_soundBoxTicked(state)
+		problem := State_soundProblem(state)
+		append(
+			&entries,
+			ContextMenuEntry {
+				action = .ShareSound,
+				label = SOUND_SHARE_LABEL,
+				// A box that is ticked can be cleared, whatever speaks against the sound now.
+				enabled = problem == .None || ticked,
+				checkbox = true,
+				checked = ticked,
+			},
+			ContextMenuEntry {
+				action = .ShareSoundNote,
+				label = problem == .None ? SOUND_SHARES_TEXT : soundProblemText(problem),
+				note = true,
+			},
+		)
 	case TextFieldMenuTarget:
 		if !facts.textFieldDrawn {
 			return
@@ -1308,6 +1336,11 @@ State_runContextMenuAction :: proc(
 				roomID,
 			)
 		}
+	case ShareScreenMenuTarget:
+		if action == .ShareSound {
+			State_soundChoose(state, !State_soundBoxTicked(state))
+			effect.keepOpen = true // the box shows what the click did
+		}
 	case TextFieldMenuTarget:
 		effect.textInputID = target.inputID
 		#partial switch action {
@@ -1375,15 +1408,22 @@ State_runUserMenuAction :: proc(
 		State_setUserVoiceMuted(state, serverID, userID, true)
 	case .UnmuteForMe:
 		State_setUserVoiceMuted(state, serverID, userID, false)
+	case .MuteScreenForMe, .UnmuteScreenForMe:
+		_ = State_soundSetMuted(state, serverID, userID, action == .MuteScreenForMe)
 	case .VerifyEncryption:
 		State_openVerifyDialog(state, serverID, userID)
 	}
 	return
 }
 
-// The voice participant menu's volume slider moved (persist false while it is dragged) or was
+// The slider of action, Volume or ScreenVolume, moved (persist false while it is dragged) or was
 // let go (persist true, which saves the config). The menu stays open.
-State_setContextMenuVolume :: proc(state: ^State, volume: f32, persist: bool) -> bool {
+State_setContextMenuVolume :: proc(
+	state: ^State,
+	action: ContextMenuAction,
+	volume: f32,
+	persist: bool,
+) -> bool {
 	serverID, userID := 0, 0
 	#partial switch target in state.contextMenu.target {
 	case VoiceParticipantMenuTarget:
@@ -1396,12 +1436,66 @@ State_setContextMenuVolume :: proc(state: ^State, volume: f32, persist: bool) ->
 	if userID == State_selfUserID(state, serverID) {
 		return false
 	}
+	if action == .ScreenVolume {
+		return State_soundSetVolume(state, serverID, userID, volume, persist)
+	}
 	return State_setUserVoiceVolume(state, serverID, userID, volume, persist)
+}
+
+// Somebody else's Mute for me and Volume (#47), and below them the same for the sound of their
+// screens where there is or was any (#226). All of it is local: only this client plays them
+// differently.
+@(private = "file")
+contextMenuAppendSoundEntries :: proc(
+	state: ^State,
+	entries: ^[dynamic]ContextMenuEntry,
+	serverID, userID: int,
+	allocator: mem.Allocator,
+) {
+	volumeEntry :: proc(
+		action: ContextMenuAction,
+		title: string,
+		volume: f32,
+		allocator: mem.Allocator,
+	) -> ContextMenuEntry {
+		percent := int(volume * 100 + 0.5)
+		return {
+			action = action,
+			label = fmt.aprintf("%s: %d %%", title, percent, allocator = allocator),
+			enabled = true,
+			slider = true,
+			value = volume,
+		}
+	}
+	volume, muted := State_userVoice(state, serverID, userID)
+	append(
+		entries,
+		ContextMenuEntry {
+			action = muted ? .UnmuteForMe : .MuteForMe,
+			label = muted ? "Unmute for me" : "Mute for me",
+			enabled = true,
+			separatorBefore = true,
+		},
+		volumeEntry(.Volume, "Volume", volume, allocator),
+	)
+	if !State_soundHasMenu(state, serverID, userID) {
+		return
+	}
+	volume, muted = State_soundUser(state, serverID, userID)
+	append(
+		entries,
+		ContextMenuEntry {
+			action = muted ? .UnmuteScreenForMe : .MuteScreenForMe,
+			label = muted ? "Unmute screen for me" : "Mute screen for me",
+			enabled = true,
+		},
+		volumeEntry(.ScreenVolume, "Screen volume", volume, allocator),
+	)
 }
 
 // A call area tile's entries (#208): Focus or Back to grid, Watch or Stop watching for a
 // screen (and for a camera while cameras are not received automatically), then for someone
-// else the voice participant's Mute for me and Volume, and for whoever may kick that person Stop
+// else the voice participant's mutes and volumes, and for whoever may kick that person Stop
 // video… (#230). false when the stream is gone.
 @(private = "file")
 contextMenuAppendVideoTileEntries :: proc(
@@ -1444,26 +1538,12 @@ contextMenuAppendVideoTileEntries :: proc(
 			}
 		}
 		if !tile.isSelf {
-			volume, muted := State_userVoice(state, target.serverID, target.userID)
-			append(
+			contextMenuAppendSoundEntries(
+				state,
 				entries,
-				ContextMenuEntry {
-					action = muted ? .UnmuteForMe : .MuteForMe,
-					label = muted ? "Unmute for me" : "Mute for me",
-					enabled = true,
-					separatorBefore = true,
-				},
-				ContextMenuEntry {
-					action = .Volume,
-					label = fmt.aprintf(
-						"Volume: %d %%",
-						int(volume * 100 + 0.5),
-						allocator = allocator,
-					),
-					enabled = true,
-					slider = true,
-					value = volume,
-				},
+				target.serverID,
+				target.userID,
+				allocator,
 			)
 		}
 	}

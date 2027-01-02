@@ -74,9 +74,11 @@ SettingsFileServer :: struct {
 }
 
 SettingsFileUserVoice :: struct {
-	user_id: int,
-	volume:  Maybe(f32) `json:"volume,omitempty"`,
-	muted:   Maybe(bool) `json:"muted,omitempty"`,
+	user_id:       int,
+	volume:        Maybe(f32) `json:"volume,omitempty"`,
+	muted:         Maybe(bool) `json:"muted,omitempty"`,
+	screen_volume: Maybe(f32) `json:"screen_volume,omitempty"`,
+	screen_muted:  Maybe(bool) `json:"screen_muted,omitempty"`,
 }
 
 // The keys of a file that HayChat does not take.
@@ -133,6 +135,8 @@ SETTINGS_FILE_LEFT_OUT := [?]string {
 	// Protects the user: a file must not switch it off, and one that switched it off here would
 	// say so only among many other lines.
 	"remove_photo_details",
+	// The same: the others would hear what this computer plays (#226).
+	"share_sound",
 	// The same: whether pictures load by themselves, and the rooms where they do although anyone
 	// can post there (#142).
 	"picture_auto_load",
@@ -260,9 +264,11 @@ settingsFileFromConfig :: proc(config: Config) -> (file: SettingsFile) {
 		)
 		for user, userIndex in server.user_voice {
 			entry.user_voice[userIndex] = {
-				user_id = user.user_id,
-				volume  = serverUserVoiceVolume(user),
-				muted   = user.muted,
+				user_id       = user.user_id,
+				volume        = serverUserVoiceVolume(user),
+				muted         = user.muted,
+				screen_volume = serverUserScreenVolume(user),
+				screen_muted  = user.screen_muted,
 			}
 		}
 	}
@@ -534,9 +540,11 @@ settingsFileParse :: proc(
 		voices := make([]SettingsFileUserVoice, len(users), context.temp_allocator)
 		for &user, userIndex in users {
 			voices[userIndex] = {
-				user_id = takeWhole(&reader, &user, "user_id").? or_else 0,
-				volume  = takeNumber(&reader, &user, "volume"),
-				muted   = takeSwitch(&reader, &user, "muted"),
+				user_id       = takeWhole(&reader, &user, "user_id").? or_else 0,
+				volume        = takeNumber(&reader, &user, "volume"),
+				muted         = takeSwitch(&reader, &user, "muted"),
+				screen_volume = takeNumber(&reader, &user, "screen_volume"),
+				screen_muted  = takeSwitch(&reader, &user, "screen_muted"),
 			}
 			noteIgnored(&reader, user)
 		}
@@ -700,6 +708,16 @@ settingsFileCheckServers :: proc(file: SettingsFile) -> (what: string, ok: bool)
 					userIndex,
 					user.user_id,
 					volume,
+				), false
+			}
+			if loud := user.screen_volume.? or_else 1;
+			   serverUserScreenVolume({screen_volume = loud}) != loud {
+				return fmt.tprintf(
+					"servers[%d].user_voice[%d] (user %d, screen volume %v)",
+					index,
+					userIndex,
+					user.user_id,
+					loud,
 				), false
 			}
 			for earlier in server.user_voice[:userIndex] {
@@ -1043,6 +1061,9 @@ settingsFileApplyServer :: proc(
 		Mutes,
 		Unmutes,
 		Volume,
+		ScreenMutes,
+		ScreenUnmutes,
+		ScreenVolume,
 	}
 	people: [Change][dynamic]string
 	for &list in people {
@@ -1058,7 +1079,16 @@ settingsFileApplyServer :: proc(
 		if volume != volumeNow {
 			append(&people[.Volume], person)
 		}
-		if !Server_setUserVoice(server, user.user_id, volume, mute) {
+		loudNow, silentNow := Server_userScreen(server^, user.user_id)
+		loud, silent := user.screen_volume.? or_else loudNow, user.screen_muted.? or_else silentNow
+		if silent != silentNow {
+			append(&people[silent ? .ScreenMutes : .ScreenUnmutes], person)
+		}
+		if loud != loudNow {
+			append(&people[.ScreenVolume], person)
+		}
+		if !Server_setUserVoice(server, user.user_id, volume, mute) ||
+		   !Server_setUserScreen(server, user.user_id, loud, silent) {
 			return fmt.tprintf(
 				"This settings file cannot be imported: on %s, more than %d people would have a " +
 				"volume of their own or be muted.",
@@ -1068,9 +1098,12 @@ settingsFileApplyServer :: proc(
 		}
 	}
 	does := [Change]string {
-		.Mutes   = "mutes",
-		.Unmutes = "unmutes",
-		.Volume  = "changes the volume of",
+		.Mutes         = "mutes",
+		.Unmutes       = "unmutes",
+		.Volume        = "changes the volume of",
+		.ScreenMutes   = "mutes the shared screens of",
+		.ScreenUnmutes = "unmutes the shared screens of",
+		.ScreenVolume  = "changes the volume of the shared screens of",
 	}
 	for list, change in people {
 		if len(list) > 0 {
@@ -1152,6 +1185,8 @@ settingsFileAddServer :: proc(
 		// At most SERVER_USER_VOICE_MAX_ENTRIES of them, so there is room.
 		volume, mute := user.volume.? or_else 1, user.muted.? or_else false
 		_ = Server_setUserVoice(&server, user.user_id, volume, mute)
+		loud, silent := user.screen_volume.? or_else 1, user.screen_muted.? or_else false
+		_ = Server_setUserScreen(&server, user.user_id, loud, silent)
 	}
 	append(&config.servers, server)
 }

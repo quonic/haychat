@@ -77,6 +77,7 @@ KEPT := [?]string {
 	"video_camera_fps",
 	"video_receive_cameras",
 	"video_picture_in_picture",
+	"share_sound",
 	"servers.name",
 	"servers.short_name",
 	"servers.host",

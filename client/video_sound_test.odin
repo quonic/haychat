@@ -5,7 +5,7 @@ import "core:fmt"
 import "core:strings"
 import "core:testing"
 
-// The sound of a shared screen (protocol 61, #226) in a client that cannot play it yet: a listed
+// The sound of a shared screen (protocol 61, #226) in a client that does not play it: a listed
 // stream of sound changes nothing that the user sees and nothing that the server hears.
 
 // The client reads a list with sound in it, and refuses one where kind and codec do not fit.
@@ -109,6 +109,7 @@ testVideoSoundIsNotShown :: proc(t: ^testing.T) {
 		for streams, side in ([2][]common.VideoStreamInfo{testCase.without, testCase.with}) {
 			testVideoUIUseStub()
 			state := testVideoUIState(432, 2)
+			State_soundSetPlayed(&state, false)
 			state.video.nowOverrideMS = 1000
 			testVideoUIStreams(&state, 432, 2, ..streams)
 			views[side] = videoSoundTestView(&state)
@@ -144,8 +145,8 @@ testVideoSoundIsNotShown :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// Sound has no button yet, and does not start without a screen: a slip in a caller must not open a
-// camera for it.
+// Sound has no button while there is no shared screen, and does not start without one: a slip in a
+// caller must not open a camera for it.
 @(test)
 testVideoSoundHasNoButton :: proc(t: ^testing.T) {
 	state := testVideoUIState(433, 2)

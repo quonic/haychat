@@ -185,6 +185,16 @@ hoverHeld :: proc(ctx: ^Context, id: ID, anchor: Rect, delayMS: u64) -> bool {
 	return false
 }
 
+CHECKBOX_SIZE :: 16
+
+// The square of a checkbox, CHECKBOX_SIZE wide. The row around it takes the click.
+checkboxMark :: proc(ctx: ^Context, box: Rect, checked, enabled: bool) {
+	radius := dp(ctx, 3)
+	fillRoundedRect(ctx, box, radius, enabled ? ctx.theme.fgMuted : ctx.theme.border)
+	inner := shrink(box, max(1, dp(ctx, 2)))
+	fillRoundedRect(ctx, inner, radius, checked ? ctx.theme.primary : ctx.theme.elevated)
+}
+
 // Shows text next to anchor after the pointer has rested on it for a moment.
 tooltip :: proc(ctx: ^Context, id: ID, anchor: Rect, text: string) {
 	if hoverHeld(ctx, id, anchor, TOOLTIP_DELAY_MS) {

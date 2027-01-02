@@ -17,7 +17,8 @@ import SDL "vendor:sdl3"
 //
 // A menu can also hold a labelled slider (menuSlider, or a MenuItem with slider set): the label
 // above a track, for a value the caller keeps. Moving it does not close the menu, and Up and
-// Down skip it.
+// Down skip it. An item can have a box before its label (checkbox), for a choice that is on or off,
+// and a menu can hold a note, which wraps and does nothing (menuNote).
 //
 // Each item's widget ID is idOf("menu-item", key), so it is stable however the entries
 // around it change, and its label goes through the automation text hook.
@@ -26,6 +27,7 @@ MENU_MIN_WIDTH :: 180
 MENU_ITEM_HEIGHT :: 28
 MENU_SEPARATOR_HEIGHT :: 9
 MENU_SLIDER_HEIGHT :: 48
+MENU_NOTE_WIDTH :: 280
 MENU_PADDING :: 4 // Between the border and the items
 MENU_MAX_ITEMS :: 32
 
@@ -41,6 +43,11 @@ MenuItem :: struct {
 	low:       f32,
 	high:      f32,
 	step:      f32,
+	// A box before the label, ticked while checked.
+	checkbox:  bool,
+	checked:   bool,
+	// Wrapped text (menuNote) instead of an item.
+	note:      bool,
 }
 
 MenuResult :: struct {
@@ -76,8 +83,14 @@ menuSize :: proc(ctx: ^Context, items: []MenuItem) -> Vec2 {
 			height += dp(ctx, MENU_SEPARATOR_HEIGHT)
 			continue
 		}
+		if item.note {
+			height += menuNoteHeight(ctx, item.label)
+			labelW = max(labelW, dp(ctx, MENU_NOTE_WIDTH))
+			continue
+		}
 		height += dp(ctx, item.slider ? MENU_SLIDER_HEIGHT : MENU_ITEM_HEIGHT)
-		labelW = max(labelW, textSize(textGet(ctx, 0, .Regular, item.label)).x)
+		boxW := item.checkbox ? menuCheckboxWidth(ctx) : 0
+		labelW = max(labelW, boxW + textSize(textGet(ctx, 0, .Regular, item.label)).x)
 	}
 	width := labelW + dp(ctx, ctx.theme.padding * 2 + MENU_PADDING * 2 + 8)
 	return Vec2{max(width, dp(ctx, MENU_MIN_WIDTH)), height}
@@ -145,6 +158,8 @@ menuItem :: proc(
 	text: string,
 	enabled := true,
 	danger := false,
+	checkbox := false,
+	checked := false,
 ) -> bool {
 	menu := &ctx.menu
 	index := menu.count
@@ -172,7 +187,13 @@ menuItem :: proc(
 	if !enabled {
 		color = ctx.theme.fgMuted
 	}
-	label(ctx, shrinkXY(r, dp(ctx, ctx.theme.padding), 0), text, color)
+	content := shrinkXY(r, dp(ctx, ctx.theme.padding), 0)
+	if checkbox {
+		box := cutLeft(&content, menuCheckboxWidth(ctx))
+		size := dp(ctx, CHECKBOX_SIZE)
+		checkboxMark(ctx, {box.x, box.y + (box.h - size) / 2, size, size}, checked, enabled)
+	}
+	label(ctx, content, text, color)
 
 	activated := enabled && (it.clicked || (menu.enter && menu.hot == index))
 	if activated {
@@ -205,6 +226,28 @@ menuSlider :: proc(
 	trackH := dp(ctx, SLIDER_KNOB_SIZE + 4)
 	track := Rect{content.x, content.y + (content.h - trackH) / 2, content.w, trackH}
 	return slider(ctx, idOf("menu-slider", key), track, value, low, high, step)
+}
+
+// What a box before a label takes of the row.
+@(private = "file")
+menuCheckboxWidth :: proc(ctx: ^Context) -> f32 {
+	return dp(ctx, CHECKBOX_SIZE + 8)
+}
+
+@(private = "file")
+menuNoteHeight :: proc(ctx: ^Context, text: string) -> f32 {
+	return wrappedTextHeight(ctx, text, dp(ctx, MENU_NOTE_WIDTH)) + dp(ctx, 8)
+}
+
+// Draws text about the item above it, MENU_NOTE_WIDTH wide. It is no item: Up and Down do not know
+// it, and a click on it does nothing.
+menuNote :: proc(ctx: ^Context, text: string) {
+	menu := &ctx.menu
+	height := menuNoteHeight(ctx, text)
+	inset := dp(ctx, MENU_PADDING) + dp(ctx, ctx.theme.padding)
+	r := Rect{menu.rect.x + inset, menu.y, dp(ctx, MENU_NOTE_WIDTH), height - dp(ctx, 8)}
+	menu.y += height
+	wrappedLabel(ctx, r, text, ctx.theme.fgMuted)
 }
 
 menuSeparator :: proc(ctx: ^Context) {
@@ -271,6 +314,8 @@ menu :: proc(ctx: ^Context, id: ID, anchor: Vec2, items: []MenuItem) -> (result:
 	for item, index in items {
 		if item.separator {
 			menuSeparator(ctx)
+		} else if item.note {
+			menuNote(ctx, item.label)
 		} else if item.slider {
 			moved := menuSlider(
 				ctx,
@@ -285,7 +330,15 @@ menu :: proc(ctx: ^Context, id: ID, anchor: Vec2, items: []MenuItem) -> (result:
 				result.sliderIndex = index
 				result.slider = moved
 			}
-		} else if menuItem(ctx, item.key, item.label, item.enabled, item.danger) {
+		} else if menuItem(
+			ctx,
+			item.key,
+			item.label,
+			item.enabled,
+			item.danger,
+			item.checkbox,
+			item.checked,
+		) {
 			result.clicked = index
 		}
 	}

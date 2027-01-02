@@ -209,21 +209,34 @@ soundProblemText :: proc(problem: SoundProblem) -> string {
 	case .NoScreen:
 		return "Share your screen first."
 	case .ServerOff:
-		return "The server does not allow sharing sound."
+		return "Sharing sound is turned off on this server. An admin can turn it on."
 	case .NoPermission:
 		return VIDEO_NO_SCREEN_PERMISSION_MESSAGE
 	case .NoCapture:
 		return "HayChat cannot share the sound of this computer yet."
 	case .NeedsPipeWire:
-		return "Sharing sound needs PipeWire."
+		return(
+			"Sharing sound does not work on this computer. It needs PipeWire, the sound system " +
+			"of newer Linux versions." \
+		)
 	case .NeedsNewerWindows:
-		return "Sharing sound needs Windows 10 version 22H2 or Windows 11."
+		return(
+			"Sharing sound does not work on this computer. It needs Windows 11, or Windows 10 " +
+			"with the update 22H2." \
+		)
 	case .OtherHayChat:
-		return "Close the other HayChat to share sound."
+		return(
+			"HayChat is open twice on this computer. Close the other one to share sound." \
+		)
 	case .NoOpus:
-		return "HayChat's sound library is missing."
+		return(
+			"HayChat cannot share sound, because a part of it is missing: the library Opus." \
+		)
 	case .CaptureEnded:
-		return "The sound of this computer could not be read any more."
+		return(
+			"HayChat does not get the sound of this computer any more, so nobody hears it now. " +
+			"Click Sound to try again." \
+		)
 	}
 	return ""
 }

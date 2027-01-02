@@ -12,8 +12,10 @@ package client
 //   State_soundSetVolume, State_soundSetMuted, State_soundUser
 //   State_soundSetPlayed     the switch for all of the listener's part
 //
-// Nothing of it is heard before State_soundSetPlayed: this client then asks for no sound and plays
-// none. From then on, watching a screen brings its sound (S10), also while the picture is Paused.
+// What the user is shown and clicks for it is in sound_ui.odin.
+//
+// State_initFromConfig calls State_soundSetPlayed; a state without that asks for no sound and plays
+// none. With it, watching a screen brings its sound (S10), also while the picture is Paused.
 // Deafening, muting it, Stop watching and leaving voice end the forwarding itself (S11), not only
 // the playing.
 //
@@ -24,15 +26,6 @@ package client
 import "../common"
 import "core:strings"
 import "core:time"
-
-// What a user hears of one other user's shared screens, on one server.
-SoundUser :: struct {
-	serverID: int,
-	userID:   int,
-	// Linear, up to VOICE_SPEAKER_GAIN_MAX.
-	volume:   f32,
-	muted:    bool,
-}
 
 // One sound in the joined room, and what the server has of this client's wish for it.
 SoundSubscription :: struct {
@@ -47,15 +40,12 @@ ClientSoundState :: struct {
 	// This client plays others' sounds (State_soundSetPlayed).
 	played:        bool,
 	subscriptions: [dynamic]SoundSubscription,
-	// Those that are not as at first: volume 1, not muted.
-	users:         [dynamic]SoundUser,
 	// The harness's sound-sink (owned); empty for none.
 	sinkPath:      string,
 }
 
 ClientSoundState_deinit :: proc(sound: ^ClientSoundState) {
 	delete(sound.subscriptions)
-	delete(sound.users)
 	delete(sound.sinkPath)
 	sound^ = {}
 }
@@ -84,7 +74,6 @@ State_soundCanStart :: proc(state: ^State) -> SoundProblem {
 }
 
 // Whether this client shares its screen, or is about to.
-@(private = "file")
 State_soundHasScreen :: proc(state: ^State) -> bool {
 	screen := &state.video.local[.Screen]
 	return screen.status != .Off || screen.wanted
@@ -262,10 +251,7 @@ SoundHearing :: enum u8 {
 soundHearingNote :: proc(hearing: SoundHearing) -> string {
 	#partial switch hearing {
 	case .TooMany:
-		return(
-			"You already hear the sound of 4 screens. " +
-			"Stop watching one of them to hear this one." \
-		)
+		return "You already hear 4 screens. Stop watching one of them to hear this one too."
 	}
 	return ""
 }
@@ -302,46 +288,53 @@ State_soundWish :: proc(state: ^State, serverID, roomID, userID: int) -> SoundHe
 	return state.voice.deafened ? .Deafened : .Heard
 }
 
-// How loud userID's shared sound is here (1: as it is sent), and whether the user muted it.
+// How loud userID's shared sound is here (1: as it is sent), and whether the user muted it. Kept in
+// the server's config entry, beside the same for the voice (user_voice.odin).
 State_soundUser :: proc(state: ^State, serverID, userID: int) -> (volume: f32, muted: bool) {
-	for user in state.video.sound.users {
-		if user.serverID == serverID && user.userID == userID {
-			return user.volume, user.muted
-		}
+	server, ok := State_serverConfig(state, serverID)
+	if !ok {
+		return 1, false
 	}
-	return 1, false
+	return Server_userScreen(server^, userID)
 }
 
-State_soundSetVolume :: proc(state: ^State, serverID, userID: int, volume: f32) {
+// persist is false while a slider is dragged, as for State_setUserVoiceVolume.
+State_soundSetVolume :: proc(
+	state: ^State,
+	serverID, userID: int,
+	volume: f32,
+	persist := true,
+) -> bool {
 	_, muted := State_soundUser(state, serverID, userID)
-	State_soundSetUser(state, serverID, userID, volume, muted)
+	return State_soundSetUser(state, serverID, userID, volume, muted, persist)
 }
 
-State_soundSetMuted :: proc(state: ^State, serverID, userID: int, muted: bool) {
+State_soundSetMuted :: proc(state: ^State, serverID, userID: int, muted: bool) -> bool {
 	volume, _ := State_soundUser(state, serverID, userID)
-	State_soundSetUser(state, serverID, userID, volume, muted)
+	return State_soundSetUser(state, serverID, userID, volume, muted)
 }
 
-// Takes effect at once, for a sound that plays too.
+// Takes effect at once, for a sound that plays too. false when nothing was stored: an unknown
+// server, an invalid user ID, or SERVER_USER_VOICE_MAX_ENTRIES others have something of their own.
+@(private = "file")
 State_soundSetUser :: proc(
 	state: ^State,
 	serverID, userID: int,
 	volume: f32,
 	muted: bool,
-) {
-	users := &state.video.sound.users
-	for user, index in users {
-		if user.serverID == serverID && user.userID == userID {
-			unordered_remove(users, index)
-			break
-		}
+	persist := true,
+) -> bool {
+	server, ok := State_serverConfig(state, serverID)
+	if !ok || !Server_setUserScreen(server, userID, volume, muted) {
+		return false
 	}
-	volume := clamp(volume, 0, VOICE_SPEAKER_GAIN_MAX)
-	if volume != 1 || muted {
-		append(users, SoundUser{serverID, userID, volume, muted})
+	if persist {
+		State_saveConfig(state)
 	}
 	State_soundSync(state)
+	return true
 }
+#assert(SERVER_USER_VOICE_VOLUME_MAX == VOICE_SPEAKER_GAIN_MAX)
 
 // Brings what is listened to, and what the server is asked for, in line with the room's list, the
 // watched screens, the mutes and deafening. Whatever changes one of them calls it, and each tick

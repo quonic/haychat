@@ -171,6 +171,8 @@ UIScriptCommandKind :: enum u8 {
 	// video-source (pattern sources, so no real camera or screen is used), and a wait for a
 	// widget (a stream's tile) to be drawn.
 	VideoSource,
+	// #226: the same for the sound of a shared screen. Never the computer's own.
+	SoundSource,
 	WaitID,
 	// #136: keeps the server's answers to key fetches back, so that a direct conversation
 	// stays at "Setting up encryption…" for as long as the script needs.
@@ -208,6 +210,7 @@ UI_SCRIPT_COMMAND_NAMES := [UIScriptCommandKind]string {
 	.HoverAt      = "hover",
 	.HoverID      = "hover-id",
 	.VideoSource  = "video-source",
+	.SoundSource  = "sound-source",
 	.WaitID       = "wait-id",
 	.HoldKeys     = "hold-keys",
 	.ClickNow     = "click-now",
@@ -578,6 +581,18 @@ uiScriptParseLine :: proc(
 			return {}, false, "usage: video-source camera|screen SPEC (see the harness's specs)"
 		}
 		text = args[1].text
+	case "sound-source":
+		command.kind = .SoundSource
+		ok = len(args) == 1 && len(args[0].text) > 0
+		if ok {
+			spec: SoundSourceSpec
+			spec, ok = soundParseSourceSpec(args[0].text)
+			ok &&= spec.kind != .System
+		}
+		if !ok {
+			return {}, false, "usage: sound-source tone:HZ[:HZ][:AMP]|file:PATH|none"
+		}
+		text = args[0].text
 	case "hold-keys":
 		command.kind = .HoldKeys
 		ok = len(args) == 1 && (args[0].text == "on" || args[0].text == "off")
@@ -795,8 +810,8 @@ UIScriptRunner :: struct {
 	pendingDrop:      cstring,
 	// Where attach-file and save-path answer the file dialogs (set by runApp; borrowed).
 	dialogs:          ^FileDialogQueue,
-	// The window's state during a step, for video-source and hold-keys (UIScriptRunner_step's;
-	// borrowed).
+	// The window's state during a step, for video-source, sound-source and hold-keys
+	// (UIScriptRunner_step's; borrowed).
 	state:            ^State,
 	failed:           int,
 	skipped:          int,
@@ -862,7 +877,7 @@ uiScriptResult :: proc(command: ^UIScriptCommand, hideTyped: bool) -> UIScriptRe
 		result.text = hideTyped ? UI_SCRIPT_HIDDEN_TEXT : command.text
 	case .ClickID, .RightClickID, .HoverID, .WaitID:
 		result.name = command.text
-	case .VideoSource, .HoldKeys, .ClockHold, .ClockRun:
+	case .VideoSource, .SoundSource, .HoldKeys, .ClockHold, .ClockRun:
 		result.text = command.text
 	case .ClockAdvance:
 		result.text = command.text
@@ -1359,6 +1374,16 @@ UIScriptRunner_step :: proc(
 		}
 		if !State_videoSetSourceSpec(runner.state, command.videoKind, command.text) {
 			uiScriptFail(runner, result, "the video source spec does not parse")
+			return
+		}
+		uiScriptAdvance(runner, result)
+	case .SoundSource:
+		if runner.state == nil {
+			uiScriptFail(runner, result, "the window has no state")
+			return
+		}
+		if !State_soundSetSourceSpec(runner.state, command.text) {
+			uiScriptFail(runner, result, "the sound source spec does not parse")
 			return
 		}
 		uiScriptAdvance(runner, result)

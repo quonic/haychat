@@ -60,6 +60,9 @@ viewContextMenu :: proc(state: ^State, ctx: ^ui.Context) {
 				low = 0,
 				high = SERVER_USER_VOICE_VOLUME_MAX,
 				step = SERVER_SETTINGS_VOLUME_STEP,
+				checkbox = entry.checkbox,
+				checked = entry.checked,
+				note = entry.note,
 			},
 		)
 	}
@@ -67,7 +70,8 @@ viewContextMenu :: proc(state: ^State, ctx: ^ui.Context) {
 	if result.sliderIndex >= 0 {
 		// The volume applies while it is dragged and is saved when it is let go; the menu
 		// stays open either way.
-		State_setContextMenuVolume(state, result.slider.value, result.slider.released)
+		action := view.entries[itemEntries[result.sliderIndex]].action
+		State_setContextMenuVolume(state, action, result.slider.value, result.slider.released)
 		ui.requestFrame(ctx)
 	} else if result.clicked >= 0 {
 		entry := view.entries[itemEntries[result.clicked]]

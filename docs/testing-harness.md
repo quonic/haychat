@@ -676,7 +676,7 @@ it shared again with new `streamSessionId`s. Streams need the video wrapper
 | `video-loss FRACTION [even]` | Drops that share (0 to 1) of the video datagrams this client receives, after they opened: each by chance, or with `even` exactly that share of the original fragments; see [Video Loss Injection](#video-loss-injection). |
 | `sound-source tone:HZ[:HZ][:AMP]\|file:PATH\|system\|none` | What the next `sound-start` shares (protocol 61, #226): a tone for each side (or the same one for both) at amplitude AMP (0.5 by default), or a file of raw F32LE stereo samples at 48 kHz, played once and silent after it. `system` is what the computer plays: **never in a script that runs on a host**, as with `camera`; no system can do it yet, so the start fails with the reason. `none` sends nothing. |
 | `sound-start`, `sound-stop` | Shares that source beside this client's screen, and stops it. The start waits for the screen: without one it is refused ("Share your screen first"), and it ends with it. The answer is `video_bitrate` or `video_rejected` with the kind `sound`. |
-| `sound-sink file:PATH\|null` | Makes this client listen to the sound of every screen that it watches, as `voice-sink` does for voices: into `PATH.USER_ID` for each sharer (raw F32LE, stereo, 48 kHz, with silence between), or only through the steps before that. Without it the client asks for no sound: nothing in the interface does yet. A file or null `voice-sink` hears it too. |
+| `sound-sink file:PATH\|null` | Writes the sound of every screen that this client watches, as `voice-sink` does for voices: into `PATH.USER_ID` for each sharer (raw F32LE, stereo, 48 kHz, with silence between), or with `null` nowhere. Without it the client listens as well, as the window does. A file or null `voice-sink` hears it too. |
 | `sound-volume USER_ID PERCENT`, `sound-mute USER_ID on\|off` | How loud this client plays that user's shared sound (0 to 200), and whether at all. Muted, the server sends none of it. Needs a voice room. |
 | `sound-loss FRACTION` | **`HAYCHAT_TEST_FAULTS` builds only:** loses that share of the sound this client sends, originals and copies each by chance, and the same ones after each such command (`framesLost` and `copiesLost` in `video-stats`). |
 | `sound-announce on\|off` | **Test only:** starts and stops a stream of sound at the server without a source (`client/headless_sound.odin`). `ok` says that the request went out; the answer is as for `sound-start`. |
@@ -817,7 +817,7 @@ refused once, with the minutes left and the reason, at once, after a new voice j
 moderation log has the entry. At the end (protocol 61, #226) A speaks for the sound of its screen
 with `sound-announce` and `sound-send`: a start without a screen and one with sound turned off are
 refused, B gets nothing of it until `sound-ask` and then each of 50 frames once although A sent them
-twice, B's client, which has no `sound-sink`, never lists it, and it ends with its setting (the screen stays) and with the
+twice, B's client, which does not watch the screen, never lists it, and it ends with its setting (the screen stays) and with the
 screen. The proof restores the server's video settings, also after a failure,
 and takes under three minutes.
 `HAYCHAT_VIDEO_PROOF_ENCRYPTED=0` skips the encrypted stage and `HAYCHAT_VIDEO_PROOF_LOSS` sets
@@ -2317,6 +2317,7 @@ Timeouts default to 5000 ms and may be at most 600000.
 | `drop-file PATH` | Pushes an `SDL_EVENT_DROP_FILE` for PATH, as when a file is dragged onto the window: it goes to the composer on screen. |
 | `hold-keys on\|off` | Keeps the server's answers to encryption key fetches back while on, and applies them in order when turned off, so a direct conversation with someone new stays at "Setting up encryption…" and its messages stay queued (#136). Test only: it changes what the window does with an answer, never what is sent. |
 | `video-source camera\|screen SPEC` | The source the window's next camera or screen start opens, as the harness's `video-source` (for example `pattern:640x360@15`): the voice bar's **Camera** then sends a test pattern and no real camera is opened, and **Screen** skips the monitor picker. Settings → Video's preview uses the camera spec too. See [Video](#video-1). |
+| `sound-source SPEC` | The source of the sound that the window shares with its next start (#226), as the harness's `sound-source` but never `system`: a tone, a file or `none`. Without it the button **Sound** is for the computer's own sound. |
 | `wait-id TIMEOUT_MS NAME [INT...]` | Waits until the widget `ui.idOf(NAME, INT...)` is drawn in view (the timeout comes first, since the IDs are integers), e.g. `wait-id 30000 video-tile 1 1 7 0` for user 7's camera tile. |
 | `quit` | Ends the script and closes the window. Reaching the end of the file does the same. |
 
@@ -2622,6 +2623,14 @@ screen it watches. A tile's right-click menu is `menu-item` with the `ContextMen
 volume slider). The voice bar's toggles are `voice-camera` and `voice-screen` ("Camera", "Camera
 on", "Screen", "Sharing"); on X11 and Windows **Screen** opens a monitor picker
 (`video-monitor INDEX`, `video-monitor-cancel`), which a `video-source screen` spec skips.
+The sound of a shared screen (#226, `client/sound_ui.odin`): `voice-screen-sound` is the voice bar's
+toggle while the window shares a screen ("Sound", "Sound…", "Sound on"); `voice-sound-share` and
+`voice-sound-cancel` answer the question before the first time, and `voice-sound-off` is **Turn off**
+in the note that the sound came along. `right-click-id voice-screen` opens the menu with the box
+**Share sound**, which the monitor picker has as `video-monitor-sound`. `video-sound SERVER ROOM
+USER` is the sign on a screen's tile and in the picture-in-picture; a click turns the sound off
+("🔇 sound off" where there is room) and on. The tile's and the user's menus have `Mute screen for
+me` and the slider `Screen volume: N %`.
 Settings → Video is `settings-tab 2`, and Server settings → Admin → Video's controls are
 `admin-video-camera`, `admin-video-screen`, `admin-video-field SERVER FIELD` (the
 `VideoAdminField` value, 0 Streams per room … 10 Screen frames per second), `admin-video-save`
@@ -2901,6 +2910,14 @@ and bob's newest camera `video_bitrate` must say `"paused":true` and then `"paus
 The screen she watches is in the picture-in-picture meanwhile (#225): it must not pause before she
 closes that, and must then. In Settings the picture is back, and a click on it goes to the call.
 After her window has closed, one of 800x480 shows bob's camera over their direct conversation.
+In between comes the sound of a shared screen (#226), from test sources (`sound-source`): bob's
+screen gets a tone, which alice turns off with the sign on its tile (bob must print a `video_bitrate`
+of his sound with `"paused":true`) and on again. She shares a pattern screen: the first click on
+**Sound** asks, and bob's list must have her sound after **Share sound**. With her next screen it
+comes along with a note, and **Turn off** ends it. A file that does not exist stands for a capture
+that ends by itself. Then another session of hers turns sound off for the server: the button is grey,
+and the next screen says that it has no sound. The smallest window shows the button with the note,
+and the sign on the stage and in the picture-in-picture.
 Step 17 starts with a settings file (#68,
 [Settings Files in the Window](#settings-files-in-the-window)): alice exports hers, which must hold
 no key, and imports another through its confirmation. The change must be in her `config.json` and

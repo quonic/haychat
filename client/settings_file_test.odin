@@ -80,6 +80,8 @@ testFullConfig :: proc() -> (config: Config) {
 	assert(Server_setUserVoice(home, 7, 0.4, false), "expected a volume")
 	assert(Server_setUserVoice(home, 8, 1, true), "expected a mute")
 	assert(Server_setUserVoice(home, 9, 1.75, true), "expected both")
+	assert(Server_setUserScreen(home, 9, 0.5, true), "expected both for the screens")
+	config.share_sound = true
 	return
 }
 
@@ -288,7 +290,8 @@ testSettingsFileLeavesTheRest :: proc(t: ^testing.T) {
 		`"host": "home.example", "port": 12345, "pinned_server_public_key": "%s", ` +
 		`"id": 3, "color": "red", ` +
 		`"user_voice": [{{"user_id": 8, "muted": false}}, {{"user_id": 20, "muted": true}}, ` +
-		`{{"user_id": 7, "volume": 0.5}}]}}]}}`,
+		`{{"user_id": 7, "volume": 0.5}}, {{"user_id": 21, "screen_muted": true}}, ` +
+		`{{"user_id": 9, "screen_muted": false, "screen_volume": 0.75}}]}}]}}`,
 		testHeader,
 		config.servers[0].pinned_server_public_key,
 	)
@@ -301,6 +304,9 @@ testSettingsFileLeavesTheRest :: proc(t: ^testing.T) {
 		`"Home" (home.example): mutes user 20`,
 		`"Home" (home.example): unmutes user 8`,
 		`"Home" (home.example): changes the volume of user 7`,
+		`"Home" (home.example): mutes the shared screens of user 21`,
+		`"Home" (home.example): unmutes the shared screens of user 9`,
+		`"Home" (home.example): changes the volume of the shared screens of user 9`,
 	}
 	testing.expectf(
 		t,
@@ -408,6 +414,11 @@ testSettingsFileRefusals :: proc(t: ^testing.T) {
 		{server + `, "user_voice": [{"muted": true}]}]}`, "user_voice[0] (user 0", false},
 		{server + `, "user_voice": [{"user_id": 1, "volume": 3}]}]}`, "volume 3", false},
 		{server + `, "user_voice": [{"user_id": 1, "muted": 1}]}]}`, "user_voice[0].muted", false},
+		{
+			server + `, "user_voice": [{"user_id": 1, "screen_volume": 3}]}]}`,
+			"screen volume 3",
+			false,
+		},
 		{server + `, "user_voice": [{"user_id": 1}, {"user_id": 1}]}]}`, "user 1 of", false},
 	}
 	for entry in cases {

@@ -756,7 +756,7 @@ testVoiceParticipantMenuMutesAndSetsTheVolume :: proc(t: ^testing.T) {
 	)
 
 	// The slider applies while dragged, keeps the menu open, and keeps the mute.
-	testing.expect(t, State_setContextMenuVolume(&state, 0.5, false), "expected the volume set")
+	testing.expect(t, State_setContextMenuVolume(&state, .Volume, 0.5, false), "expected the volume set")
 	volume, stillMuted := State_userVoice(&state, 963, CONTEXT_MENU_TEST_PEER)
 	testing.expect(
 		t,
@@ -777,7 +777,7 @@ testVoiceParticipantMenuMutesAndSetsTheVolume :: proc(t: ^testing.T) {
 	State_openContextMenu(&state, VoiceParticipantMenuTarget{963, 1, CONTEXT_MENU_TEST_SELF}, {})
 	testing.expect(
 		t,
-		!State_setContextMenuVolume(&state, 0.2, true),
+		!State_setContextMenuVolume(&state, .Volume, 0.2, true),
 		"expected no volume for yourself",
 	)
 }
