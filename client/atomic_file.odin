@@ -60,6 +60,9 @@ FileWriteOption :: enum {
 	// thread, but for a restore that the user has just started (State_keyBackupSaveStores). That
 	// ends at the first file that it cannot write, so it waits in vain only once.
 	Patient,
+	// Nothing in the log when somebody has the old file open: the last try of the same write has
+	// said it.
+	Quiet,
 }
 FileWriteOptions :: bit_set[FileWriteOption]
 
@@ -151,7 +154,7 @@ AtomicFile_commit :: proc(target: ^AtomicFile, options := FileWriteOptions{}) ->
 	}
 	if err == nil {
 		patience := ReplaceFilePatience.Long if .Patient in options else .Short
-		err = replaceFile(target.tempPath, target.path, patience)
+		err = replaceFile(target.tempPath, target.path, patience, isQuiet = .Quiet in options)
 	}
 	if err != nil {
 		os.remove(target.tempPath)

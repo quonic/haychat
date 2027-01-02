@@ -1348,7 +1348,8 @@ State_pollMessageCache :: proc(state: ^State) -> (changed: bool) {
 		case .Stats:
 		case .KeyStoreFailed:
 			State_takeFailedKeyStores(state)
-			if !event.again {
+			// Not when something else has written it meanwhile (State_writeKeyStoreNow).
+			if !event.again && !State_keyStoresAreSaved(state) {
 				State_keyStoreNotSaved(state, event.reason)
 				changed = true
 			}

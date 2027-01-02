@@ -114,7 +114,7 @@ State_ownMessagesRead :: proc(state: ^State, serverID: int) {
 	}
 	if (len(session.done) > 0 || session.missedNoted) &&
 	   nowMS - session.confirmedMS >= OWN_MESSAGES_CONFIRM_INTERVAL_MS &&
-	   State_ownReceivedIsStored(state) &&
+	   State_keyStoresAreSaved(state) &&
 	   OwnMessageSession_mayAsk(session, nowMS) {
 		count := min(len(session.done), common.OWN_DEVICE_CONFIRMED_MAX)
 		ClientNetworkWorker_lock(state.networkWorker)
@@ -139,17 +139,6 @@ OwnMessageSession_mayAsk :: proc(session: ^OwnMessageSession, nowMS: i64) -> boo
 		common.OWN_DEVICE_REQUESTS_PER_SECOND,
 		nowMS,
 		left = OWN_REQUESTS_LEFT,
-	)
-}
-
-// Whether every key store that was changed is on the disk. Without a message cache it was written
-// at once (State_ownKeepReceived).
-@(private = "file")
-State_ownReceivedIsStored :: proc(state: ^State) -> bool {
-	worker := State_messageCacheWorker(state)
-	return(
-		len(state.unsavedKeyStores) == 0 &&
-		(worker == nil || MessageCacheWorker_keyStoresAreWritten(worker)) \
 	)
 }
 

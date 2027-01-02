@@ -994,13 +994,15 @@ messageCacheWriteKeyStores :: proc(worker: ^MessageCacheWorker) {
 			ordered_remove(&worker.keyStoreWrites, 0)
 			worker.keyStoreBusy = true
 		}
-		if ok, reason := keyStoreWriteFile(write.path, write.data, {.Flush}); !ok {
+		options := KeyStoreWrite_options(write) + {.Flush}
+		if ok, reason := keyStoreWriteFile(write.path, write.data, options); !ok {
 			again := write.failures > 0
 			messageCacheKeepFailed(worker, &write)
 			messageCacheEmit(worker, {kind = .KeyStoreFailed, reason = reason, again = again})
 			continue
 		}
 		if write.failures > 0 {
+			KeyStoreWrite_logRecovered(write)
 			messageCacheEmit(worker, {kind = .KeyStoreRecovered})
 		}
 		if write.signInNumber > 0 {

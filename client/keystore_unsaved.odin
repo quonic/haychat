@@ -29,6 +29,15 @@ KEY_STORE_RETRY_MAX_MS :: 60_000
 
 KEY_STORE_NOT_SAVED_TEXT :: "Could not save encryption pins: "
 
+// The log has the first failure of a file and that it is over, and not every try in between.
+KeyStoreWrite_options :: proc(write: KeyStoreWrite) -> FileWriteOptions {
+	return write.failures > 0 ? {.Quiet} : {}
+}
+
+KeyStoreWrite_logRecovered :: proc(write: KeyStoreWrite) {
+	fmt.printfln("[Info] A key store is saved. Failed tries before: %d", write.failures)
+}
+
 // Hands what a key store's file is to say to the message cache's worker, or writes it here when
 // there is none. Takes write.
 State_writeKeyStore :: proc(state: ^State, write: KeyStoreWrite) {
@@ -51,7 +60,10 @@ State_writeKeyStore :: proc(state: ^State, write: KeyStoreWrite) {
 		return
 	}
 	// A sign-in is confirmed only once it would survive a power cut too.
-	options := write.signInNumber > 0 ? FileWriteOptions{.Flush} : {}
+	options := KeyStoreWrite_options(write)
+	if write.signInNumber > 0 {
+		options += {.Flush}
+	}
 	if ok, reason := keyStoreWriteFile(write.path, write.data, options); !ok {
 		if write.failures == 0 {
 			State_keyStoreNotSaved(state, reason)
@@ -62,6 +74,7 @@ State_writeKeyStore :: proc(state: ^State, write: KeyStoreWrite) {
 	}
 	defer KeyStoreWrite_deinit(&write)
 	if write.failures > 0 {
+		KeyStoreWrite_logRecovered(write)
 		State_keyStoreRecovered(state)
 	}
 	State_e2eeSignInStored(state, write.serverKey, write.signInNumber)
@@ -78,10 +91,22 @@ State_writeKeyStoreNow :: proc(
 	reason: string,
 ) {
 	ok, reason = KeyStore_save(store, options)
-	if ok {
+	if index := keyStoreWriteIndex(state.unsavedKeyStores[:], store.path); ok && index >= 0 {
+		KeyStoreWrite_logRecovered(state.unsavedKeyStores[index])
 		State_forgetUnsavedKeyStore(state, store.path)
+		State_keyStoreRecovered(state)
 	}
 	return
+}
+
+// Whether every key store that was handed over is on the disk, and none failed that the UI thread
+// has not heard of yet.
+State_keyStoresAreSaved :: proc(state: ^State) -> bool {
+	worker := state.messageCache.worker
+	return(
+		len(state.unsavedKeyStores) == 0 &&
+		(worker == nil || MessageCacheWorker_keyStoresAreWritten(worker)) \
+	)
 }
 
 // The first time a file could not be written. The tries after that say nothing.

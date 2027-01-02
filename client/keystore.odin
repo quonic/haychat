@@ -1443,7 +1443,9 @@ keyStoreWriteFile :: proc(
 		return false, "the key store directory could not be created"
 	}
 	if err := writeFileAtomically(path, data, options); err != nil {
-		fmt.println("[Error] Failed to write the key store:", err)
+		if .Quiet not_in options {
+			fmt.println("[Error] Failed to write the key store:", err)
+		}
 		return false, "the key store file could not be written"
 	}
 	return true, ""

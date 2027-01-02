@@ -280,6 +280,90 @@ testANewerWriteTakesThePlaceOfAFailedOne :: proc(t: ^testing.T) {
 	}
 }
 
+// The window's thread writes a store itself, as a restore does. What failed before is older then,
+// and the line that said so goes, also when the worker's word of it is heard only after that.
+@(test)
+testADirectWriteTakesThePlaceOfAFailedOne :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc460_direct")
+	defer configTestRemovePathIfExists(root)
+	defer free_all(context.temp_allocator)
+	for hasCache in ([]bool{false, true}) {
+		for isHeardLate in ([]bool{false, true}) {
+			test: UnsavedTest
+			startUnsaved(&test, root, hasCache)
+			defer configTestRemovePathIfExists(test.dir)
+			defer UnsavedTest_deinit(&test)
+			defer startTestReleaseReplacing()
+			state := &test.state
+			e2ee := State_e2eeServer(state, state.config.servers[0].id)
+			startTestReleaseReplacing()
+			if isHeardLate {
+				tickAfter(state, KEY_STORE_RETRY_MAX_MS)
+				startTestHoldReplacing(test.path)
+				e2ee.store.signInNumber = 4
+				State_e2eeSaveStore(state, e2ee)
+				State_waitForKeyStores(state)
+				startTestReleaseReplacing()
+			}
+			testing.expect_value(t, len(state.unsavedKeyStores), 1)
+			e2ee.store.signInNumber = 5
+			ok, reason := State_writeKeyStoreNow(state, &e2ee.store, {.Flush})
+			testing.expect(t, ok, reason)
+			settle(state)
+			testing.expect_value(t, state.chat_status_message, "")
+			testing.expect_value(t, len(state.unsavedKeyStores), 0)
+			newer := keyBackupTestReadFile(test.path)
+			tickAfter(state, 2 * KEY_STORE_RETRY_MAX_MS)
+			same := slice.equal(keyBackupTestReadFile(test.path), newer)
+			testing.expect(t, same, "expected the newer file left alone")
+		}
+	}
+}
+
+// What is kept for a file counts only for the server key that it is of.
+@(test)
+testAnUnsavedKeyStoreIsOnlyForItsServerKey :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc460_server_key")
+	defer configTestRemovePathIfExists(root)
+	defer free_all(context.temp_allocator)
+	test: UnsavedTest
+	startUnsaved(&test, root)
+	defer UnsavedTest_deinit(&test)
+	defer startTestReleaseReplacing()
+	own := keyBackupTestServerKey("home server")
+	store, ok := State_loadKeyStore(&test.state, strings.clone(test.path), own)
+	testing.expect(t, ok && carolIsVerified(&store), "expected what is kept")
+	KeyStore_deinit(&store)
+	// The file says that it is not of that key, and so nothing is written over it.
+	other := keyBackupTestServerKey("another server")
+	state := &test.state
+	state.unsavedKeyStores[0].serverKey = other
+	store, ok = State_loadKeyStore(state, strings.clone(test.path), own)
+	testing.expect(t, ok && store.writable, "expected the file read")
+	testing.expect(t, !carolIsVerified(&store), "expected nothing of what is kept")
+	KeyStore_deinit(&store)
+	state.unsavedKeyStores[0].serverKey = own
+}
+
+// A backup takes a server's store from memory, which can have more than what is kept.
+@(test)
+testABackupTakesTheStoreInMemoryFirst :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc460_backup")
+	defer configTestRemovePathIfExists(root)
+	defer free_all(context.temp_allocator)
+	test: UnsavedTest
+	startUnsaved(&test, root)
+	defer UnsavedTest_deinit(&test)
+	defer startTestReleaseReplacing()
+	UnsavedTest_store(&test).signInNumber = 6
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	_, problem := State_collectKeyBackup(&test.state, &contents)
+	testing.expect_value(t, problem, "")
+	testing.expect_value(t, len(contents.stores), 1)
+	testing.expect_value(t, contents.stores[0].signInNumber, 6)
+}
+
 // The client ends. What can be written by then is, and a file that is still held stays as it is.
 @(test)
 testTheLastTryIsWhenTheClientEnds :: proc(t: ^testing.T) {
