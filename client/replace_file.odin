@@ -19,7 +19,8 @@ ReplaceFilePatience :: enum {
 	// was in vain this thread does not wait for the same file again for REPLACE_FILE_PAUSE, so that
 	// one which can never be replaced does not stop the window at every save.
 	Short,
-	// About half a second, for a thread that nobody waits for.
+	// About half a second (435 ms in all), for a thread that nobody waits for, and on the window's
+	// for a restore that the user has just started (State_keyBackupSaveStores).
 	Long,
 }
 

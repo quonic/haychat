@@ -1411,6 +1411,18 @@ KeyStore_save :: proc(
 	return keyStoreWriteFile(store.path, data, options)
 }
 
+// Whether the store's file says what the store does. A store kept in memory needs none.
+KeyStore_isOnDisk :: proc(store: KeyStore) -> bool {
+	if len(store.path) == 0 {
+		return true
+	}
+	onDisk, state, _ := startFileRead(store.path, waits = false)
+	defer common.wipeAndDeleteBytes(&onDisk)
+	data, encodeOK := keyStoreEncode(store)
+	defer common.wipeAndDeleteBytes(&data)
+	return encodeOK && state == .Read && slice.equal(data, onDisk)
+}
+
 // Writes an encoded store to path. reason is not owned.
 keyStoreWriteFile :: proc(
 	path: string,

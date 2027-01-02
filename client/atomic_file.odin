@@ -56,8 +56,9 @@ FileWriteOption :: enum {
 	// leaves a new name with old or no contents. The rename itself is on the disk only after
 	// syncDirectory.
 	Flush,
-	// Wait longer for somebody who has the old file open (replace_file.odin): never on the
-	// window's thread.
+	// Wait longer for somebody who has the old file open (replace_file.odin): not on the window's
+	// thread, but for a restore that the user has just started (State_keyBackupSaveStores). That
+	// ends at the first file that it cannot write, so it waits in vain only once.
 	Patient,
 }
 FileWriteOptions :: bit_set[FileWriteOption]
