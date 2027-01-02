@@ -1409,7 +1409,8 @@ State_runUserMenuAction :: proc(
 	case .UnmuteForMe:
 		State_setUserVoiceMuted(state, serverID, userID, false)
 	case .MuteScreenForMe, .UnmuteScreenForMe:
-		_ = State_soundSetMuted(state, serverID, userID, action == .MuteScreenForMe)
+		stored := State_soundSetMuted(state, serverID, userID, action == .MuteScreenForMe)
+		State_soundSayWhetherKept(state, stored)
 	case .VerifyEncryption:
 		State_openVerifyDialog(state, serverID, userID)
 	}
@@ -1437,7 +1438,9 @@ State_setContextMenuVolume :: proc(
 		return false
 	}
 	if action == .ScreenVolume {
-		return State_soundSetVolume(state, serverID, userID, volume, persist)
+		stored := State_soundSetVolume(state, serverID, userID, volume, persist)
+		State_soundSayWhetherKept(state, stored)
+		return stored
 	}
 	return State_setUserVoiceVolume(state, serverID, userID, volume, persist)
 }
@@ -1486,7 +1489,7 @@ contextMenuAppendSoundEntries :: proc(
 		entries,
 		ContextMenuEntry {
 			action = muted ? .UnmuteScreenForMe : .MuteScreenForMe,
-			label = muted ? "Unmute screen for me" : "Mute screen for me",
+			label = muted ? "Unmute screen sound for me" : "Mute screen sound for me",
 			enabled = true,
 		},
 		volumeEntry(.ScreenVolume, "Screen volume", volume, allocator),

@@ -340,11 +340,14 @@ SoundUITestWindow :: struct {
 	surface:  ^SDL.Surface,
 	renderer: ^SDL.Renderer,
 	ctx:      ui.Context,
+	// What the sidebar has for the voice bar at the bottom of the window, in pixels.
+	room:     f32,
 }
 
 @(private = "file")
 SoundUITestWindow_init :: proc(window: ^SoundUITestWindow, test: ^SoundUITest) {
 	window.test = test
+	window.room = 480
 	testing.expect(test.t, ttf.Init(), "expected SDL_ttf")
 	window.surface = SDL.CreateSurface(800, 480, .RGBA32)
 	window.renderer = SDL.CreateSoftwareRenderer(window.surface)
@@ -369,7 +372,7 @@ SoundUITestWindow_frame :: proc(window: ^SoundUITestWindow) {
 	ctx, state := &window.ctx, &window.test.state
 	ui.beginFrame(ctx)
 	_ = State_videoUpdateViewing(state, true, ctx.nowMS)
-	sidebar := ui.Rect{0, 0, 240, 480}
+	sidebar := ui.Rect{0, 480 - window.room, 240, window.room}
 	viewVoiceBar(state, ctx, &sidebar)
 	viewMonitorPicker(state, ctx)
 	ui.endFrame(ctx)
@@ -387,6 +390,17 @@ SoundUITestWindow_click :: proc(
 	SoundUITestWindow_frame(window)
 	ui.Automation_advanceClock(ctx.automation, ui.GUARD_MS + 1)
 	SoundUITestWindow_frame(window)
+	SoundUITestWindow_clickNow(window, name, loc)
+}
+
+// The same with no wait before.
+@(private = "file")
+SoundUITestWindow_clickNow :: proc(
+	window: ^SoundUITestWindow,
+	name: string,
+	loc := #caller_location,
+) {
+	ctx := &window.ctx
 	at, found := ui.Automation_findWidget(ctx.automation, ui.idOf(name))
 	testing.expectf(window.test.t, found, "no %s", name, loc = loc)
 	ctx.input.mouseInWindow = true
@@ -471,6 +485,101 @@ testSoundButtonInTheVoiceBar :: proc(t: ^testing.T) {
 	SoundUITestWindow_click(&window, "voice-sound-off")
 	testing.expect(t, !State_soundIsShared(state), "turned off")
 	testing.expect(t, !SoundUITestWindow_shows(&window, "voice-sound-off"), "the note is gone")
+}
+
+// Who comes back from the film's window turns the sound off with one click. Only a click that would
+// share the sound is held back: after the window got the focus, and after the sound ended by itself
+// under the pointer.
+@(test)
+testSoundTurnsOffWithTheFirstClick :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	test: SoundUITest
+	SoundUITest_init(&test, t, 463)
+	defer SoundUITest_deinit(&test)
+	state := &test.state
+	window: SoundUITestWindow
+	SoundUITestWindow_init(&window, &test)
+	defer SoundUITestWindow_deinit(&window)
+	focus :: proc(window: ^SoundUITestWindow) {
+		event: SDL.Event
+		event.type = .WINDOW_FOCUS_GAINED
+		_ = ui.handleEvent(&window.ctx, &event)
+		SoundUITestWindow_frame(window)
+	}
+	button :: "voice-screen-sound"
+	soundUITestScreenStarts(&test)
+	State_soundChoose(state, true)
+	soundUITestGoLive(&test)
+	SoundUITestWindow_frame(&window)
+	ui.Automation_advanceClock(window.ctx.automation, ui.GUARD_MS + 1)
+	SoundUITestWindow_frame(&window)
+	focus(&window)
+	SoundUITestWindow_clickNow(&window, button)
+	testing.expect(t, !State_soundIsShared(state), "off with the first click")
+	// The one that would share it waits.
+	focus(&window)
+	SoundUITestWindow_clickNow(&window, button)
+	testing.expect(t, !State_soundIsShared(state), "held back after the focus")
+
+	State_soundChoose(state, true)
+	SoundUITestWindow_frame(&window)
+	ui.Automation_advanceClock(window.ctx.automation, ui.GUARD_MS + 1)
+	SoundUITestWindow_frame(&window)
+	State_soundStop(state) // as the server or the capture does
+	SoundUITestWindow_frame(&window)
+	SoundUITestWindow_clickNow(&window, button)
+	testing.expect(t, !State_soundIsShared(state), "a click that was to turn it off")
+	SoundUITestWindow_click(&window, button)
+	testing.expect(t, State_soundIsShared(state), "a later one counts")
+}
+
+// In the smallest window with a banner over it the bar has 258 pixels: every button stays whole.
+@(test)
+testSoundNotesLeaveTheButtonsInView :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	test: SoundUITest
+	SoundUITest_init(&test, t, 464)
+	defer SoundUITest_deinit(&test)
+	state := &test.state
+	window: SoundUITestWindow
+	SoundUITestWindow_init(&window, &test)
+	defer SoundUITestWindow_deinit(&window)
+	window.room = 258
+	whole :: proc(window: ^SoundUITestWindow, names: ..string, loc := #caller_location) {
+		SoundUITestWindow_frame(window)
+		t, ctx := window.test.t, &window.ctx
+		always := []string {
+			"voice-screen-sound",
+			"voice-mute",
+			"voice-deafen",
+			"voice-leave",
+			"voice-camera",
+			"voice-screen",
+		}
+		for list in ([][]string{always, names}) {
+			for name in list {
+				at, found := ui.Automation_findWidget(ctx.automation, ui.idOf(name))
+				testing.expectf(t, found, "no %s", name, loc = loc)
+				high := at.h >= ui.dp(ctx, ROW_HEIGHT) - 0.5
+				inside := at.y >= 480 - window.room && at.y + at.h <= 480
+				testing.expectf(t, high && inside, "%s is cut: %v", name, at, loc = loc)
+			}
+		}
+	}
+	soundUITestScreenStarts(&test)
+	state.videoUI.sound.asking = true
+	whole(&window, "voice-sound-share", "voice-sound-cancel")
+	state.videoUI.sound.asking = false
+
+	state.config.share_sound = true
+	State_soundComeAlong(state)
+	soundUITestGoLive(&test)
+	State_videoSetError(state, soundProblemText(.CaptureEnded))
+	whole(&window, "voice-sound-off")
+	// It all fits again without them.
+	State_videoSetError(state, "")
+	window.room = 480
+	whole(&window, "voice-sound-off")
 }
 
 // The menu of the button Screen: the same choice before and during a share.
@@ -564,6 +673,40 @@ testSoundSignOnATile :: proc(t: ^testing.T) {
 	}
 }
 
+// The sign stands on a dark plate of its own, whatever the picture shows under the caption.
+@(test)
+testSoundSignStandsOnAPlate :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	test: SoundUITest
+	SoundUITest_init(&test, t, 467)
+	defer SoundUITest_deinit(&test)
+	window: SoundUITestWindow
+	SoundUITestWindow_init(&window, &test)
+	defer SoundUITestWindow_deinit(&window)
+	soundUITestShares(&test, 7)
+	tile := soundUITestTile(&test, 7)
+	ctx := &window.ctx
+	white := ui.Color{255, 255, 255, 255}
+	for hearing in ([]SoundHearing{.Heard, .Muted, .TooMany}) {
+		tile.sound = hearing
+		ui.beginFrame(ctx)
+		ui.fillRect(ctx, ctx.windowRect, white)
+		text := ui.Rect{100, 100, 300, 24}
+		_ = viewSoundSign(&test.state, ctx, &text, &tile)
+		ui.endFrame(ctx)
+		ui.Input_reset(&ctx.input)
+		at, found := ui.Automation_findWidget(ctx.automation, ui.idOf("video-sound", 467, 2, 7))
+		testing.expectf(t, found, "no sign for %v", hearing)
+		// Left of the icon.
+		x, y := int(at.x) + 1, int(at.y + at.h / 2)
+		pixels := cast([^]u8)window.surface.pixels
+		pixel := pixels[y * int(window.surface.pitch) + x * 4:][:4]
+		plate := ctx.theme.bg
+		shown := ui.Color{pixel[0], pixel[1], pixel[2], 255}
+		testing.expectf(t, shown == plate, "%v: %v under the sign", hearing, shown)
+	}
+}
+
 // The menus have a mute and a volume for the screen below the voice's: while there is a sound, and
 // after it as long as something is set.
 @(test)
@@ -585,7 +728,7 @@ testSoundInTheUsersMenus :: proc(t: ^testing.T) {
 	testVideoUIStreams(state, 460, 2, common.VideoStreamInfo{userId = 7, kind = .Screen})
 	State_openContextMenu(state, target, {})
 	testing.expect_value(t, has(state, "Screen volume: 100 %"), -1)
-	testing.expect_value(t, has(state, "Mute screen for me"), -1)
+	testing.expect_value(t, has(state, "Mute screen sound for me"), -1)
 	soundUITestShares(&test, 7)
 	voice, screen := has(state, "Volume: 100 %"), has(state, "Screen volume: 100 %")
 	testing.expectf(t, voice >= 0 && screen > voice, "the voice at %d, %d", voice, screen)
@@ -601,11 +744,47 @@ testSoundInTheUsersMenus :: proc(t: ^testing.T) {
 	// The sound is over; what is set can still be changed.
 	testVideoUIStreams(state, 460, 2, common.VideoStreamInfo{userId = 7, kind = .Screen})
 	State_openContextMenu(state, target, {})
-	testing.expect(t, has(state, "Unmute screen for me") >= 0, "the mute is still set")
+	testing.expect(t, has(state, "Unmute screen sound for me") >= 0, "the mute is still set")
 	_ = State_runContextMenuAction(state, .UnmuteScreenForMe, {})
 	_ = State_soundSetVolume(state, 460, 7, 1)
 	State_openContextMenu(state, target, {})
-	testing.expect_value(t, has(state, "Mute screen for me"), -1)
+	testing.expect_value(t, has(state, "Mute screen sound for me"), -1)
+	State_closeContextMenu(state)
+}
+
+// 256 people of a server can have something of their own. A click for one more says that it did
+// nothing, and a later one that works takes that back.
+@(test)
+testSoundSaysWhenItIsNotKept :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	test: SoundUITest
+	SoundUITest_init(&test, t, 465)
+	defer SoundUITest_deinit(&test)
+	state := &test.state
+	for userID in 1000 ..< 1000 + SERVER_USER_VOICE_MAX_ENTRIES {
+		testing.expect(t, State_setUserVoiceVolume(state, 465, userID, 0.5, false), "room for it")
+	}
+	soundUITestShares(&test, 7)
+	says :: proc(test: ^SoundUITest, text: string, loc := #caller_location) {
+		shown := buildVoiceBarView(&test.state).videoError
+		testing.expect_value(test.t, shown, text, loc = loc)
+		State_videoSetError(&test.state, "")
+	}
+	State_soundSignClicked(state, 465, 7)
+	says(&test, SOUND_NOT_KEPT_TEXT)
+	State_openContextMenu(state, VideoTileMenuTarget{465, 2, 7, .Screen}, {})
+	_ = State_runContextMenuAction(state, .MuteScreenForMe, {})
+	says(&test, SOUND_NOT_KEPT_TEXT)
+	State_openContextMenu(state, VideoTileMenuTarget{465, 2, 7, .Screen}, {})
+	testing.expect(t, !State_setContextMenuVolume(state, .ScreenVolume, 0.5, true), "no room")
+	testing.expect_value(t, state.video.lastError, SOUND_NOT_KEPT_TEXT)
+	testing.expect(t, State_setUserVoiceVolume(state, 465, 1000, 1, false), "one less")
+	testing.expect(t, State_setContextMenuVolume(state, .ScreenVolume, 0.5, true), "room again")
+	says(&test, "")
+	// Another message stays.
+	State_videoSetError(state, "The camera did not open")
+	State_soundSignClicked(state, 465, 7)
+	says(&test, "The camera did not open")
 	State_closeContextMenu(state)
 }
 
@@ -647,4 +826,56 @@ testUIScriptSoundSource :: proc(t: ^testing.T) {
 		_, _, err = uiScriptParseLine(line, 2)
 		testing.expectf(t, len(err) > 0, "%q was taken", line)
 	}
+}
+
+// Nor does a script that sets none: a click on Sound then shares nothing that the computer plays,
+// also where the profile remembers that sound comes along.
+@(test)
+testUIScriptNeverSharesTheComputersSound :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	test: SoundUITest
+	SoundUITest_init(&test, t, 466)
+	defer SoundUITest_deinit(&test)
+	state := &test.state
+	window: SoundUITestWindow
+	SoundUITestWindow_init(&window, &test)
+	defer SoundUITestWindow_deinit(&window)
+	source := &state.video.local[.ScreenSound].spec
+	testing.expect(t, State_soundSetSourceSpec(state, ""), "as in a new window")
+	commands, _, err := uiScriptParse("wait-text \"Sound\" 60000\nsound-source tone:440")
+	defer uiScriptDeleteCommands(&commands)
+	testing.expect_value(t, err, "")
+	output := strings.builder_make(context.temp_allocator)
+	runner := UIScriptRunner {
+		commands = commands[:],
+		out      = strings.to_writer(&output),
+	}
+	defer UIScriptRunner_deinit(&runner)
+	UIScriptRunner_step(&runner, &window.ctx, nil, state)
+	testing.expect_value(t, source^, "none")
+	// What the script says itself stays.
+	soundUITestScreenStarts(&test)
+	for _ in 0 ..< 20 {
+		SoundUITestWindow_frame(&window)
+		UIScriptRunner_step(&runner, &window.ctx, nil, state)
+	}
+	testing.expect(t, runner.finished && runner.failed == 0, "expected the script done")
+	testing.expect_value(t, source^, "tone:440")
+}
+
+// Nor the headless client, whatever its profile remembers: sound-start needs a source first.
+@(test)
+testHeadlessNeverSharesTheComputersSound :: proc(t: ^testing.T) {
+	builder := strings.builder_make()
+	harness := HeadlessHarness {
+		state    = State_initFromConfig(Config{share_sound = true}),
+		out      = strings.to_writer(&builder),
+		commands = HEADLESS_COMMANDS[:],
+		running  = true,
+	}
+	defer testHeadlessHarnessDeinit(&harness, &builder)
+	headlessHandleLine(&harness, "sound-start")
+	output := testHeadlessTakeOutput(&builder)
+	testing.expectf(t, strings.contains(output, "set sound-source first"), "got %s", output)
+	testing.expect(t, !State_soundIsShared(&harness.state), "nothing is shared")
 }

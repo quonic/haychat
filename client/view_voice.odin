@@ -158,7 +158,10 @@ viewVoiceBar :: proc(state: ^State, ctx: ^ui.Context, area: ^ui.Rect) {
 	ui.fillRect(ctx, bar, ctx.theme.elevated)
 	ui.divider(ctx, ui.Rect{bar.x, bar.y, bar.w, 1})
 	padding := ui.dp(ctx, PANEL_PADDING)
-	content := ui.shrinkXY(bar, inner, 0)
+	// In a low window it does not all fit. Then the text at the top goes, never Leave below it.
+	content := ui.shrinkXY({bar.x, bar.y + bar.h - height, bar.w, height}, inner, 0)
+	ui.pushClip(ctx, bar)
+	defer ui.popClip(ctx)
 	_ = ui.cutTop(&content, padding * 1.5)
 
 	// Status line: a dot that is green while you speak, then the text.
@@ -206,8 +209,12 @@ viewVoiceBar :: proc(state: ^State, ctx: ^ui.Context, area: ^ui.Rect) {
 		soundRow := ui.cutTop(&content, ui.dp(ctx, ROW_HEIGHT))
 		_ = ui.cutTop(&content, ui.dp(ctx, 4))
 		soundID := ui.idOf("voice-screen-sound")
-		// It comes when the screen is shared, which may be a while after the click.
-		ui.beginGuard(ctx, soundID)
+		// It comes when the screen is shared, which may be a while after the click, and the sound
+		// may end by itself. A click that turns the sound off always counts: a guard starts again
+		// with the window's focus, so it would hold back somebody who comes from the film.
+		if !view.soundButton.active {
+			ui.beginGuard(ctx, soundID)
+		}
 		soundClicked = viewVoiceBarToggle(ctx, soundID, soundRow, view.soundButton)
 		ui.endGuard(ctx)
 	}

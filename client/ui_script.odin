@@ -1147,6 +1147,11 @@ UIScriptRunner_step :: proc(
 ) {
 	runner.state = state
 	defer runner.state = nil
+	// Whatever the script clicks or the profile remembers, it never opens the computer's own sound:
+	// that is what no source means, and sound-source refuses `system`.
+	if state != nil && len(state.video.local[.ScreenSound].spec) == 0 {
+		_ = State_soundSetSourceSpec(state, "none")
+	}
 	if runner.finished {
 		return
 	}

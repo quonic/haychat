@@ -304,8 +304,8 @@ testSettingsFileLeavesTheRest :: proc(t: ^testing.T) {
 		`"Home" (home.example): mutes user 20`,
 		`"Home" (home.example): unmutes user 8`,
 		`"Home" (home.example): changes the volume of user 7`,
-		`"Home" (home.example): mutes the shared screens of user 21`,
-		`"Home" (home.example): unmutes the shared screens of user 9`,
+		`"Home" (home.example): turns off the sound of the shared screens of user 21`,
+		`"Home" (home.example): turns on the sound of the shared screens of user 9`,
 		`"Home" (home.example): changes the volume of the shared screens of user 9`,
 	}
 	testing.expectf(

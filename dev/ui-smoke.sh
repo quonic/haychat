@@ -133,11 +133,11 @@ set -euo pipefail
 #      camera in the picture-in-picture over a direct conversation, a menu over that, hides it and
 #      goes back to the call by it.
 #      The sound of a shared screen (#226), from test sources only: bob's screen gets a tone, whose
-#      sign alice turns off (his sound_bitrate pauses) and on. She shares a pattern screen: the
-#      first click on Sound asks, Share sound sends it, and bob lists it. With her next screen it
-#      comes along, and a note says so; Turn off ends it. A source that cannot be opened and the
-#      admin's switch each say why there is no sound. The smallest window has the button, the note
-#      and the sign, too.
+#      sign alice turns off and on (his video_bitrate of the kind sound says paused and not). She
+#      shares a pattern screen: the first click on Sound asks, Share sound sends it, and bob lists
+#      it. With her next screen it comes along, and a note says so; Turn off ends it. A source that
+#      cannot be opened and the admin's switch each say why there is no sound. The smallest window
+#      has the button, the note and the sign, too.
 #  17. settings file (#68): at the end of Settings → General alice writes a settings file
 #      (`save-path`), which must hold no key, and imports another (`attach-file`) through its
 #      confirmation: one change, and a server that is not added while its box is empty.
@@ -1305,7 +1305,7 @@ hover-id video-sound 1 1 $user_bob
 # A script does not see a tooltip: the picture has it.
 wait 800
 screenshot $screenshot_dir/71a-sound-heard.bmp
-# Not before bob has heard that somebody listens.
+# The server tells bob of a pause at most every 500 ms: he is to hear that she listens first.
 wait 1500
 click-id video-sound 1 1 $user_bob
 wait-text "🔇 sound off" 5000
@@ -2445,17 +2445,21 @@ echo "==> [ui] the sound of the screens (#226), from test sources"
 wait_for_shot 71-video-screen.bmp
 expect_ok bob sound-source tone:440
 expect_ok bob sound-start
-# bob_sound PAUSED: the server tells him that somebody, or nobody, listens.
+# bob_sound PAUSED: after line sound_start, which it moves on to what it found, the server tells him
+# that somebody, or nobody, listens.
 bob_sound() {
-	wait_for_match bob \
-		"^\\{\"event\":\"video_bitrate\",.*\"kind\":\"sound\",.*\"paused\":$1\\}$" "$sound_start" ||
+	local pattern line
+	pattern="^\\{\"event\":\"video_bitrate\",.*\"kind\":\"sound\",.*\"paused\":$1\\}$"
+	line=$(wait_for_match bob "$pattern" "$sound_start") ||
 		fail "[sound] bob's sound was not paused=$1"
+	echo "    bob< $line"
+	line=$(grep -nE -m1 -- "$pattern" <(tail -n "+$((sound_start + 1))" "$work_dir/bob.out"))
+	sound_start=$((sound_start + ${line%%:*}))
 }
 sound_start=$video_start
-echo "    bob< $(bob_sound false)"
+bob_sound false
 wait_for_shot 71a-sound-heard.bmp
-sound_start=$(wc -l <"$work_dir/bob.out")
-echo "    bob< $(bob_sound true)"
+bob_sound true
 wait_for_shot 71g-sound-on.bmp
 alice_sound="^\\{\"event\":\"video_streams\",.*\"userID\":$user_alice,[^}]*\"kind\":\"sound\""
 sound_line=$(wait_for_match bob "$alice_sound" "$sound_start") ||

@@ -35,6 +35,9 @@ SOUND_CAME_ALONG_TEXT :: "The sound of this computer is shared too."
 SOUND_MISSING_TEXT :: "Your screen is shared without sound."
 SOUND_CROWD_TEXT :: "Nobody hears more than 4 screens at once, so some may not hear yours."
 #assert(SOUND_LISTENS_MAX == 4)
+SOUND_NOT_KEPT_TEXT ::
+	"Nothing changed, because HayChat remembers this for at most 256 people on a server."
+#assert(SERVER_USER_VOICE_MAX_ENTRIES == 256)
 
 SoundUIState :: struct {
 	// The question before the first time stands in the voice bar.
@@ -269,7 +272,7 @@ soundSign :: proc(hearing: SoundHearing, isSelf: bool) -> SoundSign {
 	case .Heard:
 		return {SOUND_ON_ICON, "", "Click to turn the sound of this screen off.", true}
 	case .NotWatching:
-		return {SOUND_ON_ICON, "", "This screen has sound. Click to watch it without.", true}
+		return {SOUND_ON_ICON, "", "This screen has sound. Click to turn it off before you watch.", true}
 	case .Muted:
 		hint := "You turned the sound of this screen off. Click to turn it on."
 		return {SOUND_OFF_ICON, "sound off", hint, true}
@@ -284,7 +287,18 @@ soundSign :: proc(hearing: SoundHearing, isSelf: bool) -> SoundSign {
 // A click on the sign of userID's screen.
 State_soundSignClicked :: proc(state: ^State, serverID, userID: int) {
 	_, muted := State_soundUser(state, serverID, userID)
-	_ = State_soundSetMuted(state, serverID, userID, !muted)
+	stored := State_soundSetMuted(state, serverID, userID, !muted)
+	State_soundSayWhetherKept(state, stored)
+}
+
+// After the user set the volume or the mute of somebody's screen: says in the voice bar that it was
+// not stored, and takes that back once it was.
+State_soundSayWhetherKept :: proc(state: ^State, stored: bool) {
+	if !stored {
+		State_videoSetError(state, SOUND_NOT_KEPT_TEXT)
+	} else if state.video.lastError == SOUND_NOT_KEPT_TEXT {
+		State_videoSetError(state, "")
+	}
 }
 
 // Marks who shares sound, watched or not.

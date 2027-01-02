@@ -2321,7 +2321,7 @@ Timeouts default to 5000 ms and may be at most 600000.
 | `drop-file PATH` | Pushes an `SDL_EVENT_DROP_FILE` for PATH, as when a file is dragged onto the window: it goes to the composer on screen. |
 | `hold-keys on\|off` | Keeps the server's answers to encryption key fetches back while on, and applies them in order when turned off, so a direct conversation with someone new stays at "Setting up encryption…" and its messages stay queued (#136). Test only: it changes what the window does with an answer, never what is sent. |
 | `video-source camera\|screen SPEC` | The source the window's next camera or screen start opens, as the harness's `video-source` (for example `pattern:640x360@15`): the voice bar's **Camera** then sends a test pattern and no real camera is opened, and **Screen** skips the monitor picker. Settings → Video's preview uses the camera spec too. See [Video](#video-1). |
-| `sound-source SPEC` | The source of the sound that the window shares with its next start (#226), as the harness's `sound-source` but never `system`: a tone, a file or `none`. Without it the button **Sound** is for the computer's own sound. |
+| `sound-source SPEC` | The source of the sound that the window shares with its next start (#226), as the harness's `sound-source` but never `system`: a tone, a file or `none`. Without it the source is `none`: a script never opens the computer's own sound. |
 | `wait-id TIMEOUT_MS NAME [INT...]` | Waits until the widget `ui.idOf(NAME, INT...)` is drawn in view (the timeout comes first, since the IDs are integers), e.g. `wait-id 30000 video-tile 1 1 7 0` for user 7's camera tile. |
 | `quit` | Ends the script and closes the window. Reaching the end of the file does the same. |
 

@@ -1101,8 +1101,8 @@ settingsFileApplyServer :: proc(
 		.Mutes         = "mutes",
 		.Unmutes       = "unmutes",
 		.Volume        = "changes the volume of",
-		.ScreenMutes   = "mutes the shared screens of",
-		.ScreenUnmutes = "unmutes the shared screens of",
+		.ScreenMutes   = "turns off the sound of the shared screens of",
+		.ScreenUnmutes = "turns on the sound of the shared screens of",
 		.ScreenVolume  = "changes the volume of the shared screens of",
 	}
 	for list, change in people {

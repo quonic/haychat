@@ -992,8 +992,9 @@ your screen.
 
 **If somebody hears an echo**
 
-The sound comes out of somebody's speakers and goes into their microphone again. Turn the sound down
-there, or use headphones. That always helps. Keep **Echo cancellation** on in Settings → Voice.
+If the others hear the film twice, it comes out of somebody's speakers into their microphone, most
+often yours. Turn the speakers down or use headphones. That always helps. Keep **Echo cancellation**
+on in Settings → Voice.
 
 **If "Sound" is grey**
 
@@ -1007,6 +1008,10 @@ Rest the pointer on it. It says why:
 - **It is turned off on this server.** Ask the admin; see [Video limits](#video-limits).
 - **"HayChat cannot share the sound of this computer yet":** this version cannot do it on your
   computer. You still hear the screens of others.
+
+If you chose to share sound before, a note says "Your screen is shared without sound." each time you
+share your screen there. To end that, right-click **Screen** before you share, and clear the box
+**Share sound**.
 
 If the sound stops by itself, HayChat says so under the buttons and your screen stays shared. Click
 **Sound** to try again. When your connection breaks for a moment, the sound comes back with your

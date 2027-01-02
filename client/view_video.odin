@@ -244,17 +244,21 @@ viewSoundSign :: proc(
 	rect := ui.cutRight(text, width + pad * 2)
 	_ = ui.cutRight(text, ui.dp(ctx, 2))
 	id := ui.idOf("video-sound", tile.key.serverID, tile.key.roomID, tile.key.userID)
+	// A light picture shines through the caption, and the grey waves that tell 🔊 from 🔇 would be
+	// lost on it.
+	plate := ctx.theme.bg
 	if sign.click {
 		it := ui.interact(ctx, id, rect)
 		clicked = it.clicked
 		if it.hovered {
 			ctx.wantCursor = .POINTER
-			ui.fillRoundedRect(ctx, rect, ui.dp(ctx, 4), ctx.theme.pressed)
+			plate = ctx.theme.pressed
 		}
 	} else {
 		// A click is the tile's.
 		ui.automationWidget(ctx, id, rect)
 	}
+	ui.fillRoundedRect(ctx, rect, ui.dp(ctx, 4), plate)
 	ui.label(ctx, rect, shown, ctx.theme.fg, align = .Center)
 	ui.tooltip(ctx, id, rect, sign.hint)
 	if clicked {
