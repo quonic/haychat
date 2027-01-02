@@ -20,8 +20,10 @@ package client
 //     while they hold the lock: the UI thread clears the binding under the lock before it
 //     stops and destroys the engine (State_voiceStopEngine), and destroys the
 //     ClientVoiceLink only after the engine's thread has been joined.
-// Lock order: worker mutex, then the engine's inbound mutex (VoiceEngine_pushInbound). The
-// voice thread never holds an engine lock while it waits for the worker mutex.
+// Lock order: the engine's soundMutex, then the worker mutex, then the engine's inbound mutex
+// (VoiceEngine_pushInbound). soundMutex is the one engine lock that the voice thread holds while
+// it waits for the worker mutex: it asks for lost frames of a shared screen's sound then (#226).
+// So nobody may call VoiceEngine_bindSound with the worker mutex held.
 
 import "../common"
 import "vendor:ENet"
