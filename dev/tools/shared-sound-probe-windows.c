@@ -12,6 +12,8 @@
  *   probe call OWN_HZ SECONDS OWN_VOLUME SESSION HZ...       plays and captures all but itself;
  *                                                            SESSION as useOwnSession
  * Windows remembers a volume per program name: give each player an .exe name of its own.
+ * Write its output with cmd's >: PowerShell's Start-Process -RedirectStandardOutput holds the pipe
+ * full, and a probe that waits there loses packets.
  */
 #define COBJMACROS
 #define INITGUID
@@ -301,7 +303,7 @@ static int capture(DWORD pid, BOOL exclude, double seconds, const double *hz, in
 				break;
 			}
 			double now = qpcMS(), age = now - qpc / 10000.0;
-			if (packets && now - lastPacket > maxGap) {
+			if (all && now - lastPacket > maxGap) {
 				maxGap = now - lastPacket;
 			}
 			lastPacket = now;
