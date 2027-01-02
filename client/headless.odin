@@ -2524,9 +2524,10 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"drops that share of received video datagrams, each by chance, or with even exactly " +
 		"that share of the original fragments (a -define:HAYCHAT_TEST_FAULTS=true build, " +
 		"whose environment can set it at start)", headlessCommandVideoLoss},
-	{"sound-source", 1, 0, .None, "sound-source tone:HZ[:HZ][:AMP]|file:PATH|system|none",
+	{"sound-source", 1, 0, .None, "sound-source tone:HZ[:HZ][:AMP]|file:PATH|gaps:PATH|system|none",
 		"what the next sound-start shares: a tone on the left and one on the right, raw F32LE " +
-		"stereo 48 kHz, what this computer plays, or nothing at all", headlessCommandSoundSource},
+		"stereo 48 kHz (with gaps: its silence is not delivered), what this computer plays, or " +
+		"nothing at all", headlessCommandSoundSource},
 	{"sound-start", 0, 0, .None, "sound-start",
 		"shares sound beside this client's screen, as soon as that runs; live at video_bitrate " +
 		"(refused: video_rejected)", headlessCommandSoundStart},

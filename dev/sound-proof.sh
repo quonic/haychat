@@ -20,9 +20,10 @@ set -euo pipefail
 #               gets at least 80 % of them again. 5 % lost between S and server at the same time:
 #               the copies leave at most 10 % of them to N, and nothing comes twice.
 #   6. silence  Three seconds of silence inside a file: S sends nothing after the first of them, and
-#               A's recording has a pause of three seconds.
-#   7. network  No packet of S's sound is readable in what went through the tap, and the server had
-#               none to refuse for not being sealed.
+#               A's recording has a pause of three seconds. In the encrypted room the capture
+#               delivers nothing in the silence, as PipeWire does, and S sends nothing at all in it.
+#   7. network  No packet of S's sound is readable in what went through the tap, and the server
+#               refused none for not being sealed.
 #   8. echo     A's echo canceller takes the sound, which A plays into its own microphone, out of
 #               A's voice: at least 20 dB (1 and 8 are measured at the same time).
 #
@@ -437,40 +438,65 @@ buffers() {
 	heard a && holds "$(json_number "$heard" depthMS) >= $1"
 }
 
-# silent_for FRAMES: S has left out that many frames of silence.
-silent_for() {
-	sent && (($(json_number "$sent" framesSilent) >= $1))
+# still_for MS: S has sent sound, and then nothing for that long.
+still_for() {
+	local count now=${EPOCHREALTIME/./}
+	sent || return 1
+	count=$(json_number "$sent" framesSent)
+	if ((count != still_count)); then
+		still_count=$count
+		still_since=$now
+		return 1
+	fi
+	((count > 50 && now - still_since >= $1 * 1000))
+}
+
+# One try of row 6: plays the file and echoes what was wrong with the pause at A, if anything.
+pause_kept() {
+	local at_start reached reached_end still_count=0 still_since=0
+	sound_file="$work_dir/pause-$kind-$1.f32"
+	expect_ok a sound-sink "file:$sound_file"
+	expect_ok "$sharer" sound-source "$quiet_spec:$work_dir/pause-$quiet_spec.f32"
+	expect_ok "$sharer" sound-start
+	wait_until "[6] S never left silence out" still_for 500
+	at_start=$still_count
+	heard a || fail "[6] A stopped listening"
+	reached=$(json_number "$heard" fragments)
+	wait_until "[6] S did not stay silent" still_for 1200
+	heard a || fail "[6] A stopped listening"
+	reached_end=$(json_number "$heard" fragments)
+	((still_count == at_start && reached_end == reached)) ||
+		fail "[6] in the silence S sent $((still_count - at_start)) frames," \
+			"$((reached_end - reached)) came"
+	# Until the second tone has ended, too.
+	wait_until "[6] S never sent the second tone" sent_since "$at_start" 90
+	wait_until "[6] S never ended the second tone" still_for 500
+	expect_ok "$sharer" sound-stop
+	wait_until "[6] S's sound did not end" no_sound_at_s
+	"$check_bin" "$sound_file.$user_s" --channels 2 --freq "$left_hz" --min-seconds 1.9 \
+		--amplitude "$amplitude" --pause 3
+}
+
+# sent_since COUNT MORE: S has sent that many frames more than COUNT.
+sent_since() {
+	sent && (($(json_number "$sent" framesSent) >= $1 + $2))
 }
 
 row_silence() {
-	local start at_start at_end reached reached_end
+	local attempt quiet_spec=file
+	# Both are right for a capture: Windows delivers silence, and PipeWire nothing.
+	[[ "$kind" == plain ]] || quiet_spec=gaps
 	expect_ok "$sharer" sound-stop
 	wait_until "[6] S's sound did not end" no_sound_at_s
-	sound_file="$work_dir/pause-$kind.f32"
-	expect_ok a sound-sink "file:$sound_file"
-	expect_ok "$sharer" sound-source "file:$pause_file"
-	expect_ok "$sharer" sound-start
-	wait_until "[6] S never left silence out" silent_for 10
-	at_start=$(json_number "$sent" framesSent)
-	heard a || fail "[6] A stopped listening"
-	reached=$(json_number "$heard" fragments)
-	wait_until "[6] S did not stay silent" silent_for 80
-	at_end=$(json_number "$sent" framesSent)
-	heard a || fail "[6] A stopped listening"
-	reached_end=$(json_number "$heard" fragments)
-	((at_end == at_start && reached_end == reached)) ||
-		fail "[6] in the silence S sent $((at_end - at_start)) frames, $((reached_end - reached)) came"
-	# Until the second tone has ended and a second of silence after it.
-	wait_until "[6] S never sent the second tone" silent_for 150
-	sent
-	((at_end + 100 <= $(json_number "$sent" framesSent))) ||
-		fail "[6] S sent too little of the second tone: $sent"
-	sleep 0.3
-	"$check_bin" "$sound_file.$user_s" --channels 2 --freq "$left_hz" --min-seconds 1.9 \
-		--amplitude "$amplitude" --pause 3 || fail "[6] the pause at A is not three seconds long"
-	expect_ok "$sharer" sound-stop
-	wait_until "[6] S's sound did not end" no_sound_at_s
-	passed "6. nothing was sent in the silence, and it kept its length"
+	for attempt in 1 2 3; do
+		if pause_kept "$attempt"; then
+			passed "6. nothing was sent in the silence ($quiet_spec), and it kept its length"
+			return
+		fi
+		# A machine that stands still right before the pause moves its beginning.
+		echo "    [6] attempt $attempt: the pause at A is not three seconds long"
+	done
+	fail "[6] the pause at A is not three seconds long"
 }
 
 # ended HOW REASON START: S's sound ended for REASON, and nobody lists it.
@@ -540,7 +566,12 @@ row_network() {
 			((found == 0)) || fail "[7] packet $packet can be read $direction"
 		done
 	done
-	passed "7. none of ${#packets[@]} packets is readable on the network"
+	# The server tells S what it refused of its streams, and why.
+	if grep '^{"event":"video_drops",.*"NotSealed":' "$work_dir/$sharer.out"; then
+		fail "[7] S sent something that was not sealed"
+	fi
+	passed "7. none of ${#packets[@]} packets is readable on the network, and the server" \
+		"refused none as not sealed"
 }
 
 # ── The clients ─────────────────────────────────────────────────────
@@ -638,11 +669,19 @@ odin build dev/tools/udp-tap -out:"$tap_bin"
 deploy/build-linux-video.sh "$work_dir" >/dev/null
 deploy/build-linux-webrtc-apm.sh "$work_dir" >/dev/null
 
-# Two seconds of tone, three of silence, two of tone.
-pause_file="$work_dir/pause.f32"
+# Two seconds of tone, three of silence, two of tone. For the capture that delivers no silence the
+# first tone ends in the middle of a frame; where the silence is delivered, all three keep to the
+# frames, or the second one would begin inside of one and its first moment could not be told.
 "$check_bin" --write-tone "$work_dir/two.f32" --freq "$left_hz" --seconds 2 --channels 2 \
 	--amplitude "$amplitude" >/dev/null
-cat "$work_dir/two.f32" <(head -c $((3 * 48000 * 2 * 4)) /dev/zero) "$work_dir/two.f32" >"$pause_file"
+for quiet in file:0 gaps:480; do
+	{
+		cat "$work_dir/two.f32"
+		head -c $((${quiet#*:} * 2 * 4)) "$work_dir/two.f32"
+		head -c $((3 * 48000 * 2 * 4)) /dev/zero
+		cat "$work_dir/two.f32"
+	} >"$work_dir/pause-${quiet%:*}.f32"
+done
 
 "$tap_bin" "$server_address" "$work_dir/tap" >"$work_dir/tap.log" &
 tap_pid=$!

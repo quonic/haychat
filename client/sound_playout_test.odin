@@ -8,6 +8,7 @@ import "../common"
 import "core:fmt"
 import "core:log"
 import "core:math"
+import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
@@ -787,4 +788,89 @@ testSoundPlaysOnADevice :: proc(t: ^testing.T) {
 	}
 	size := min(len(sides[0]), len(sides[1]), SOUND_SAMPLE_RATE * 4 / 5)
 	soundTestExpectSides(t, sides[0][:size], sides[1][:size], "the device")
+}
+
+// A computer that plays nothing hands over nothing (gaps:), and the listener hears the sound end
+// where it ended, silence of the same length, and the next sound from its first moment on. Whatever
+// part of a frame is left at the end, none of it waits for the next sound, and nothing is made up
+// after it.
+@(test)
+testSoundEndsWhereTheComputerFallsQuiet :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	PAUSE_MS :: 1200
+	dir := configTestCreateTempDir("haychat_sound_gaps")
+	defer configTestRemovePathIfExists(dir)
+	path := configTestJoinPath({dir, "in.f32"})
+	samples := make([]f32, 2 * SOUND_SAMPLE_RATE * SOUND_CHANNELS)
+	defer delete(samples)
+	for toneMS in ([?]int{400, 405, 410, 415}) {
+		tone := toneMS * SOUND_SAMPLES_PER_MS
+		next := tone + PAUSE_MS * SOUND_SAMPLES_PER_MS
+		for &sample, index in samples {
+			at := index / SOUND_CHANNELS
+			hz := at < tone ? 440.0 : at >= next ? 1500.0 : 0
+			sample = 0.5 * f32(math.sin(f64(at) * hz * 2 * math.PI / SOUND_SAMPLE_RATE))
+		}
+		written := os.write_entire_file(path, slice.to_bytes(samples)) == nil
+		testing.expect(t, written, "expected to write the sound")
+		sharer := new(SoundTestSharer)
+		defer free(sharer)
+		SoundTestSharer_init(sharer, t, false, fmt.tprintf("gaps:%s", path))
+		listener := new(SoundTestListener)
+		defer free(listener)
+		SoundTestListener_init(listener, t, false)
+		SoundTestListener_listen(listener, sharer)
+		SoundSender_setTarget(sharer.sender, 128, false, false)
+		heard := make([dynamic]f32, context.temp_allocator)
+		for _ in 0 ..< 220 {
+			for &sent in SoundTestSharer_run(sharer, 10) {
+				fragment := soundTestRelay(&sent)
+				_ = SoundPlayout_push(&listener.session.sound, &fragment, f64(sent.atNS) / 1e6)
+			}
+			before := len(listener.sides[0])
+			if SoundTestListener_turn(listener, f64(sharer.nowNS) / 1e6) {
+				append(&heard, ..listener.sides[0][before:])
+			} else {
+				for _ in 0 ..< VOICE_SOUND_TURN_SAMPLES {
+					append(&heard, 0)
+				}
+			}
+		}
+		// The loudest of each ms: where the first sound begins and ends, and the next one begins.
+		first, last, again := -1, -1, -1
+		for at := 0; at + SOUND_SAMPLES_PER_MS <= len(heard); at += SOUND_SAMPLES_PER_MS {
+			ms := at / SOUND_SAMPLES_PER_MS
+			loudest: f32
+			for sample in heard[at:][:SOUND_SAMPLES_PER_MS] {
+				loudest = max(loudest, abs(sample))
+			}
+			switch {
+			case loudest < 0.05:
+			case first < 0:
+				first = ms
+				last = ms
+			case ms - last < PAUSE_MS / 2:
+				last = ms
+			case again < 0:
+				again = ms
+			}
+		}
+		testing.expectf(
+			t,
+			abs(last + 1 - first - toneMS) <= 2,
+			"%d ms of sound were heard for %d",
+			last + 1 - first,
+			toneMS,
+		)
+		// The buffer may be a little longer after the pause than before it.
+		paused := again - last - 1
+		testing.expectf(t, paused >= PAUSE_MS - 2 && paused <= PAUSE_MS + 25, "%d ms apart", paused)
+		stats := SoundTestListener_stats(listener)
+		testing.expect_value(t, stats.concealed + stats.late + stats.decodeErrors, 0)
+		SoundTestListener_deinit(listener)
+		SoundTestSharer_deinit(sharer)
+		testReleaseLock(t, &videoDatagramSendBridgeTestMutex)
+	}
 }
