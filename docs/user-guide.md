@@ -256,7 +256,8 @@ Your only computer is gone or broken, and you have no other one with HayChat and
 
 That is all. The admin puts your new account in the place of the old one: you get your name, your
 roles and your rooms back, and nobody can use the old account any more. To some rooms somebody has to
-add you again; the admin sees which. The messages on the server stay, but encrypted ones from before,
+add you again. Mostly the admin sees which, but not if they had banned the old account before, so
+remember which rooms you were in. The messages on the server stay, but encrypted ones from before,
 also your direct messages, cannot be read with the new account.
 
 If you still have a computer with your account, but somebody else uses the account too, do
@@ -1763,7 +1764,14 @@ The new account now has the old one's name, roles and rooms, and the old one is 
 "bob (old)". If the old account was an admin, the new one is an admin now; HayChat says so before.
 
 Encrypted rooms are left to do. The list names each with the people who can add your friend there;
-where you can, press **Add**. Ask the others, or tell your friend to ask them.
+where you can, press **Add**. Ask the others, or tell your friend to ask them. If your friend managed
+such a room, they do not any more until somebody makes the new account a manager there.
+
+- **You had banned the old account already?** Then HayChat does not know its encrypted rooms any more.
+  Ask your friend which they were in.
+- **The old account made invite codes?** They still work, and HayChat says how many there are. If
+  somebody else had the account, revoke them under **Invites**.
+- **"This account has a new one already"?** Then press **Has a new account…** in the row of that one.
 
 Was it the wrong account? **Unban** the old one, and take the roles and rooms from the new one by
 hand. The old one keeps its roles meanwhile, but you have to give it its name, **Make admin** and its

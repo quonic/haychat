@@ -87,7 +87,8 @@ ClientServerTransport_translateReplacedAccountPacket :: proc(
 			payload.oldUserId > 0 &&
 			payload.newUserId > 0 &&
 			payload.oldUserId != payload.newUserId &&
-			payload.roomsAdded >= 0
+			payload.roomsAdded >= 0 &&
+			payload.inviteCodes >= 0
 		for room in payload.encryptedRooms {
 			valid = valid && room.roomId > 0
 		}
@@ -323,6 +324,9 @@ NEW_ACCOUNT_CARE_TEXT ::
 	"Only do this if you have seen or heard that it is them, for example in a call."
 NEW_ACCOUNT_ROOMS_TEXT ::
 	"Still to do: only somebody who is in an encrypted room can let the new account in."
+NEW_ACCOUNT_WAS_BANNED_TEXT ::
+	"The old account was banned before, so HayChat does not know its encrypted rooms any more. " +
+	"Ask them which they were in."
 NEW_ACCOUNT_LOOKING_TEXT :: "Looking at what would change…"
 
 NewAccountStage :: enum u8 {
@@ -411,7 +415,7 @@ buildNewAccountView :: proc(
 		view.account = fmt.aprintf("%s · %s", chosen, detail, allocator = allocator)
 	}
 	if form.answered {
-		buildNewAccountChanges(state, serverID, old, user, &view, allocator)
+		buildNewAccountChanges(state, serverID, user, &view, allocator)
 		view.canConfirm = view.stage == .Check && !view.pending
 	}
 	if len(form.addError) > 0 {
@@ -507,14 +511,14 @@ buildNewAccountChoices :: proc(
 buildNewAccountChanges :: proc(
 	state: ^State,
 	serverID: int,
-	old, new: common.UserSummary,
+	new: common.UserSummary,
 	view: ^NewAccountView,
 	allocator := context.temp_allocator,
 ) {
 	form := &state.serverSettings.newAccount
 	answer := &form.answer
 	done := answer.confirmed
-	lines := make([dynamic]string, 0, 6, allocator)
+	lines := make([dynamic]string, 0, 8, allocator)
 	line :: proc(lines: ^[dynamic]string, format: string, args: ..any) {
 		append(lines, fmt.aprintf(format, ..args, allocator = lines.allocator))
 	}
@@ -579,8 +583,23 @@ buildNewAccountChanges :: proc(
 		line(
 			&lines,
 			"The old account %s banned and is called %s from then on. What it wrote stays.",
-			old.isBanned ? "stays" : "will be",
+			answer.wasBanned ? "stays" : "will be",
 			oldName,
+		)
+	}
+	if answer.wasBanned {
+		append(&lines, NEW_ACCOUNT_WAS_BANNED_TEXT)
+	}
+	if answer.inviteCodes > 0 {
+		one := answer.inviteCodes == 1
+		line(
+			&lines,
+			"The old account made %d invite %s that still %s. If somebody else had this account, " +
+			"revoke %s under Invites.",
+			answer.inviteCodes,
+			one ? "code" : "codes",
+			one ? "works" : "work",
+			one ? "it" : "them",
 		)
 	}
 	if !done && len(answer.encryptedRooms) > 0 {

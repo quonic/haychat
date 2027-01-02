@@ -121,6 +121,8 @@ HeadlessAdminReplacedAccountJSON :: struct {
 	restricted:        bool,
 	restrictedChanged: bool,
 	roomsAdded:        int,
+	wasBanned:         bool,
+	inviteCodes:       int,
 	encryptedRooms:    []HeadlessReplacedAccountRoomJSON,
 	failedRoomIDs:     []int,
 }
@@ -276,6 +278,8 @@ headlessRenderModerationEvent :: proc(
 				restricted = answer.isRestricted,
 				restrictedChanged = answer.restrictedChanged,
 				roomsAdded = answer.roomsAdded,
+				wasBanned = answer.wasBanned,
+				inviteCodes = answer.inviteCodes,
 				encryptedRooms = rooms,
 				failedRoomIDs = answer.failedRoomIds[:],
 			},

@@ -1244,18 +1244,22 @@ either request ("Admin permission required").
   kicks, bans and video stops of a minute.
 - **The answer** to both is `ServerAdminReplacedAccount` (288), and never `ServerAdminActionResult`:
   `{oldUserId, newUserId, confirmed, name, oldName, roleIds, becomesAdmin, isRestricted,
-  restrictedChanged, roomsAdded, encryptedRooms, failedRoomIds}`. `name` is what the new account is
+  restrictedChanged, roomsAdded, wasBanned, inviteCodes, encryptedRooms, failedRoomIds}`. `name` is what the new account is
   called from then on, `oldName` the old one; `roleIds` are the roles that the new account did not
   have, without `admin`, which is `becomesAdmin`; `roomsAdded` counts rooms that are not encrypted.
   `encryptedRooms` are those of the old account in which the new one is not:
   `AdminReplacedAccountRoom{roomId, name, managerIds, membersCanAdd, youCanAdd}` names who can add it
   there with `ClientAddRoomMember`, which for an encrypted room carries a signed entry of the member
-  log. `failedRoomIds` is as for a ban.
+  log. With `wasBanned` the old account was banned before and left its encrypted rooms then, which are
+  not among them. `failedRoomIds` is as for a ban. `inviteCodes` counts the codes of the old account
+  that still work; they stay as they are.
 - **Refusals** (`ServerProtocolError`), after which nothing has changed: "Unknown user", "This is one
   account. Choose the new account of the same person.", "This is the account you are using right
   now. Sign in with your new account and do it there, or ask another admin.", "The new account is
-  banned. Unban it first." and "That name is already in use on this server" when no free name is left
-  for the old account.
+  banned. Unban it first.", "That name is already in use on this server" when no free name is left for
+  the old account, and "This account has a new one already: bob. Choose that one's row instead." for
+  a banned account that the moderation log has a ReplaceAccount entry about since its ban (without the
+  name when that account is gone).
   `newUserId` may be the sender's own account.
 - **What the others get** is what they get when somebody changes the accounts in the database: the
   ban and the new name of the old account, then name, roles, rooms and restriction of the new one.

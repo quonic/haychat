@@ -307,6 +307,21 @@ testNewAccountIsAskedAboutAndThenReplaced :: proc(t: ^testing.T) {
 		"what would change",
 	)
 	testExpectString(t, view.adminText, "", "no admin")
+	before := newAccountTestAnswer(false)
+	before.wasBanned = true
+	before.inviteCodes = 2
+	before.encryptedRooms = nil
+	_ = newAccountTestReceive(&state, .ServerAdminReplacedAccount, before)
+	testExpectString(
+		t,
+		strings.join(newAccountTestView(t, &state).lines[3:], "|", context.temp_allocator),
+		"The old account stays banned and is called bob (old) from then on. What it wrote " +
+		"stays.|" +
+		NEW_ACCOUNT_WAS_BANNED_TEXT +
+		"|The old account made 2 invite codes that still work. If somebody else had this " +
+		"account, revoke them under Invites.",
+		"what would change for a banned account with invite codes",
+	)
 
 	// A refusal keeps what was asked, and the change can be tried again.
 	testing.expect(t, State_confirmNewAccount(&state), "expected the change sent")
@@ -328,6 +343,8 @@ testNewAccountIsAskedAboutAndThenReplaced :: proc(t: ^testing.T) {
 	done.becomesAdmin = true
 	done.isRestricted = true
 	done.restrictedChanged = true
+	done.wasBanned = true
+	done.inviteCodes = 1
 	done.roomsAdded = 1
 	done.roleIds = newAccountTestInts(2)
 	done.failedRoomIds = newAccountTestInts(8)
@@ -343,7 +360,10 @@ testNewAccountIsAskedAboutAndThenReplaced :: proc(t: ^testing.T) {
 		strings.join(view.lines, "|", context.temp_allocator),
 		"Done. The new account is called bob.|It got the role helpers.|It came into 1 room.|" +
 		"It is restricted, as the old account was.|The old account is called bob (old) and is " +
-		"banned. What it wrote is still there.",
+		"banned. What it wrote is still there.|The old account was banned before, so HayChat does " +
+		"not know its encrypted rooms any more. Ask them which they were in.|The old account made " +
+		"1 invite code that still works. If somebody else had this account, revoke it under " +
+		"Invites.",
 		"what was done",
 	)
 	testExpectString(t, view.adminText, "The new account is an admin now.", "an admin")
@@ -627,6 +647,7 @@ testHeadlessReplaceAccount :: proc(t: ^testing.T) {
 		`{"event":"admin_replaced_account","serverID":1941,"oldID":9,"newID":30,` +
 		`"confirmed":true,"name":"bob","oldName":"bob (old)","roleIDs":[2,3],` +
 		`"becomesAdmin":false,"restricted":false,"restrictedChanged":false,"roomsAdded":2,` +
+		`"wasBanned":false,"inviteCodes":0,` +
 		`"encryptedRooms":[{"roomID":7,"name":"vault","managerIDs":[3],"membersCanAdd":false,` +
 		`"youCanAdd":true}],"failedRoomIDs":[]}`,
 		"admin_replaced_account",

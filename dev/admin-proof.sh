@@ -725,6 +725,7 @@ refused a "This is the account you are using right now. Sign in with your new ac
 # What A is told: the same for the question and the change.
 told="\"name\":\"$nickname_o\",\"oldName\":\"$nickname_o \\(old\\)\",\"roleIDs\":\\[$keepers\\],"
 told+="\"becomesAdmin\":false,\"restricted\":false,\"restrictedChanged\":false,\"roomsAdded\":2,"
+told+="\"wasBanned\":false,\"inviteCodes\":0,"
 told+="\"encryptedRooms\":\\[\\{\"roomID\":$vault,\"name\":\"adm-vault-$run_tag\","
 told+="\"managerIDs\":\\[$user_a\\],\"membersCanAdd\":false,\"youCanAdd\":true\\}\\],"
 told+="\"failedRoomIDs\":\\[\\]\\}$"

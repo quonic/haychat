@@ -3594,6 +3594,7 @@ DatabaseAdminOutcome :: enum u8 {
 	HolderOutranks, // The change would reach a holder who ranks as high or higher
 	RestrictedRoom, // The role opens a room to a restricted account, whose members others manage
 	SameAccount, // Protocol 62 (#467): an account in its own place
+	AlreadyReplaced, // Protocol 62 (#467): a banned account that has a new one already
 }
 
 // user (nickname owned) is the target's directory entry after the action, isOnline false (the

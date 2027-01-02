@@ -396,6 +396,8 @@ MainRouterState_adminRefusalMessage :: proc(
 		return "This would change what someone who does not rank below you may do"
 	case .SameAccount:
 		return "This is one account. Choose the new account of the same person."
+	case .AlreadyReplaced:
+		return REPLACED_ALREADY_MESSAGE
 	case .RestrictedRoom:
 		return(
 			"This account is restricted, and the role opens a room whose members " +

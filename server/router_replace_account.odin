@@ -16,6 +16,9 @@ import "core:fmt"
 // new account so have its roles and rooms at once. Like every admin action the change outlives
 // the session that asked.
 
+// The refusal of an account that has a new one already, when that one is gone.
+REPLACED_ALREADY_MESSAGE :: "This account has a new one already. Choose that one's row instead."
+
 MainRouterState_handleClientAdminReplaceAccount :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -71,12 +74,14 @@ MainRouterState_handleReplaceAccountResult :: proc(
 	}
 	if result.outcome != .Applied {
 		if asking {
-			MainRouterState_sendProtocolError(
-				pm,
-				state,
-				request.peerID,
-				MainRouterState_adminRefusalMessage(.ReplaceAccount, result.outcome),
-			)
+			message := MainRouterState_adminRefusalMessage(.ReplaceAccount, result.outcome)
+			if result.outcome == .AlreadyReplaced && len(result.answer.name) > 0 {
+				message = fmt.tprintf(
+					"This account has a new one already: %s. Choose that one's row instead.",
+					common.nameInText(result.answer.name),
+				)
+			}
+			MainRouterState_sendProtocolError(pm, state, request.peerID, message)
 		}
 		return
 	}

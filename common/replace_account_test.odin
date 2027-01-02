@@ -37,6 +37,8 @@ testReplaceAccountPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 			isRestricted = true,
 			restrictedChanged = true,
 			roomsAdded = 5,
+			wasBanned = true,
+			inviteCodes = 2,
 			failedRoomIds = slice.clone_to_dynamic([]int{8}),
 		}
 		append(

@@ -295,6 +295,112 @@ testReplaceAccountAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 }
 
+// An account has one new account while it is banned: whatever became of the ban's reason, the next
+// one goes in the place of that one. After an unban it can have another.
+@(test)
+testReplaceAccountOnceAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "replace_once")
+	admin := databaseHierarchyTestUser(conn, "rita")
+	databaseAdminTestGrant(conn, admin)
+	old := databaseHierarchyTestUser(conn, "bob")
+	first := databaseHierarchyTestUser(conn, "bob2")
+	second := databaseHierarchyTestUser(conn, "bob3")
+	{
+		response, result := replaceTestRun(conn, admin, old, first)
+		defer IPC__database_query_response_deinit(response)
+		assert(
+			result.outcome == .Applied && !result.answer.wasBanned,
+			fmt.tprintf("expected the change, got %v", result),
+		)
+	}
+	databaseHierarchyTestExec(
+		conn,
+		fmt.tprintf("UPDATE users SET ban_reason = 'spam' WHERE id = %d", old),
+	)
+	{
+		response, result := replaceTestRun(conn, admin, old, second)
+		defer IPC__database_query_response_deinit(response)
+		assert(
+			result.outcome == .AlreadyReplaced && result.answer.name == "bob",
+			fmt.tprintf("expected the other new account named, got %v", result),
+		)
+	}
+	// Unbanned, and banned for something else since.
+	databaseHierarchyTestExec(
+		conn,
+		fmt.tprintf(
+			"UPDATE users SET banned_at = CURRENT_TIMESTAMP + interval '1 s' WHERE id = %d",
+			old,
+		),
+	)
+	{
+		response, result := replaceTestRun(conn, admin, old, second)
+		defer IPC__database_query_response_deinit(response)
+		assert(
+			result.outcome == .Applied && result.answer.wasBanned,
+			fmt.tprintf("expected another new account after an unban, got %v", result),
+		)
+	}
+	databaseHierarchyTestExec(
+		conn,
+		fmt.tprintf("UPDATE users SET banned_at = NULL WHERE id = %d", old),
+	)
+	third := databaseHierarchyTestUser(conn, "bob4")
+	response, result := replaceTestRun(conn, admin, old, third)
+	defer IPC__database_query_response_deinit(response)
+	assert(
+		result.outcome == .Applied && !result.answer.wasBanned,
+		fmt.tprintf("expected another new account of an unbanned one, got %v", result),
+	)
+}
+
+// The codes of the old account that still work are counted and left as they are.
+@(test)
+testReplaceAccountInviteCodesAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "replace_codes")
+	admin := databaseHierarchyTestUser(conn, "rita")
+	databaseAdminTestGrant(conn, admin)
+	old := databaseHierarchyTestUser(conn, "bob")
+	new := databaseHierarchyTestUser(conn, "bob2")
+	invited := replaceTestRoom(conn, "games", 3, admin)
+	public := replaceTestRoom(conn, "hall", 1, admin)
+	code :: proc(conn: pg.Conn, creator: int, columns, values: string) {
+		_, _ = registrationTestCode(
+			conn,
+			fmt.tprintf("created_by_user_id, %s", columns),
+			fmt.tprintf("%d, %s", creator, values),
+		)
+	}
+	code(conn, old, "max_uses, uses", "2, 1")
+	code(conn, old, "expires_at", "CURRENT_TIMESTAMP + interval '1 day'")
+	code(conn, old, "restricted, room_id", fmt.tprintf("true, %d", invited))
+	// None of these lets anybody in, or it is somebody else's.
+	code(conn, old, "max_uses, uses", "2, 2")
+	code(conn, old, "expires_at", "CURRENT_TIMESTAMP - interval '1 day'")
+	code(conn, old, "revoked_at", "CURRENT_TIMESTAMP")
+	code(conn, old, "restricted, room_id", fmt.tprintf("true, %d", public))
+	code(conn, new, "max_uses", "2")
+	response, result := replaceTestRun(conn, admin, old, new)
+	defer IPC__database_query_response_deinit(response)
+	assert(
+		result.outcome == .Applied && result.answer.inviteCodes == 3,
+		fmt.tprintf("expected three codes that work, got %v", result),
+	)
+	assert(
+		databaseAdminTestValue(conn, "SELECT count(*) FROM invites WHERE revoked_at IS NULL") ==
+		"7",
+		"expected no code revoked",
+	)
+}
+
 @(test)
 testReplaceAdminAndRestrictedAccountsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	_ = t
@@ -447,6 +553,9 @@ testReplaceAccountRefusalsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		{admin, old, old, .SameAccount, "one account twice"},
 		{admin, nobody, new, .UnknownUser, "an unknown old account"},
 		{admin, old, nobody, .UnknownUser, "an unknown new account"},
+		{admin, nobody, nobody + 1, .UnknownUser, "two unknown accounts"},
+		{moderator, nobody, nobody + 1, .NotAdmin, "two unknown accounts, by no admin"},
+		{nobody, nobody + 1, nobody + 2, .NotAdmin, "three unknown accounts"},
 		{admin, admin, new, .SelfTarget, "the only admin's own account"},
 		{admin, old, banned, .BannedTarget, "a banned new account"},
 	}
@@ -632,6 +741,32 @@ testReplaceAccountEncryptedRoomsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		roomLogTestIDs(result.changes.accounts[0].account.failedRoomIDs[:]) ==
 			fmt.tprint(damaged.roomID),
 		fmt.tprintf("expected the removals for the router, got %v", result.changes.accounts[0]),
+	)
+
+	// An account that an admin banned before left its rooms then, so the answer says that.
+	stolen := roomLogTestAccount(conn, "erin")
+	found := roomLogTestAccount(conn, "erin2")
+	_ = roomLogTestBanRoom(conn, serverKey, alice, "f stolen", {stolen})
+	ban := databaseExecuteRequest(
+		conn,
+		common.DatabaseAdminUserRequest {
+			action = .Ban,
+			actorUserId = admin.userID,
+			targetUserId = stolen.userID,
+			banned = true,
+			serverIdentityPublicKey = serverKey,
+		},
+	)
+	defer IPC__database_query_response_deinit(ban)
+	assert(ban.success, fmt.tprintf("expected the ban: %s", ban.message))
+	late, lateResult := replaceTestRun(conn, admin.userID, stolen.userID, found.userID, serverKey)
+	defer IPC__database_query_response_deinit(late)
+	assert(
+		lateResult.outcome == .Applied &&
+		lateResult.answer.wasBanned &&
+		len(lateResult.answer.encryptedRooms) == 0 &&
+		!result.answer.wasBanned,
+		fmt.tprintf("expected to hear of the ban from before, got %v", lateResult.answer),
 	)
 }
 

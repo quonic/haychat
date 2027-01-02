@@ -16,6 +16,10 @@ package common
 // The server says nothing to anybody about the two being the same person, and no check mark
 // moves: the other members see a new account and compare its safety number as with any other.
 //
+// An account that was banned before left its encrypted rooms then, and nobody can say which they
+// were (wasBanned). One that has a new account already is refused until somebody unbans it. The
+// invite codes that it made go on working, as after any ban, so the answer counts them.
+//
 // The same message with confirmed false asks what would happen. The server then does all of it and
 // takes it back, so that the answer is the one that the change gives.
 
@@ -80,6 +84,9 @@ ServerAdminReplacedAccountPayload :: struct {
 	isRestricted:      bool, // The new account, after it
 	restrictedChanged: bool,
 	roomsAdded:        int,
+	// The old account was banned before, so encryptedRooms lacks those that it left then.
+	wasBanned:         bool,
+	inviteCodes:       int, // Of the old account, those that still work
 	encryptedRooms:    [dynamic]AdminReplacedAccountRoom,
 	// Encrypted rooms that still list the old account, as in ServerAdminActionResult.
 	failedRoomIds:     [dynamic]int,
@@ -111,10 +118,12 @@ DatabaseReplaceAccountRequest :: struct {
 	serverIdentityPublicKey: IdentityPublicKeyBytes, // As for a ban
 }
 
-// Everything is owned, and set only when outcome is Applied. changes has the two accounts as they
-// are afterwards, the old one first with the encrypted rooms it left, the new one with the Public
-// rooms it joined (addedRoomIDs), and the other memberships that changed. After a question
-// (answer.confirmed false) none of it is true, and the router drops it.
+// Everything is owned, and set only when outcome is Applied, except answer.name: when it is
+// AlreadyReplaced, that is what the new account it has already is called, if that is still there.
+// changes has the two accounts as they are afterwards, the old one first with the encrypted rooms
+// it left, the new one with the Public rooms it joined (addedRoomIDs), and the other memberships
+// that changed. After a question (answer.confirmed false) none of it is true, and the router drops
+// it.
 DatabaseReplaceAccountResult :: struct {
 	outcome: DatabaseAdminOutcome,
 	answer:  ServerAdminReplacedAccountPayload,

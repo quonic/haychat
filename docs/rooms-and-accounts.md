@@ -359,7 +359,14 @@ happens in one transaction: when a part is refused, nothing has changed.
   In a room with From join history it joins now, and sees what is written from now on.
 - **Encrypted rooms** are left to do: the server cannot let anybody in. The result names each and who
   can add the person there: the managers, or every member of a Member invite room. Where the admin
-  is one of them, the result has the button.
+  is one of them, the result has the button. The new account manages none of these rooms until
+  somebody makes it a manager there. An account that was banned before left its encrypted rooms then,
+  and the server cannot say which they were: the preview and the result say so, and the person has to
+  tell.
+- **Invite codes** that the old account made still work, with the roles they give, as after any ban.
+  The preview and the result say how many, and an admin can revoke them under **Invites**.
+- **Once.** While it is banned, an account that has a new one cannot get another. The refusal names the
+  one it has, whose row is the right one then. After an unban it works again.
 - **What stays as it is:** the server tells nobody that the two are one person. Contacts compare the
   new account's safety number like anybody's, and the conversations with the old one stay with it.
 - **An admin's account** can be replaced too; the admin sees before that the new account will be an

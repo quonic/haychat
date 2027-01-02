@@ -24,25 +24,41 @@ import "pg"
 // - unknown_user: one of the two does not exist.
 // - self: the old account is the requester's own. It would be banned in the middle of it, and
 //   since the requester stays an admin, the server always keeps one.
+// - already_replaced: the old account has a new one: it is banned, and the log has a ReplaceAccount
+//   entry about it since then. A ban of a banned account keeps the time (DATABASE_ADMIN_BAN_SQL),
+//   and after an unban the entry does not count any more.
 // - banned_target: the new account is banned.
 //
 // The new account may be the requester's own, and the old one may be banned already or an admin.
 
-// $1 the requester, $2 the old account, $3 the new one. Locks the two by ID.
+// Locks the two accounts $1 and $2, those that exist.
 @(private = "file")
 DATABASE_REPLACE_LOCK_SQL ::
 	"SELECT id FROM users WHERE id IN ($1::bigint, $2::bigint) ORDER BY id FOR UPDATE"
 
+// $1 the requester, $2 the old account, $3 the new one. Always one row: the outcome, the old
+// account's name, whether it is banned, what the new one that it has already is called, and how
+// many invite codes it made that still work (the conditions of DATABASE_REGISTER_SQL).
 @(private = "file")
 DATABASE_REPLACE_DECIDE_SQL ::
 	"SELECT CASE WHEN NOT " + DATABASE_ACTOR_IS_ADMIN_SQL + " THEN 'not_admin' " +
 	"WHEN $2::bigint = $3::bigint THEN 'same_account' " +
 	"WHEN o.id IS NULL OR n.id IS NULL THEN 'unknown_user' " +
 	"WHEN $1::bigint = $2::bigint THEN 'self' " +
+	"WHEN l.id IS NOT NULL THEN 'already_replaced' " +
 	"WHEN n.banned_at IS NOT NULL THEN 'banned_target' " +
-	"ELSE 'applied' END, COALESCE(o.nickname, '') " +
+	"ELSE 'applied' END, COALESCE(o.nickname, ''), (o.banned_at IS NOT NULL)::text, " +
+	"COALESCE((SELECT s.nickname FROM users s WHERE s.id = l.new_user_id), ''), " +
+	"(SELECT count(*) FROM invites i WHERE i.created_by_user_id = $2::bigint " +
+	"AND i.revoked_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > CURRENT_TIMESTAMP) " +
+	"AND (i.max_uses IS NULL OR i.uses < i.max_uses) " +
+	"AND (NOT i.restricted OR EXISTS (SELECT 1 FROM rooms r WHERE r.id = i.room_id " +
+	"AND r.access IN (2, 3) AND NOT r.encrypted)))::text " +
 	"FROM (SELECT 1) x LEFT JOIN users o ON o.id = $2::bigint " +
-	"LEFT JOIN users n ON n.id = $3::bigint"
+	"LEFT JOIN users n ON n.id = $3::bigint " +
+	"LEFT JOIN LATERAL (SELECT e.id, e.new_user_id FROM moderation_log e " +
+	"WHERE e.target_user_id = o.id AND e.action = " + DATABASE_MODERATION_REPLACE_ACCOUNT_SQL +
+	" AND e.created_at >= o.banned_at ORDER BY e.id DESC LIMIT 1) l ON true"
 
 // Whether $1 looks like the name of another account than $2 (#304). $3 is the pattern of the
 // characters that names are compared without.
@@ -181,7 +197,14 @@ databaseReplaceAccountInTransaction :: proc(
 	oldText := fmt.tprint(request.oldUserId)
 	newText := fmt.tprint(request.newUserId)
 
-	locked := databaseReplaceStep(conn, DATABASE_REPLACE_LOCK_SQL, {oldText, newText}, &failure)
+	// Without either account there is nothing to lock, and the next step says so.
+	locked := databaseReplaceStep(
+		conn,
+		DATABASE_REPLACE_LOCK_SQL,
+		{oldText, newText},
+		&failure,
+		canBeEmpty = true,
+	)
 	if locked == nil {
 		return failure, true
 	}
@@ -203,15 +226,20 @@ databaseReplaceAccountInTransaction :: proc(
 		return databaseErrorResponse(strings.clone("database returned an unknown outcome")), true
 	}
 	result.outcome = outcome
+	answer := &result.answer
+	if outcome == .AlreadyReplaced {
+		answer.name = databaseGetText(decided, 0, 3)
+	}
 	if outcome != .Applied {
 		return {}, false
 	}
 
-	answer := &result.answer
 	answer.oldUserId = request.oldUserId
 	answer.newUserId = request.newUserId
 	answer.confirmed = request.confirmed
 	answer.name = databaseGetText(decided, 0, 1)
+	answer.wasBanned = databaseGetBool(decided, 0, 2)
+	answer.inviteCodes = databaseGetIntOrZero(decided, 0, 4)
 	oldName, nameFound, nameFailure, nameFailed := databaseFreeOldName(
 		conn,
 		answer.name,

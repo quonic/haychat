@@ -2856,6 +2856,9 @@ user_new_ivan=$(run_sql "SELECT id FROM users WHERE nickname = '$nickname_new_iv
 role_ivan=$(run_sql "INSERT INTO server_roles (name, permissions) VALUES ('$ivans_role', 0)
 	RETURNING id")
 run_sql "INSERT INTO user_server_roles (user_id, role_id) VALUES ($user_ivan, $role_ivan)" >/dev/null
+# The preview and the result say that it still works.
+run_sql "INSERT INTO invites (code_hash, created_by_user_id, max_uses)
+	VALUES (sha256('ivan $run_tag'), $user_ivan, 1)" >/dev/null
 expect_ok judy room-create text,admin-invite,encrypted,managers=none "$ivans_room"
 room_line=$(wait_for_match judy \
 	"^\\{\"event\":\"room_log\",.*\"logVersion\":1,.*\"access\":3,") ||
@@ -2887,6 +2890,7 @@ wait-id 5000 admin-new-account-choice 1 $user_ivan $user_new_ivan
 click-id admin-new-account-choice 1 $user_ivan $user_new_ivan
 scroll-until "Replace account" 760 400 1 10000
 wait-text "Only do this if you have seen or heard that it is them, for example in a call." 5000
+wait-text "The old account made 1 invite code that still works. If somebody else had this account, revoke it under Invites." 5000
 wait 700
 screenshot ${replace_shots[1]}
 click-id admin-new-account-confirm 1 $user_ivan

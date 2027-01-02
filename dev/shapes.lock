@@ -952,6 +952,7 @@ ServerAdminReplacedAccountPayload.becomesAdmin: bool
 ServerAdminReplacedAccountPayload.confirmed: bool
 ServerAdminReplacedAccountPayload.encryptedRooms: [dynamic]AdminReplacedAccountRoom
 ServerAdminReplacedAccountPayload.failedRoomIds: [dynamic]int
+ServerAdminReplacedAccountPayload.inviteCodes: int
 ServerAdminReplacedAccountPayload.isRestricted: bool
 ServerAdminReplacedAccountPayload.name: string
 ServerAdminReplacedAccountPayload.newUserId: int
@@ -960,6 +961,7 @@ ServerAdminReplacedAccountPayload.oldUserId: int
 ServerAdminReplacedAccountPayload.restrictedChanged: bool
 ServerAdminReplacedAccountPayload.roleIds: [dynamic]int
 ServerAdminReplacedAccountPayload.roomsAdded: int
+ServerAdminReplacedAccountPayload.wasBanned: bool
 ServerAdminRoomChangedPayload.change: AdminRoomChange
 ServerAdminRoomChangedPayload.roomId: int
 ServerAdminRoomLogStatusPayload.checkedRooms: int

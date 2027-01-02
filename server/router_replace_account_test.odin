@@ -323,6 +323,7 @@ testMainRouterReplaceAccountRefusals :: proc(t: ^testing.T) {
 		},
 		{.BannedTarget, "The new account is banned. Unban it first."},
 		{.NicknameTaken, "That name is already in use on this server"},
+		{.AlreadyReplaced, REPLACED_ALREADY_MESSAGE},
 	}
 	for row in rows {
 		for confirmed in ([]bool{false, true}) {
@@ -335,6 +336,16 @@ testMainRouterReplaceAccountRefusals :: proc(t: ^testing.T) {
 			routerTestExpectNoNetworkMessage(&h, "expected only the refusal")
 		}
 	}
+	replaceRouterTestAnswer(
+		&h,
+		replaceRouterTestAsk(&h, &clients[0], true),
+		{outcome = .AlreadyReplaced, answer = {name = strings.clone("bob")}},
+	)
+	routerTestExpectProtocolError(
+		&h,
+		peers[:],
+		"This account has a new one already: bob. Choose that one's row instead.",
+	)
 
 	for payload in ([?]common.ClientAdminReplaceAccountPayload {
 			{oldUserId = 0, newUserId = 44},
