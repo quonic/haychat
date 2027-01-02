@@ -48,7 +48,7 @@ set -euo pipefail
 #      log has the entry.
 #   9. the sound of a shared screen (protocol 61, #226), as the server sees it: A announces it
 #      without a source (sound-announce) and sends made-up frames (sound-send, each twice), and B,
-#      whose client plays no such sound, asks by hand (sound-ask): a start without a
+#      who does not watch that screen, asks by hand (sound-ask): a start without a
 #      screen is refused, and one while the admin has sound off; B gets nothing without asking,
 #      and then each frame once; B's client lists no such stream of its own accord and sends no
 #      wish for it; turning sound off ends it and leaves the screen; the screen's end ends it.

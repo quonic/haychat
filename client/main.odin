@@ -309,6 +309,8 @@ State_initFromConfig :: proc(config: Config) -> (init_state: State) {
 		State_openSettings(&init_state)
 	}
 	State_setVoiceEngineTemplate(&init_state, voiceDefaultEngineTemplate(init_state.config))
+	// Whoever watches a screen hears its sound (#226).
+	State_soundSetPlayed(&init_state, true)
 	return
 }
 

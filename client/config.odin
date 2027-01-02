@@ -80,6 +80,10 @@ Config :: struct {
 	// Whether a small picture of the call shows over the other rooms and screens (#225,
 	// video_pip.odin); on by default.
 	video_picture_in_picture: Maybe(bool) `json:"video_picture_in_picture,omitempty"`,
+	// Whether a shared screen comes with this computer's sound (#226, sound_ui.odin): the last
+	// choice. Unset until there was one, and then a shared screen has no sound either. Read it
+	// through Config_shareSound.
+	share_sound:            Maybe(bool) `json:"share_sound,omitempty"`,
 	// The directory next to keys/ that still holds the key stores a key import restored (#84,
 	// key_backup_profile.odin), from the moment the import's config.json is written until the
 	// directory has become keys/. Only an import sets it. While it is set, the stores in keys/
@@ -210,13 +214,16 @@ Server :: struct {
 	unknown:                   string `json:"-"`,
 }
 
-// One user's voice playback on one server, as only this client hears it. user_id is the
-// server's account ID. volume is a linear gain from 0 to SERVER_USER_VOICE_VOLUME_MAX (2,
-// i.e. 200 %); unset means 1. muted drops the user's voice before it is decoded.
+// How one user is played on one server, as only this client hears it. user_id is the server's
+// account ID. volume is a linear gain from 0 to SERVER_USER_VOICE_VOLUME_MAX (2, i.e. 200 %); unset
+// means 1. muted drops the user's voice before it is decoded. screen_volume and screen_muted are
+// the same for the sound of the screens they share (#226); a client before them drops both.
 ServerUserVoice :: struct {
-	user_id: int,
-	volume:  Maybe(f32) `json:"volume,omitempty"`,
-	muted:   bool `json:"muted,omitempty"`,
+	user_id:       int,
+	volume:        Maybe(f32) `json:"volume,omitempty"`,
+	muted:         bool `json:"muted,omitempty"`,
+	screen_volume: Maybe(f32) `json:"screen_volume,omitempty"`,
+	screen_muted:  bool `json:"screen_muted,omitempty"`,
 }
 
 // Reads where the config lives (APPDATA on Windows, XDG_CONFIG_HOME or ~/.config on Linux).
@@ -942,16 +949,44 @@ SERVER_USER_VOICE_MAX_ENTRIES :: 256
 // A user's voice entry made valid: the volume clamped to 0..SERVER_USER_VOICE_VOLUME_MAX
 // (unset or NaN is 1).
 serverUserVoiceVolume :: proc(entry: ServerUserVoice) -> f32 {
-	volume, hasVolume := entry.volume.?
+	return serverUserVolume(entry.volume)
+}
+
+// The same for the sound of the user's shared screens.
+serverUserScreenVolume :: proc(entry: ServerUserVoice) -> f32 {
+	return serverUserVolume(entry.screen_volume)
+}
+
+@(private = "file")
+serverUserVolume :: proc(stored: Maybe(f32)) -> f32 {
+	volume, hasVolume := stored.?
 	if !hasVolume || math.is_nan(volume) {
 		return 1
 	}
 	return clamp(volume, 0, SERVER_USER_VOICE_VOLUME_MAX)
 }
 
-// Whether the entry changes anything; default entries are not stored.
-serverUserVoiceIsDefault :: proc(volume: f32, muted: bool) -> bool {
-	return volume == 1 && !muted
+// entry as it is stored: valid volumes, and 1 as unset.
+@(private = "file")
+serverUserVoiceClean :: proc(entry: ServerUserVoice) -> ServerUserVoice {
+	clean := ServerUserVoice {
+		user_id      = entry.user_id,
+		muted        = entry.muted,
+		screen_muted = entry.screen_muted,
+	}
+	if volume := serverUserVoiceVolume(entry); volume != 1 {
+		clean.volume = volume
+	}
+	if volume := serverUserScreenVolume(entry); volume != 1 {
+		clean.screen_volume = volume
+	}
+	return clean
+}
+
+// Whether a clean entry changes anything; default entries are not stored.
+@(private = "file")
+serverUserVoiceIsDefault :: proc(clean: ServerUserVoice) -> bool {
+	return clean == {user_id = clean.user_id}
 }
 
 // Makes the per-server settings of a loaded or hand-edited config usable: trims the per-server
@@ -989,16 +1024,12 @@ Config_validateServers :: proc(config: ^Config) {
 			for later in server.user_voice[index + 1:] {
 				repeated ||= later.user_id == entry.user_id
 			}
-			volume := serverUserVoiceVolume(entry)
-			if repeated || serverUserVoiceIsDefault(volume, entry.muted) {
+			entry = serverUserVoiceClean(entry)
+			if repeated || serverUserVoiceIsDefault(entry) {
 				continue
 			}
 			if kept == SERVER_USER_VOICE_MAX_ENTRIES {
 				break
-			}
-			entry.volume = nil
-			if volume != 1 {
-				entry.volume = volume
 			}
 			server.user_voice[kept] = entry
 			kept += 1
@@ -1012,47 +1043,74 @@ Config_validateServers :: proc(config: ^Config) {
 	}
 }
 
-// The volume and local mute this client applies to userID's voice on server.
-Server_userVoice :: proc(server: Server, userID: int) -> (volume: f32, muted: bool) {
+// What server's config has for userID; an entry with nothing but the ID when there is none.
+@(private = "file")
+Server_userEntry :: proc(server: Server, userID: int) -> ServerUserVoice {
 	for entry in server.user_voice {
 		if entry.user_id == userID {
-			return serverUserVoiceVolume(entry), entry.muted
+			return entry
 		}
 	}
-	return 1, false
+	return {user_id = userID}
 }
 
-// Stores userID's volume and mute on server, dropping the entry when both are the default.
-// Returns false when the user is new and the server already has SERVER_USER_VOICE_MAX_ENTRIES.
-Server_setUserVoice :: proc(server: ^Server, userID: int, volume: f32, muted: bool) -> bool {
-	if userID <= 0 {
+// Stores next in the place of what server has for that user, and drops the entry when everything in
+// it is the default. Returns false when the user is new and the server already has
+// SERVER_USER_VOICE_MAX_ENTRIES.
+@(private = "file")
+Server_setUserEntry :: proc(server: ^Server, next: ServerUserVoice) -> bool {
+	if next.user_id <= 0 {
 		return false
 	}
-	clean := serverUserVoiceVolume({volume = volume})
-	stored: Maybe(f32)
-	if clean != 1 {
-		stored = clean
-	}
-	for index in 0 ..< len(server.user_voice) {
-		if server.user_voice[index].user_id != userID {
+	clean := serverUserVoiceClean(next)
+	isDefault := serverUserVoiceIsDefault(clean)
+	for &entry, index in server.user_voice {
+		if entry.user_id != clean.user_id {
 			continue
 		}
-		if serverUserVoiceIsDefault(clean, muted) {
+		if isDefault {
 			ordered_remove(&server.user_voice, index)
 		} else {
-			server.user_voice[index].volume = stored
-			server.user_voice[index].muted = muted
+			entry = clean
 		}
 		return true
 	}
-	if serverUserVoiceIsDefault(clean, muted) {
+	if isDefault {
 		return true
 	}
 	if len(server.user_voice) >= SERVER_USER_VOICE_MAX_ENTRIES {
 		return false
 	}
-	append(&server.user_voice, ServerUserVoice{user_id = userID, volume = stored, muted = muted})
+	append(&server.user_voice, clean)
 	return true
+}
+
+// The volume and local mute this client applies to userID's voice on server.
+Server_userVoice :: proc(server: Server, userID: int) -> (volume: f32, muted: bool) {
+	entry := Server_userEntry(server, userID)
+	return serverUserVoiceVolume(entry), entry.muted
+}
+
+// Stores userID's volume and mute on server; false as Server_setUserEntry says.
+Server_setUserVoice :: proc(server: ^Server, userID: int, volume: f32, muted: bool) -> bool {
+	entry := Server_userEntry(server^, userID)
+	entry.volume = volume
+	entry.muted = muted
+	return Server_setUserEntry(server, entry)
+}
+
+// The volume and local mute of the sound of the screens that userID shares on server (#226).
+Server_userScreen :: proc(server: Server, userID: int) -> (volume: f32, muted: bool) {
+	entry := Server_userEntry(server, userID)
+	return serverUserScreenVolume(entry), entry.screen_muted
+}
+
+// Stores them; false as Server_setUserEntry says.
+Server_setUserScreen :: proc(server: ^Server, userID: int, volume: f32, muted: bool) -> bool {
+	entry := Server_userEntry(server^, userID)
+	entry.screen_volume = volume
+	entry.screen_muted = muted
+	return Server_setUserEntry(server, entry)
 }
 
 Config_clone :: proc(config: Config) -> Config {
@@ -1085,6 +1143,7 @@ Config_clone :: proc(config: Config) -> Config {
 		video_camera_fps = config.video_camera_fps,
 		video_receive_cameras = config.video_receive_cameras,
 		video_picture_in_picture = config.video_picture_in_picture,
+		share_sound = config.share_sound,
 		restored_key_stores = strings.clone(config.restored_key_stores),
 		encryption_private_key = strings.clone(config.encryption_private_key),
 		encryption_public_key = strings.clone(config.encryption_public_key),
@@ -1193,6 +1252,11 @@ Config_setVideoPip :: proc(config: ^Config, on: bool) {
 	if !on {
 		config.video_picture_in_picture = false
 	}
+}
+
+// Whether a shared screen comes with this computer's sound, and whether the user ever said so.
+Config_shareSound :: proc(config: Config) -> (share, chosen: bool) {
+	return config.share_sound.?
 }
 
 // Config_videoReceiveCameras reads video_receive_cameras: on when unset (#207, V5).

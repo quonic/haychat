@@ -1302,13 +1302,10 @@ adminCheckbox :: proc(
 	}
 	// Like a button, it looks disabled while it is held back (ui/guard.odin).
 	enabled := enabled && !ui.guardHolds(ctx)
-	size := ui.dp(ctx, 16)
+	size := ui.dp(ctx, ui.CHECKBOX_SIZE)
 	pad := ui.dp(ctx, ctx.theme.padding)
 	box := ui.Rect{row.x + pad, row.y + (firstH - size) / 2, size, size}
-	radius := ui.dp(ctx, 3)
-	ui.fillRoundedRect(ctx, box, radius, enabled ? ctx.theme.fgMuted : ctx.theme.border)
-	inner := ui.shrink(box, max(1, ui.dp(ctx, 2)))
-	ui.fillRoundedRect(ctx, inner, radius, checked ? ctx.theme.primary : ctx.theme.elevated)
+	ui.checkboxMark(ctx, box, checked, enabled)
 	text := row
 	_ = ui.cutLeft(&text, adminCheckboxLabelInset(ctx))
 	color := enabled ? ctx.theme.fg : ctx.theme.fgMuted

@@ -95,6 +95,8 @@ VideoTile :: struct {
 	fps:          int,
 	// When the server says that the stream began (0 for one's own).
 	startedAt:    i64,
+	// A screen's sound (#226), .None for one without.
+	sound:        SoundHearing,
 }
 
 VIDEO_WATCH_SCREEN_LABEL :: "Watch"
@@ -181,6 +183,7 @@ buildVideoTiles :: proc(
 		case .Screen:
 			tile.needsWatch = !tile.watched
 			tile.watchLabel = VIDEO_WATCH_SCREEN_LABEL
+			tile.sound = soundTileHearing(state, serverID, roomID, stream.userId)
 		case .Camera:
 			tile.needsWatch = !receiveCameras && !tile.watched
 			tile.watchLabel = VIDEO_SHOW_CAMERA_LABEL
@@ -218,6 +221,9 @@ buildVideoTiles :: proc(
 		}
 		if local.sender != nil {
 			tile.fps = int(local.sender.sender.encoderConfig.fps)
+		}
+		if kind == .Screen && state.video.local[.ScreenSound].status == .Live {
+			tile.sound = .Heard // by the others
 		}
 		append(&tiles, tile)
 	}
@@ -463,7 +469,7 @@ videoWantedQuality :: proc(
 
 // ── Voice bar buttons (view model) ────────────────────────────────
 
-// The voice bar's Camera or Screen toggle.
+// The voice bar's Camera, Screen or Sound (soundBarButton) toggle.
 VoiceBarVideoButton :: struct {
 	label:   string, // Static
 	// The local stream is on (or opening, or starting): the toggle is drawn selected.
@@ -472,7 +478,8 @@ VoiceBarVideoButton :: struct {
 	busy:    bool,
 	// A click does something: stop when active, start when the gates allow.
 	enabled: bool,
-	// Why it cannot start ("" when it can, or while active). Static or temp.
+	// Shown while the pointer rests on it: why it cannot start ("" when it can, or while active),
+	// and what Sound does. Static or temp.
 	reason:  string,
 }
 
@@ -511,7 +518,8 @@ voiceBarVideoButton :: proc(
 	return button
 }
 
-// Both toggles for the joined voice session (shown only while joined). Sound's entry stays empty.
+// Both toggles for the joined voice session (shown only while joined). Sound's entry stays empty:
+// it has a row of its own.
 buildVoiceBarVideoButtons :: proc(state: ^State) -> [common.VideoStreamKind]VoiceBarVideoButton {
 	buttons: [common.VideoStreamKind]VoiceBarVideoButton
 	for kind in VIDEO_PICTURE_KINDS {

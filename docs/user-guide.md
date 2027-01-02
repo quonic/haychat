@@ -908,7 +908,8 @@ in an encrypted room (🔒) video is end-to-end encrypted like the room's voice.
   voice, the server turned that kind off, the room does not let you share it (the **Share
   camera** and **Share screen** room permissions), or the video library is missing. Why a stream
   failed or ended ("Camera video is turned off on this server", "The camera was disconnected",
-  …) is shown under the buttons until your next start.
+  …) is shown under the buttons until your next start. While you share a screen there is also
+  **Sound**, see [The sound of a shared screen](#the-sound-of-a-shared-screen).
 - **"Your screen has too much detail to be shared at this size":** nobody can see your screen at
   the moment, because its pictures stay too large to send. HayChat first makes a very detailed
   screen, such as small text at 4K, coarser until it fits, so this should be rare. Choose a lower
@@ -933,7 +934,8 @@ in an encrypted room (🔒) video is end-to-end encrypted like the room's voice.
   menu) to show it large with the others in a row under it; click it again, press Esc, or
   choose **Back to grid** to return.
 - **Tile menu** (right-click): **Focus** or **Back to grid**, **Watch** or **Stop watching** for a
-  screen, and for others **Mute for me** and their volume, as on their voice row. Whoever may kick
+  screen, and for others **Mute for me** and their volume, as on their voice row, with the same for
+  the sound of their screen where it has any. Whoever may kick
   people also gets **Stop video…** (see [Stopping someone's video](#stopping-someones-video)).
 - **Looking away:** while the window shows another room, a direct conversation or a settings
   screen, one stream of the call goes on in a small picture over it, and your client asks the
@@ -952,6 +954,71 @@ in an encrypted room (🔒) video is end-to-end encrypted like the room's voice.
 - **Less for small pictures:** a small tile is sent fewer frames than a large one.
 - **What the server sees:** who shares, when, the size and frame rate of each stream and the
   size of every frame, also in encrypted rooms; not the pictures there.
+
+### The sound of a shared screen
+
+A film, a game or a song is better with its sound. You can share the sound of your computer with
+your screen.
+
+**When you share your screen**
+
+- Click **Sound** in the voice bar. It is there as long as you share your screen. **Sound on**, in
+  green, means that your sound goes out now. Click it again to turn it off. Your screen stays shared.
+- **Know what the others hear.** Everybody who watches your screen hears everything that your
+  computer plays: the film, but also a notification, or a call in another program. Only the voices
+  from HayChat are left out. HayChat tells you this before the first time, and sends nothing until
+  you click **Share sound**.
+- HayChat remembers what you chose. If you shared sound the last time, your next screen has sound
+  again. Where HayChat asks which screen to share, the box **Share sound** is there too. Where your
+  desktop asks instead (Wayland), a note says "The sound of this computer is shared too." for a few
+  seconds, with **Turn off**.
+- You can also choose before you share: right-click **Screen** and use the box **Share sound**.
+- The speaker sign 🔊 on your own tile says that the others can hear your sound.
+- Others can hear four screens at once. When more people than that share sound, a line above
+  **Sound** says that some may not hear yours.
+
+**When you watch someone's screen**
+
+- Sound starts when you click **Watch**, if the screen has any. You need to do nothing else.
+- 🔊 on the tile means that the screen has sound. Click it to turn the sound off for you (🔇), and
+  again to turn it on. You can do that before you click **Watch**, too. HayChat remembers it for this
+  person.
+- **Too loud, or too quiet?** Right-click the tile, or the person's name below the room, and move
+  **Screen volume**. It changes only the sound of their screen. Their voice has a volume of its own
+  above it, and **Mute for me** turns off the voice only.
+- In the list of people in the call, 🔊 marks who shares a screen with sound.
+- You hear at most four screens at once. On a fifth, 🔇 tells you so: stop watching one of the others.
+- **Deafen** turns off all sound, also that of screens.
+
+**If somebody hears an echo**
+
+If the others hear the film twice, it comes out of somebody's speakers into their microphone, most
+often yours. Turn the speakers down or use headphones. That always helps. Keep **Echo cancellation**
+on in Settings → Voice.
+
+**If "Sound" is grey**
+
+Rest the pointer on it. It says why:
+
+- **The computer is too old for it.** On Linux, HayChat needs PipeWire, which newer versions of
+  Linux have. On Windows it needs Windows 11, or Windows 10 with the update 22H2. Your screen can
+  still be shared, only without sound.
+- **HayChat is open twice** on your computer (on Windows). Close the other one, because the others
+  would hear its voices.
+- **It is turned off on this server.** Ask the admin; see [Video limits](#video-limits).
+- **"HayChat cannot share the sound of this computer yet":** this version cannot do it on your
+  computer. You still hear the screens of others.
+
+If you chose to share sound before, a note says "Your screen is shared without sound." each time you
+share your screen there. To end that, right-click **Screen** before you share, and clear the box
+**Share sound**.
+
+If the sound stops by itself, HayChat says so under the buttons and your screen stays shared. Click
+**Sound** to try again. When your connection breaks for a moment, the sound comes back with your
+screen.
+
+In an encrypted room (🔒) the sound is encrypted like the voices. The server sees that you share
+sound, and when.
 
 ### Stopping someone's video
 
@@ -1947,6 +2014,11 @@ range; **Revert** goes back to the server's values. Every client hears the chang
 Running streams keep going under a lower stream limit; turning a kind off ends its streams, and
 a lower bitrate, size or frame rate reaches running senders at once. Who may share in a room is
 the room's **Share camera** and **Share screen** permissions.
+
+**Allow sound with a shared screen** (on) lets people share the [sound of their
+computer](#the-sound-of-a-shared-screen) with their screen. Turning it off ends the sound that is
+shared now; the screens go on. **Sound bitrate** is how much data that sound may use, 64 to 256
+kbit/s. 128 sounds good; it costs about that much for each person who listens.
 
 Under the limits, **Current load** shows what the server is doing now, refreshed every 2 seconds
 while Server settings is open: the streams running (cameras and screens, and in how many

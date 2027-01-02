@@ -81,6 +81,11 @@ viewVoiceParticipantRow :: proc(ctx: ^ui.Context, serverID: int, row: SidebarRow
 		ui.label(ctx, ui.cutRight(&content, width), marks, markColor)
 		_ = ui.cutRight(&content, ui.dp(ctx, 6))
 	}
+	if participant.sharesSound {
+		width := ui.textSize(ui.textGet(ctx, 0, .Regular, SOUND_ON_ICON)).x
+		ui.label(ctx, ui.cutRight(&content, width), SOUND_ON_ICON, ctx.theme.fgMuted)
+		_ = ui.cutRight(&content, ui.dp(ctx, 6))
+	}
 	color := participant.speaking ? ctx.theme.fg : ctx.theme.fgMuted
 	ui.label(ctx, content, row.label, color, participant.isSelf ? .Bold : .Regular)
 
@@ -92,6 +97,9 @@ viewVoiceParticipantRow :: proc(ctx: ^ui.Context, serverID: int, row: SidebarRow
 	}
 	if len(participant.keyNote) > 0 {
 		status = fmt.tprintf("%s. %s", status, participant.keyNote)
+	}
+	if participant.sharesSound {
+		status = fmt.tprintf("%s. Shares a screen with sound", status)
 	}
 	id := ui.idOf("voice-participant", serverID, row.roomID, participant.userID)
 	ui.tooltip(ctx, id, rect, status)
@@ -123,6 +131,10 @@ voiceBarHeight :: proc(ctx: ^ui.Context, view: ^VoiceBarView, width: f32) -> f32
 	if len(view.note) > 0 {
 		height += ui.wrappedTextHeight(ctx, view.note, width) + padding
 	}
+	height += viewSoundNoteHeight(ctx, view.sound, width)
+	if len(view.soundButton.label) > 0 {
+		height += ui.dp(ctx, ROW_HEIGHT) + ui.dp(ctx, 4)
+	}
 	if view.showVideo {
 		// #208: Camera and Screen under Mute, Deafen and Leave, and the last video error.
 		height += ui.dp(ctx, ROW_HEIGHT) + ui.dp(ctx, 4)
@@ -146,7 +158,10 @@ viewVoiceBar :: proc(state: ^State, ctx: ^ui.Context, area: ^ui.Rect) {
 	ui.fillRect(ctx, bar, ctx.theme.elevated)
 	ui.divider(ctx, ui.Rect{bar.x, bar.y, bar.w, 1})
 	padding := ui.dp(ctx, PANEL_PADDING)
-	content := ui.shrinkXY(bar, inner, 0)
+	// In a low window it does not all fit. Then the text at the top goes, never Leave below it.
+	content := ui.shrinkXY({bar.x, bar.y + bar.h - height, bar.w, height}, inner, 0)
+	ui.pushClip(ctx, bar)
+	defer ui.popClip(ctx)
 	_ = ui.cutTop(&content, padding * 1.5)
 
 	// Status line: a dot that is green while you speak, then the text.
@@ -184,6 +199,24 @@ viewVoiceBar :: proc(state: ^State, ctx: ^ui.Context, area: ^ui.Rect) {
 		noteH := ui.wrappedTextHeight(ctx, view.note, content.w)
 		ui.wrappedLabel(ctx, ui.cutTop(&content, noteH), view.note, ctx.theme.fgMuted)
 		_ = ui.cutTop(&content, padding)
+	}
+
+	// #226: what this computer's sound does, above the other buttons: the bar grows upwards, so
+	// none of them moves when a screen is shared and when that ends.
+	soundAnswer := viewSoundNote(ctx, &content, view.sound)
+	soundClicked := false
+	if len(view.soundButton.label) > 0 {
+		soundRow := ui.cutTop(&content, ui.dp(ctx, ROW_HEIGHT))
+		_ = ui.cutTop(&content, ui.dp(ctx, 4))
+		soundID := ui.idOf("voice-screen-sound")
+		// It comes when the screen is shared, which may be a while after the click, and the sound
+		// may end by itself. A click that turns the sound off always counts: a guard starts again
+		// with the window's focus, so it would hold back somebody who comes from the film.
+		if !view.soundButton.active {
+			ui.beginGuard(ctx, soundID)
+		}
+		soundClicked = viewVoiceBarToggle(ctx, soundID, soundRow, view.soundButton)
+		ui.endGuard(ctx)
 	}
 
 	buttons := ui.cutTop(&content, ui.dp(ctx, ROW_HEIGHT))
@@ -260,6 +293,14 @@ viewVoiceBar :: proc(state: ^State, ctx: ^ui.Context, area: ^ui.Rect) {
 		State_videoToggleCamera(state)
 	case screenClicked:
 		State_videoToggleScreen(state)
+	case soundClicked:
+		State_soundToggle(state)
+	case soundAnswer == .Share:
+		State_soundChoose(state, true)
+	case soundAnswer == .TurnOff:
+		State_soundChoose(state, false)
+	case soundAnswer == .Cancel:
+		state.videoUI.sound.asking = false
 	case muteClicked:
 		State_voiceToggleMuted(state)
 	case deafenClicked:
@@ -268,6 +309,79 @@ viewVoiceBar :: proc(state: ^State, ctx: ^ui.Context, area: ^ui.Rect) {
 		// Dismiss uses the same action: it clears the error, and there is nothing to leave.
 		State_leaveVoice(state)
 	}
+}
+
+// What the user answered to the note about this computer's sound (sound_ui.odin).
+@(private = "file")
+SoundNoteAnswer :: enum u8 {
+	None,
+	Share,
+	Cancel,
+	TurnOff,
+}
+
+@(private = "file")
+viewSoundNoteHeight :: proc(ctx: ^ui.Context, note: SoundBarNote, width: f32) -> f32 {
+	if len(note.text) == 0 {
+		return 0
+	}
+	height := ui.wrappedTextHeight(ctx, note.text, width) + ui.dp(ctx, PANEL_PADDING)
+	if note.asks || note.offers {
+		height += ui.dp(ctx, ROW_HEIGHT) + ui.dp(ctx, PANEL_PADDING)
+	}
+	return height
+}
+
+// Above the toggle Sound. Widget IDs: voice-sound-share and voice-sound-cancel for the question,
+// voice-sound-off for the note.
+@(private = "file")
+viewSoundNote :: proc(
+	ctx: ^ui.Context,
+	content: ^ui.Rect,
+	note: SoundBarNote,
+) -> (
+	answer: SoundNoteAnswer,
+) {
+	if len(note.text) == 0 {
+		return .None
+	}
+	padding, gap := ui.dp(ctx, PANEL_PADDING), ui.dp(ctx, 4)
+	height := ui.wrappedTextHeight(ctx, note.text, content.w)
+	ui.wrappedLabel(ctx, ui.cutTop(content, height), note.text, ctx.theme.fg)
+	_ = ui.cutTop(content, padding)
+	if !note.asks && !note.offers {
+		return .None
+	}
+	row := ui.cutTop(content, ui.dp(ctx, ROW_HEIGHT))
+	_ = ui.cutTop(content, padding)
+	plain := ui.ButtonOptions {
+		align      = .Center,
+		background = ctx.theme.hover,
+	}
+	half := (row.w - gap) / 2
+	if note.offers {
+		// It appears by itself.
+		ui.beginGuard(ctx, ui.idOf("voice-sound-note"))
+		defer ui.endGuard(ctx)
+		if ui.button(ctx, ui.idOf("voice-sound-off"), ui.cutLeft(&row, half), "Turn off", plain) {
+			return .TurnOff
+		}
+		return .None
+	}
+	share := ui.ButtonOptions {
+		align      = .Center,
+		color      = ctx.theme.onPrimary,
+		background = ctx.theme.primary,
+	}
+	shareRect := ui.cutLeft(&row, half)
+	_ = ui.cutLeft(&row, gap)
+	if ui.button(ctx, ui.idOf("voice-sound-share"), shareRect, SOUND_SHARE_LABEL, share) {
+		answer = .Share
+	}
+	if ui.button(ctx, ui.idOf("voice-sound-cancel"), row, "Cancel", plain) {
+		answer = .Cancel
+	}
+	return answer
 }
 
 // ── Settings → Voice ──────────────────────────────────────────────

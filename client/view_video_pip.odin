@@ -5,7 +5,8 @@ package client
 //
 // Widget IDs for GUI automation: video-pip (the picture; a click goes to the call),
 // video-pip-close, and video-pip-stream, which says what it shows as video-tile does (server, room
-// and user ID, then 0 for a camera and 1 for a screen).
+// and user ID, then 0 for a camera and 1 for a screen). The sign of a screen's sound is the tile's,
+// video-sound.
 
 import "core:fmt"
 import "ui"
@@ -62,6 +63,8 @@ viewVideoPip :: proc(state: ^State, ctx: ^ui.Context) {
 	closeRect := ui.cutRight(&bar, bar.h)
 	closeClicked := ui.button(ctx, ui.idOf("video-pip-close"), closeRect, "×", {align = .Center, font = .Bold})
 
+	signClicked := viewSoundSign(state, ctx, &bar, &tile)
+
 	it := ui.interact(ctx, id, rect)
 	switch {
 	case it.pressed:
@@ -100,7 +103,7 @@ viewVideoPip :: proc(state: ^State, ctx: ^ui.Context) {
 	case closeClicked:
 		State_videoPipClose(state)
 		ui.requestFrame(ctx)
-	case it.clicked && !pip.dragging:
+	case it.clicked && !pip.dragging && !signClicked:
 		State_videoPipOpenCall(state)
 		ui.requestFrame(ctx)
 	}

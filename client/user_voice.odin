@@ -5,7 +5,8 @@ package client
 // them to another one, settings_file.odin), and reach the voice engine as per-speaker controls
 // (VoiceEngine_setSpeakerControl): every entry of the voice server when an engine starts, and
 // each change at once while one runs. The server never learns about them; a local mute only
-// stops this client from playing that user.
+// stops this client from playing that user. Their shared screens' sound has a volume and a mute of
+// its own beside them (State_soundUser, #226).
 
 // The volume (linear, 0..SERVER_USER_VOICE_VOLUME_MAX) and local mute for userID on serverID.
 // 1 and false for an unknown server or user.

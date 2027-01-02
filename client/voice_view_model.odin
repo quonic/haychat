@@ -26,6 +26,8 @@ VoiceParticipantRow :: struct {
 	// Protocol 21, the joined encrypted room only: why this participant cannot be heard
 	// ("Waiting for <name>'s voice key", "Clock out of sync"); "" when its key is held.
 	keyNote:  string,
+	// Their shared screen has sound (#226); known in the joined room only.
+	sharesSound: bool,
 }
 
 // Everything on screen that the voice engines change without an event: the level meter
@@ -106,7 +108,14 @@ buildVoiceParticipantRows :: proc(
 		state.voice.roomID == roomID &&
 		state.voice.engine != nil
 	if !joinedHere {
-		return voiceParticipantRows(participants, State_selfUserID(state, serverID), nil, allocator)
+		rows := voiceParticipantRows(
+			participants,
+			State_selfUserID(state, serverID),
+			nil,
+			allocator,
+		)
+		soundMarkSharers(state, serverID, roomID, rows)
+		return rows
 	}
 	speech := VoiceSpeechState {
 		snapshot = VoiceEngine_snapshot(state.voice.engine),
@@ -122,6 +131,7 @@ buildVoiceParticipantRows :: proc(
 	for &row in rows {
 		row.keyNote = State_voiceE2EEParticipantNote(state, serverID, roomID, row.userID, allocator)
 	}
+	soundMarkSharers(state, serverID, roomID, rows)
 	return rows
 }
 
@@ -276,6 +286,10 @@ VoiceBarView :: struct {
 	// failed or a stream ended (state.video.lastError, borrowed).
 	showVideo:    bool,
 	videoError:   string,
+	// #226: what there is to say or to ask about this computer's shared sound, and its toggle,
+	// which has no label while no screen is shared.
+	sound:        SoundBarNote,
+	soundButton:  VoiceBarVideoButton,
 }
 
 VOICE_UNAVAILABLE_FALLBACK_TEXT :: "Voice unavailable"
@@ -341,6 +355,8 @@ buildVoiceBarView :: proc(
 		view.showControls = true
 		view.showVideo = true
 		view.videoError = state.video.lastError
+		view.sound = buildSoundBarNote(state)
+		view.soundButton = soundBarButton(state)
 		if voice.engine != nil {
 			view.showLevel = true
 			view.levelDB, view.speaking = VoiceEngine_inputLevel(voice.engine)

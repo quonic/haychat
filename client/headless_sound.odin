@@ -52,7 +52,7 @@ headlessCommandSoundStop :: proc(harness: ^HeadlessHarness, command: ^HeadlessPa
 	headlessSoundWriteOK(harness, command)
 }
 
-// sound-sink file:PATH|null. It is also the harness's switch for playing sound at all.
+// sound-sink file:PATH|null.
 headlessCommandSoundSink :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
 	path := strings.trim_prefix(command.args[0], "file:")
 	if command.args[0] == "null" {
@@ -65,7 +65,6 @@ headlessCommandSoundSink :: proc(harness: ^HeadlessHarness, command: ^HeadlessPa
 		headlessWriteError(harness, command.name, "the path is too long")
 		return
 	}
-	State_soundSetPlayed(&harness.state, true)
 	headlessSoundWriteOK(harness, command)
 }
 

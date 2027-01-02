@@ -322,6 +322,8 @@ testServerSettingsVoiceRows :: proc(t: ^testing.T) {
 	view := buildServerVoiceUserRows(&state, 861)
 	assert(len(view) == 0, "expected no rows before the server is connected")
 	State_setUserVoiceVolume(&state, 861, 70, 0.3)
+	// Something set for the screens alone (#226) is not in this list.
+	assert(State_soundSetMuted(&state, 861, 71, true), "expected a mute for the screens")
 
 	testApplyConnected(&state, 861, 10)
 	users := make([dynamic]common.UserSummary)

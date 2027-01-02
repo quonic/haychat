@@ -113,14 +113,16 @@ expectHearing :: proc(
 	testing.expectf(test.t, heard == (want == .Heard), "user %d is in the list", userID, loc = loc)
 }
 
-// A client whose user has no way to hear shared sound yet asks the server for none, whatever it
-// watches.
+// A client that plays no shared sound (State_soundSetPlayed) asks the server for none, whatever it
+// watches. Whoever starts one plays it.
 @(test)
 testSoundIsNotAskedForAtFirst :: proc(t: ^testing.T) {
 	test: SoundStateTest
 	SoundStateTest_init(&test, t, 440)
 	defer SoundStateTest_deinit(&test)
 	state := &test.state
+	testing.expect(t, state.video.sound.played, "expected it on from the start")
+	State_soundSetPlayed(state, false)
 	testVideoUIStreams(
 		state,
 		440,
@@ -262,8 +264,13 @@ testSoundVolumeIsPerUser :: proc(t: ^testing.T) {
 	defer SoundStateTest_deinit(&test)
 	state := &test.state
 	State_soundSetPlayed(state, true)
-	State_soundSetVolume(state, 443, 7, 0.5)
-	State_soundSetVolume(state, 444, 8, 0.25)
+	append(
+		&state.config.servers,
+		Server{id = 444, name = strings.clone("B"), host = strings.clone("b.example"), port = 1},
+	)
+	testing.expect(t, State_soundSetVolume(state, 443, 7, 0.5), "a volume")
+	testing.expect(t, State_soundSetVolume(state, 444, 8, 0.25), "the same user ID elsewhere")
+	testing.expect(t, !State_soundSetVolume(state, 445, 8, 0.25), "a server that is not there")
 	testVideoUIStreams(
 		state,
 		443,
@@ -287,7 +294,11 @@ testSoundVolumeIsPerUser :: proc(t: ^testing.T) {
 	volume, muted := State_soundUser(state, 443, 7)
 	testing.expect(t, volume == 0.5 && !muted, "expected the volume kept")
 	State_soundSetVolume(state, 443, 7, 1)
-	testing.expect_value(t, len(state.video.sound.users), 2)
+	server, _ := State_serverConfig(state, 443)
+	testing.expect_value(t, len(server.user_voice), 1)
+	// The voice's own volume is another thing.
+	voice, _ := State_userVoice(state, 443, 8)
+	testing.expect_value(t, voice, 1)
 	// Nobody was asked for twice for a volume.
 	expectAsked(&test, 8, {.Full}, "a volume")
 }

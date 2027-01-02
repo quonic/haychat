@@ -589,6 +589,7 @@ testServerSettingsConfigKeysRoundTrip :: proc(t: ^testing.T) {
 	assert(plainErr == nil, "expected the config to marshal")
 	assert(
 		!strings.contains(string(plainJSON), "user_voice") &&
+		!strings.contains(string(plainJSON), "share_sound") &&
 		!strings.contains(string(plainJSON), `"display_name":""`),
 		fmt.tprintf("expected no per-server keys while unset, got %s", plainJSON),
 	)
@@ -598,11 +599,17 @@ testServerSettingsConfigKeysRoundTrip :: proc(t: ^testing.T) {
 	assert(Server_setUserVoice(server, 7, 0.5, false), "expected a volume for user 7")
 	assert(Server_setUserVoice(server, 9, 1, true), "expected a mute for user 9")
 	assert(Server_setUserVoice(server, 11, 1.5, false), "expected a volume for user 11")
+	// A screen's sound has both again (#226), in the same entry or in one of its own.
+	assert(Server_setUserScreen(server, 7, 0.25, true), "expected a volume for user 7's screens")
+	assert(Server_setUserScreen(server, 12, 1, true), "expected a mute for user 12's screens")
+	assert(Server_setUserScreen(server, 13, 1.5, false), "expected a volume for user 13's screens")
+	assert(Server_setUserScreen(server, 13, 1, false), "expected user 13 reset")
+	config.share_sound = false
 	// Back to the default drops the entry.
 	assert(Server_setUserVoice(server, 11, 1, false), "expected user 11 reset")
 	assert(
-		len(server.user_voice) == 2 && server.user_voice[1].volume == nil,
-		fmt.tprintf("expected two entries, the mute without a volume, got %v", server.user_voice),
+		len(server.user_voice) == 3 && server.user_voice[1].volume == nil,
+		fmt.tprintf("expected three entries, the mute without a volume, got %v", server.user_voice),
 	)
 	assert(
 		Server_displayName(server^, config) == "alice-at-work",
@@ -616,7 +623,10 @@ testServerSettingsConfigKeysRoundTrip :: proc(t: ^testing.T) {
 	assert(
 		strings.contains(string(data), `"display_name":"alice-at-work","user_voice":[`) &&
 		strings.contains(string(data), `{"user_id":7,"volume":0.5`) &&
-		strings.contains(string(data), `{"user_id":9,"muted":true}`),
+		strings.contains(string(data), `"screen_volume":0.25,"screen_muted":true}`) &&
+		strings.contains(string(data), `{"user_id":9,"muted":true,`) &&
+		strings.contains(string(data), `{"user_id":12,"muted":false,"screen_muted":true}`) &&
+		strings.contains(string(data), `"share_sound":false`),
 		fmt.tprintf("unexpected per-server keys in %s", data),
 	)
 	loaded: Config
@@ -641,6 +651,15 @@ testServerSettingsConfigKeysRoundTrip :: proc(t: ^testing.T) {
 			!muted11,
 			fmt.tprintf("expected the per-server keys back, got %v", back),
 		)
+		screen7, screenMuted7 := Server_userScreen(back, 7)
+		screen9, screenMuted9 := Server_userScreen(back, 9)
+		_, screenMuted12 := Server_userScreen(back, 12)
+		assert(
+			screen7 == 0.25 && screenMuted7 && screen9 == 1 && !screenMuted9 && screenMuted12,
+			fmt.tprintf("expected the screens' keys back, got %v", back),
+		)
+		share, chosen := Config_shareSound(copyOf^)
+		assert(chosen && !share, "expected the choice against sound back")
 	}
 	// The clone owns its own array.
 	assert(
@@ -798,7 +817,8 @@ testServerSettingsConfigKeysAreValidated :: proc(t: ^testing.T) {
 		`{"id":1,"name":"One","host":"a","port":1,"display_name":"  work  ","user_voice":[` +
 		`{"user_id":0,"volume":0.5},{"user_id":-3,"muted":true},{"user_id":4,"volume":9},` +
 		`{"user_id":5,"volume":-1},{"user_id":6},{"user_id":7,"volume":1},` +
-		`{"user_id":8,"volume":0.25},{"user_id":8,"volume":1.75,"muted":true}]},` +
+		`{"user_id":8,"volume":0.25},{"user_id":8,"volume":1.75,"muted":true},` +
+		`{"user_id":9,"screen_volume":7},{"user_id":10,"screen_volume":1}]},` +
 		`{"id":2,"name":"Two","host":"b","port":1,"display_name":"   "},` +
 		`{"id":3,"name":"Three","host":"c","port":1,"display_name":"a"}]}`
 	config: Config
@@ -813,9 +833,11 @@ testServerSettingsConfigKeysAreValidated :: proc(t: ^testing.T) {
 		fmt.tprintf("expected a trimmed name, got %q", one.display_name),
 	)
 	assert(
-		len(one.user_voice) == 3,
-		fmt.tprintf("expected users 4, 5 and 8 kept, got %v", one.user_voice),
+		len(one.user_voice) == 4,
+		fmt.tprintf("expected users 4, 5, 8 and 9 kept, got %v", one.user_voice),
 	)
+	screen9, _ := Server_userScreen(one, 9)
+	assert(screen9 == SERVER_USER_VOICE_VOLUME_MAX, fmt.tprintf("expected 2, got %v", screen9))
 	volume4, _ := Server_userVoice(one, 4)
 	volume5, _ := Server_userVoice(one, 5)
 	volume8, muted8 := Server_userVoice(one, 8)

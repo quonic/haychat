@@ -71,6 +71,7 @@ VideoAdminForm_deinit :: proc(form: ^VideoAdminForm) {
 VideoUIState :: struct {
 	layout:              VideoLayoutState,
 	pip:                 VideoPipState, // #225, video_pip.odin
+	sound:               SoundUIState, // #226, sound_ui.odin
 	// The surfaces of the open windows (the main window's, from runApp; borrowed).
 	caches:              [dynamic]^VideoTextureCache,
 	// Drawn with when no window registered one (no renderer: placeholders only).
@@ -234,7 +235,9 @@ State_videoToggleScreen :: proc(state: ^State) {
 		return
 	}
 	State_videoClearScreenDisplay(state)
-	_ = State_videoStartScreen(state)
+	if State_videoStartScreen(state) {
+		State_soundComeAlong(state)
+	}
 }
 
 // How often the open picker reads the monitors again on X11, where no event tells of every change.
@@ -303,6 +306,7 @@ State_videoOpenMonitorPicker :: proc(state: ^State) {
 		return
 	}
 	ui.pickerOpen = true
+	ui.sound.pickerShares, _ = Config_shareSound(state.config)
 	ui.monitorsReadMS = 0
 	ui.monitorsChangedMS = 0
 }
@@ -313,12 +317,17 @@ State_videoCloseMonitorPicker :: proc(state: ^State) {
 	state.videoUI.monitors = nil
 }
 
-// The picker's choice: share the monitor in row index of the open picker.
+// The picker's choice: share the monitor in row index of the open picker, with the sound as its box
+// says.
 State_videoShareMonitor :: proc(state: ^State, index: int) -> bool {
 	output := state.videoUI.monitors[index].output
 	State_videoCloseMonitorPicker(state)
 	State_videoSetScreenDisplay(state, index, output)
-	return State_videoStartScreen(state)
+	if !State_videoStartScreen(state) {
+		return false
+	}
+	State_soundPicked(state)
+	return true
 }
 
 // ── Wanted quality and pacing ─────────────────────────────────────
@@ -358,6 +367,9 @@ State_videoUpdateViewing :: proc(state: ^State, windowSeen: bool, nowMS: u64) ->
 		ui.unseenSinceMS = since
 		unseen = nowMS >= since + VIDEO_UNSEEN_PAUSE_MS
 		dueMS = unseen ? 0 : since + VIDEO_UNSEEN_PAUSE_MS
+	}
+	if soundDue := State_soundUpdateNotice(state, windowSeen, nowMS); soundDue != 0 {
+		dueMS = dueMS == 0 ? soundDue : min(dueMS, soundDue)
 	}
 	if unseen != ui.unseen {
 		// The delay was for this already, and the return has none.

@@ -8,10 +8,12 @@ package client
 // same streams. Clicks call the State actions after drawing.
 //
 // Widget IDs for GUI automation (server and room ID, then the user ID and the stream kind,
-// 0 camera and 1 screen): video-tile, video-watch; the picker's video-monitor (the monitor's
-// index) and video-monitor-cancel; Settings → Video's video-camera-device (index, -1 for the
-// default), video-preview, video-camera-resolution (0 360p, 1 480p, 2 720p), video-camera-fps
-// (15, 30), video-screen-resolution (0 720p, 1 1080p, 2 native), video-screen-fps (5, 15, 30),
+// 0 camera and 1 screen): video-tile, video-watch; video-sound (server, room and user ID) for the
+// sign of a screen's sound; the picker's video-monitor (the monitor's index), video-monitor-sound
+// and video-monitor-cancel; the voice bar's voice-camera, voice-screen and voice-screen-sound;
+// Settings → Video's video-camera-device (index, -1 for the default), video-preview,
+// video-camera-resolution (0 360p, 1 480p, 2 720p), video-camera-fps (15, 30),
+// video-screen-resolution (0 720p, 1 1080p, 2 native), video-screen-fps (5, 15, 30),
 // video-receive-cameras, video-pip-switch; Admin → Video's admin-video-camera, admin-video-screen,
 // admin-video-field (server ID, then the VideoAdminField value), admin-video-save and
 // admin-video-revert (server ID).
@@ -167,6 +169,18 @@ viewVideoTile :: proc(
 		ui.label(ctx, ui.cutRight(&text, width), marks, ctx.theme.danger)
 		_ = ui.cutRight(&text, ui.dp(ctx, 6))
 	}
+	signClicked := viewSoundSign(state, ctx, &text, tile)
+	if tile.sound == .TooMany {
+		// It explains itself where there is room; else the sign does when the pointer rests on it.
+		note := soundHearingNote(.TooMany)
+		pad := ui.dp(ctx, 6)
+		noteH := ui.wrappedTextHeight(ctx, note, shown.w - pad * 2) + pad
+		if noteH * 2 < shown.h - captionH && !tile.needsWatch {
+			box := ui.Rect{shown.x, caption.y - noteH, shown.w, noteH}
+			ui.fillRect(ctx, box, VIDEO_LABEL_BACKDROP)
+			ui.wrappedLabel(ctx, ui.shrinkXY(box, pad, pad / 2), note, ctx.theme.fg)
+		}
+	}
 	ui.label(ctx, text, tile.label, ctx.theme.fg, tile.isSelf ? .Bold : .Regular)
 	if placement.kind == .Stage && !tile.needsWatch {
 		hintW := ui.textSize(ui.textGet(ctx, 0, .Regular, VIDEO_STAGE_HINT)).x
@@ -185,13 +199,13 @@ viewVideoTile :: proc(
 		}
 	}
 
-	// After the Watch button, which takes its own press first.
+	// After the Watch button and the sign, which take their own press first.
 	id := ui.idOf("video-tile", key.serverID, key.roomID, key.userID, int(key.kind))
 	it := ui.interact(ctx, id, r)
 	if it.hovered {
 		ctx.wantCursor = .POINTER
 	}
-	clicked = it.clicked && !watch
+	clicked = it.clicked && !watch && !signClicked
 	if ui.contextMenuRequested(ctx, id, r) {
 		State_requestContextMenu(
 			state,
@@ -200,6 +214,58 @@ viewVideoTile :: proc(
 		)
 	}
 	return
+}
+
+// The sign for a screen's sound at the right of text, a tile's caption or the picture-in-picture's
+// bar, which loses its width. true when a click turned the sound off or on.
+viewSoundSign :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	text: ^ui.Rect,
+	tile: ^VideoTile,
+) -> (
+	clicked: bool,
+) {
+	sign := soundSign(tile.sound, tile.isSelf)
+	if len(sign.icon) == 0 {
+		return false
+	}
+	shown := sign.icon
+	width := ui.textSize(ui.textGet(ctx, 0, .Regular, shown)).x
+	if len(sign.word) > 0 {
+		long := fmt.tprintf("%s %s", sign.icon, sign.word)
+		longW := ui.textSize(ui.textGet(ctx, 0, .Regular, long)).x
+		// The name keeps half of the caption.
+		if longW * 2 <= text.w {
+			shown, width = long, longW
+		}
+	}
+	pad := ui.dp(ctx, 4)
+	rect := ui.cutRight(text, width + pad * 2)
+	_ = ui.cutRight(text, ui.dp(ctx, 2))
+	id := ui.idOf("video-sound", tile.key.serverID, tile.key.roomID, tile.key.userID)
+	// A light picture shines through the caption, and the grey waves that tell 🔊 from 🔇 would be
+	// lost on it.
+	plate := ctx.theme.bg
+	if sign.click {
+		it := ui.interact(ctx, id, rect)
+		clicked = it.clicked
+		if it.hovered {
+			ctx.wantCursor = .POINTER
+			plate = ctx.theme.pressed
+		}
+	} else {
+		// A click is the tile's.
+		ui.automationWidget(ctx, id, rect)
+	}
+	ui.fillRoundedRect(ctx, rect, ui.dp(ctx, 4), plate)
+	ui.label(ctx, rect, shown, ctx.theme.fg, align = .Center)
+	ui.tooltip(ctx, id, rect, sign.hint)
+	if clicked {
+		State_soundSignClicked(state, tile.key.serverID, tile.key.userID)
+		ui.requestFrame(ctx)
+	}
+	return clicked
 }
 
 // Where a tile's caption and hint go when its picture is letterboxed into picture at drawn:
@@ -249,7 +315,12 @@ viewMonitorPicker :: proc(state: ^State, ctx: ^ui.Context) {
 	window := ctx.windowRect
 	width := min(ui.dp(ctx, VIDEO_PICKER_WIDTH), window.w - padding * 2)
 	count := len(videoUI.monitors)
-	height := padding * 2 + rowH * 2 + f32(count) * (rowH + gap) + ui.dp(ctx, PANEL_PADDING)
+	soundProblem := State_soundProblem(state)
+	soundNote := soundProblem == .None ? SOUND_SHARES_TEXT : soundProblemText(soundProblem)
+	soundNoteW := width - padding * 2 - adminCheckboxLabelInset(ctx)
+	soundNoteH := ui.wrappedTextHeight(ctx, soundNote, soundNoteW)
+	height := padding * 2 + rowH * 3 + f32(count) * (rowH + gap) + ui.dp(ctx, PANEL_PADDING)
+	height += soundNoteH + ui.dp(ctx, PANEL_PADDING)
 	rect := ui.Rect {
 		window.x + (window.w - width) / 2,
 		window.y + max((window.h - height) / 2, 0),
@@ -262,6 +333,19 @@ viewMonitorPicker :: proc(state: ^State, ctx: ^ui.Context) {
 	ui.strokeRect(ctx, rect, ctx.theme.border)
 	content := ui.shrink(rect, padding)
 	ui.label(ctx, ui.cutTop(&content, rowH), "Share which screen?", ctx.theme.fg, .Bold)
+	// Above the screens, because a click on one of them shares it.
+	soundClicked := adminCheckbox(
+		ctx,
+		&content,
+		ui.idOf("video-monitor-sound"),
+		SOUND_SHARE_LABEL,
+		videoUI.sound.pickerShares && soundProblem == .None,
+		soundProblem == .None,
+	)
+	soundRow := ui.cutTop(&content, soundNoteH)
+	_ = ui.cutLeft(&soundRow, adminCheckboxLabelInset(ctx))
+	ui.wrappedLabel(ctx, soundRow, soundNote, ctx.theme.fgMuted)
+	_ = ui.cutTop(&content, ui.dp(ctx, PANEL_PADDING))
 	chosen := -1
 	for &monitor, index in videoUI.monitors {
 		name := VideoScreenMonitor_name(&monitor)
@@ -294,6 +378,9 @@ viewMonitorPicker :: proc(state: ^State, ctx: ^ui.Context) {
 	switch {
 	case chosen >= 0:
 		_ = State_videoShareMonitor(state, chosen)
+	case soundClicked:
+		videoUI.sound.pickerShares = !videoUI.sound.pickerShares
+		ui.requestFrame(ctx)
 	case cancelled:
 		State_videoCloseMonitorPicker(state)
 	}
@@ -718,7 +805,8 @@ runVideoAdminAction :: proc(state: ^State, action: VideoAdminAction) {
 
 // ── Voice bar toggles ─────────────────────────────────────────────
 
-// Draws the Camera and Screen toggles into row (two halves). Returns which was clicked.
+// Draws the Camera and Screen toggles into row (two halves). Returns which was clicked. A right
+// click on Screen opens its menu.
 viewVoiceBarVideoButtons :: proc(
 	state: ^State,
 	ctx: ^ui.Context,
@@ -729,33 +817,40 @@ viewVoiceBarVideoButtons :: proc(
 	buttons := buildVoiceBarVideoButtons(state)
 	gap := ui.dp(ctx, 4)
 	row := row
-	width := (row.w - gap) / 2
-	ids := [common.VideoStreamKind]string {
-		.Camera = "voice-camera",
-		.Screen = "voice-screen",
-		.ScreenSound = "", // no button
+	camera := ui.cutLeft(&row, (row.w - gap) / 2)
+	_ = ui.cutLeft(&row, gap)
+	cameraClicked = viewVoiceBarToggle(ctx, ui.idOf("voice-camera"), camera, buttons[.Camera])
+	screenID := ui.idOf("voice-screen")
+	screenClicked = viewVoiceBarToggle(ctx, screenID, row, buttons[.Screen])
+	if ui.contextMenuRequested(ctx, screenID, row) {
+		State_requestContextMenu(
+			state,
+			ShareScreenMenuTarget{state.voice.serverID, state.voice.roomID},
+			ctx.input.mousePos,
+		)
 	}
-	clicked: [common.VideoStreamKind]bool
-	for kind in VIDEO_PICTURE_KINDS {
-		button := buttons[kind]
-		rect := ui.cutLeft(&row, width)
-		_ = ui.cutLeft(&row, gap)
-		options := ui.ButtonOptions {
-			align      = .Center,
-			selected   = button.active,
-			background = button.active ? ctx.theme.selected : ctx.theme.hover,
-			color      = button.enabled ? ctx.theme.fg : ctx.theme.fgMuted,
-		}
-		if button.active && !button.busy {
-			options.color = ctx.theme.success
-		}
-		id := ui.idOf(ids[kind])
-		if ui.button(ctx, id, rect, button.label, options) && button.enabled {
-			clicked[kind] = true
-		}
-		if len(button.reason) > 0 {
-			ui.tooltip(ctx, id, rect, button.reason)
-		}
+	return
+}
+
+// One toggle: selected while it is on, grey while it cannot start.
+viewVoiceBarToggle :: proc(
+	ctx: ^ui.Context,
+	id: ui.ID,
+	rect: ui.Rect,
+	button: VoiceBarVideoButton,
+) -> bool {
+	options := ui.ButtonOptions {
+		align      = .Center,
+		selected   = button.active,
+		background = button.active ? ctx.theme.selected : ctx.theme.hover,
+		color      = button.enabled ? ctx.theme.fg : ctx.theme.fgMuted,
 	}
-	return clicked[.Camera], clicked[.Screen]
+	if button.active && !button.busy {
+		options.color = ctx.theme.success
+	}
+	clicked := ui.button(ctx, id, rect, button.label, options)
+	if len(button.reason) > 0 {
+		ui.tooltip(ctx, id, rect, button.reason)
+	}
+	return clicked && button.enabled
 }
