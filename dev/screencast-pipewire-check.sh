@@ -3,12 +3,13 @@ set -euo pipefail
 
 # Checks the client's Wayland screen share source (screen:portal, #210) end to end in a
 # throwaway dev container: a private PipeWire and WirePlumber, a stand-in screen cast node
-# (dev/tools/screencast-producer.c: a known picture in BGRx, RGBx or NV12, a size change, a
-# stop, or DMA-BUF only), and a fake portal (dev/tools/screencast-fake-portal, the unit tests'
-# mock ScreenCast portal on a private dbus-daemon) whose OpenPipeWireRemote connects to that
-# PipeWire. `client --screen-check` then goes through the portal flow, negotiates the stream
-# through libhaychat-screencast.so and reads the frames. Never the host's PipeWire, the host's
-# portal or a real screen. Manual, not in CI (it installs PipeWire in the container).
+# (dev/tools/screencast-producer.c: a known picture in BGRx, RGBx, NV12 or 10 bits per
+# colour, a size change, a stop, or DMA-BUF only), and a fake portal
+# (dev/tools/screencast-fake-portal, the unit tests' mock ScreenCast portal on a private
+# dbus-daemon) whose OpenPipeWireRemote connects to that PipeWire. `client --screen-check` then
+# goes through the portal flow, negotiates the stream through libhaychat-screencast.so and reads
+# the frames. Never the host's PipeWire, the host's portal or a real screen. Manual, not in CI
+# (it installs PipeWire in the container).
 #
 # Usage: dev/screencast-pipewire-check.sh   (needs podman and network access for the packages)
 
@@ -168,6 +169,18 @@ expectStatus() {
 	fi
 }
 
+# The format that the producer was asked for, last.
+expectNegotiated() {
+	local got
+	got=$(sed -n 's/^producer: format \([^ ]*\) .*/\1/p' \
+		"$LOGS/${scenario// /-}.producer.err" | tail -1)
+	if [[ $got == "$1" ]]; then
+		pass "the producer sends $1"
+	else
+		fail "want the producer to send $1, got ${got:-no format}"
+	fi
+}
+
 PROBES=(--probe 4,4 --probe 100,100 --probe 600,300)
 
 runScenarios() {
@@ -208,6 +221,33 @@ runScenarios() {
 		expectStatus 0
 		expectJSON '.format == "NV12" and .width == 640 and .height == 360' "negotiated NV12"
 		expectJSON '[.probes[].rgb] == ["ebebeb","515151","292929"]' "the picture's luma"
+	fi
+	stopScenario
+
+	# A monitor with 10 bits per colour may offer nothing else in shared memory (#429).
+	local format client
+	for format in xRGB_210LE xBGR_210LE ARGB_210LE ABGR_210LE; do
+		scenario="$format frames"
+		log "$scenario"
+		client=BGRX
+		if [[ $format == ?BGR_* ]]; then client=RGBX; fi
+		if startProducer --size 640x360 --format "$format" && startPortal; then
+			runCheck --frames 20 "${PROBES[@]}"
+			expectStatus 0
+			expectNegotiated "$format"
+			expectJSON ".format == \"$client\"" "brought down to 8 bits as $client"
+			expectJSON '[.probes[].rgb] == ["ffffff","ff0000","0000ff"]' "the picture's colours"
+		fi
+		stopScenario
+	done
+
+	scenario="8 bits before 10"
+	log "$scenario (xRGB_210LE offered first, then RGBx)"
+	if startProducer --size 640x360 --format xRGB_210LE --also RGBx && startPortal; then
+		runCheck --frames 20 "${PROBES[@]}"
+		expectStatus 0
+		expectNegotiated RGBx
+		expectJSON '[.probes[].rgb] == ["ffffff","ff0000","0000ff"]' "the picture's colours"
 	fi
 	stopScenario
 

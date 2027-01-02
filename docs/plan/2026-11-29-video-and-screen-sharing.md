@@ -390,7 +390,9 @@ A C library in `client/vpx/native` with a fixed ABI the Odin side binds in `clie
 
 The engine works in I420. Camera frames from SDL3 come as `SDL_Surface` in the camera's format;
 the camera source prefers NV12, YUY2 or I420 specs and never picks MJPG (SDL does not decode
-it). Screen frames come as BGRA (DXGI, X11) or as whatever PipeWire negotiates (BGRx, RGBx).
+it). Screen frames come as BGRA (DXGI, X11) or as whatever PipeWire negotiates (BGRx, RGBx,
+BGRA, RGBA or NV12; only when the desktop has none of these a format with 10 bits per colour, which
+the PipeWire wrapper brings down to 8 while it copies the picture, #429).
 `hcv_convert_to_i420` converts and scales in one pass.
 
 ## 8. Client engine
