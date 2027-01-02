@@ -95,9 +95,9 @@ DEVICE_REMOVAL_OLDER_WARNING ::
 	"the computer and knows or finds that one can add it again."
 // It has a later one, which this computer has not taken (offered_key.odin).
 DEVICE_REMOVAL_OTHER_WARNING ::
-	"Your account's key is on it too, locked with a passphrase that this computer does not have. " +
-	"Whoever knows that one can add it again. If that is somebody else, this account is no longer " +
-	"safe: make a new one, and ask an admin to ban this one."
+	"It has a passphrase that does not work on this computer. Whoever knows that one can add it " +
+	"again. If that is somebody else, you need a new account: talk to the person who runs your " +
+	"server (an admin), by voice or camera."
 
 // After a restore. The file can be from an earlier computer than the one that was lost.
 DEVICES_OTHERS_TEXT ::

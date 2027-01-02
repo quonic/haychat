@@ -20,21 +20,14 @@ viewOfferedKeyNote :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) ->
 		return false
 	case .Open:
 		note :=
-			"Another computer has a new one. Until you have said above whether it was you who set " +
-			"it, your account's key stays on this computer without a passphrase."
-		if State_accountKeyIsMissing(state) {
-			note = "Another computer has a new one. Say above whether it was you who set it."
-		} else if Config_hasPassphrase(state.config) {
-			note =
-				"Another computer has a new one. Until you have said above whether it was you who " +
-				"set it, the one from before goes on counting on this computer."
-		}
+			"A new passphrase was set on another computer. Say above whether it was you. Until then " +
+			"it does not work here."
 		serverSettingsWrapped(ctx, column, note, ctx.theme.warning)
 		_ = ui.cutTop(column, labelGap * 2)
 	case .Refused:
 		note := fmt.tprintf(
-			"You said that it was not you who set the passphrase that came from another computer%s. " +
-			"This computer did not take it.",
+			"A new passphrase was set on another computer%s. You said that it was not you, so it " +
+			"does not work here.",
 			offeredKeyDayText(offered),
 		)
 		serverSettingsWrapped(ctx, column, note, ctx.theme.warning)
@@ -58,11 +51,13 @@ viewNotMine :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) -> (back:
 	labelGap := ui.dp(ctx, SETTINGS_LABEL_GAP)
 	sectionGap := ui.dp(ctx, SETTINGS_SECTION_GAP)
 	removalHeading(ctx, column, NOT_MINE_TITLE)
-	about := State_accountKeyIsMissing(state) ? NOT_MINE_ABOUT_MISSING : NOT_MINE_ABOUT
-	serverSettingsWrapped(ctx, column, about, theme.fg)
+	serverSettingsWrapped(ctx, column, NOT_MINE_ABOUT, theme.fg)
 	_ = ui.cutTop(column, sectionGap)
 
 	serverSettingsWrapped(ctx, column, NOT_MINE_REMOVE_TEXT, theme.fg)
+	if State_accountKeyIsMissing(state) {
+		serverSettingsWrapped(ctx, column, NOT_MINE_MISSING_TEXT, theme.warning)
+	}
 	_ = ui.cutTop(column, labelGap)
 	hasOthers := false
 	for row, index in buildDeviceRows(state) {
@@ -88,7 +83,7 @@ viewNotMine :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) -> (back:
 	if !hasOthers {
 		serverSettingsWrapped(ctx, column, NOT_MINE_NO_OTHER_TEXT, theme.fgMuted)
 	}
-	for text in ([3]string{NOT_MINE_ACCOUNT_TEXT, NOT_MINE_CONTACTS_TEXT, NOT_MINE_BAN_TEXT}) {
+	for text in NOT_MINE_STEPS {
 		_ = ui.cutTop(column, sectionGap)
 		serverSettingsWrapped(ctx, column, text, theme.fg)
 	}

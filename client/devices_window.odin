@@ -210,9 +210,9 @@ State_deviceKeyHint :: proc(state: ^State, deviceKey: common.DevicePublicKeyByte
 		switch _, answer := Config_offeredKey(state.config); answer {
 		case .None:
 		case .Open:
-			return "It has a passphrase that this computer has not taken. Say first whether it was you who set the new one."
+			return "It has a passphrase that does not work on this computer. Say first whether it was you who set the new one."
 		case .Refused:
-			return "It has a passphrase that this computer did not take. If it is not your computer, remove it."
+			return "It has a passphrase that does not work on this computer. If it is not your computer, remove it."
 		}
 		return ""
 	}
@@ -225,10 +225,10 @@ State_deviceKeyHint :: proc(state: ^State, deviceKey: common.DevicePublicKeyByte
 	switch protection {
 	case .Protected:
 	case .OlderPassphrase:
-		return "Your passphrase from before still opens this account's key there. Start HayChat there, and say that it was you who set the new one."
+		return "The passphrase from before still works there. Start HayChat there, and say that it was you who set the new one."
 	case .Unprotected:
 		// It may have it since, and have been off or not yet told of this one.
-		return "As far as this computer knows, your account's key is there without a passphrase. Start HayChat there, and say that it was you who set one."
+		return "As far as this computer knows, your passphrase does not protect that one yet. Start HayChat there, and say that it was you who set it."
 	case .OtherPassphrase:
 	}
 	return ""
@@ -311,10 +311,9 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 		if State_canReturnWithKey(state) {
 			notice.canReturn = true
 			notice.text =
-				"It can no longer sign in. If it was not you who removed it, somebody else has " +
-				"your account's key. It is on this computer too: add it again, and then remove " +
-				"every computer that is not yours. The messages that are on it stay here until " +
-				"you delete them."
+				"It can no longer sign in. Did you not remove it yourself? Then somebody else can " +
+				"use your account: add this computer again, and then remove every computer that " +
+				"is not yours. Your messages stay here until you delete them."
 			return
 		}
 		notice.text =
@@ -476,6 +475,7 @@ State_newKeyAfterNo :: proc(
 	if device, found := State_offeredKeyDevice(state, offered, devices);
 	   found && device == notice.device {
 		notice.offered = offered
+		notice.title = OFFERED_KEY_REFUSED_TITLE
 		notice.text = OFFERED_KEY_REFUSED_NOTICE_TEXT
 	}
 }

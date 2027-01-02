@@ -200,7 +200,7 @@ testComputersWithoutThePassphraseAreNamed :: proc(t: ^testing.T) {
 
 	DevicesViewTest_click(t, &test, button(.ShowDevices))
 	DevicesViewTest_settle(&test)
-	hint := "Start HayChat there, and say that it was you who set one."
+	hint := "Start HayChat there, and say that it was you who set it."
 	hints := 0
 	for row in buildDeviceRows(state) {
 		hints += strings.contains(row.hint, hint) ? 1 : 0
@@ -209,7 +209,7 @@ testComputersWithoutThePassphraseAreNamed :: proc(t: ^testing.T) {
 	Config_lockedKeyDevice(&state.config, laptop.key).confirmed_at = lockedAt - 100
 	for row in buildDeviceRows(state) {
 		if row.deviceKey == laptop.key {
-			testing.expect(t, strings.contains(row.hint, "Your passphrase from before"), row.hint)
+			testing.expect(t, strings.contains(row.hint, "The passphrase from before"), row.hint)
 		}
 	}
 	// A removal says what the computer still has.

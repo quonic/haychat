@@ -452,8 +452,8 @@ built, with step 2 first, and why):
 After step 3 the account key is no longer *a device*. It cannot sign in or write any more. It only
 signs lists, and is in memory only while it does. Contacts read in one line that a device
 with a new key took the first one's place (#453, 12.1). Settings → Devices shows which devices have not
-yet confirmed step 5 ("As far as this computer knows, your account's key is there without a passphrase.
-Start HayChat there, and say that it was you who set one.").
+yet confirmed step 5 ("As far as this computer knows, your passphrase does not protect that one yet. Start
+HayChat there, and say that it was you who set it.").
 
 The locked copy and the signed lists are in a file of their own next to `config.json`,
 `account.dat`, for the reason PR #279 gives for `storage.key`: an older build would drop unknown
@@ -2190,8 +2190,8 @@ computer of theirs. As long as the user's own computer was off, no contact had a
   notices of the table come only where there is nothing to ask about: the locked key did not reach
   this computer or came after the list, or the user has set a passphrase of their own here since. A
   user who says no can remove the stranger's computer. The stranger has the account's key all the same,
-  and can add one again. So the account is still lost, and the page says so: make a new account, and
-  ask an admin to ban this one.
+  and can add one again. So the account is still lost, and the page says so: talk to the admin, and
+  make a new one.
 
 **A device whose date does not fit (#442)**
 
@@ -2547,7 +2547,7 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
   `account.dat`, is asked about as a new one, because no computer can tell.
 - **The question does not say which computer the copy came from.** It also comes from one that only
   passes it on, and it does not say where it was made. Naming the wrong one would send the user to look
-  in the wrong place. Only a computer that got a key of its own in the same moment is named.
+  in the wrong place.
 
 **Asking first (#463)**
 
@@ -2564,7 +2564,7 @@ account long enough to make another one and tell their contacts. No text promise
 | | What happens | What is on the disk |
 | --- | --- | --- |
 | **Yes, it was me** | The computer takes the copy, as it did before without asking, and gets a key of its own if it went by the account key | The new locked key. The clear key or the older locked one is gone. |
-| **No, it was not me** | The computer keeps its own. The page "Somebody else has your account's key." opens, with what there is to do. | As before, and the copy that was refused |
+| **No, it was not me** | The computer keeps its own. The page "Somebody else can use your account." opens, with what there is to do. | As before, and the copy that was refused |
 | No answer | Everything goes on, and the notice stays, also after a restart | As before, and the copy that waits |
 
 1. **Where the copy is kept.** In `config.json`, as `offered_locked_key` and `offered_key_refused_at`
@@ -2605,22 +2605,28 @@ account long enough to make another one and tell their contacts. No text promise
    | This computer was removed while a copy waited or was refused | It offers **Add this computer again** (below) |
 
 6. **One question for one event.** If another computer got a key of its own because of the passphrase,
-   the question says so, and **Yes, it was me** answers for both. After a no the notice of that
-   computer does not ask again but says what to do, with **Remove it…**. The page has the steps in the
-   order in which they help: remove every computer that is not yours, make a new account, tell your
-   contacts, ask an admin to ban the old one. It says before them that whoever set the passphrase has
-   the key for good.
+   **Yes, it was me** answers for both. After a no the notice of that computer does not ask again but
+   says what to do, with **Remove it…**.
+
+   The texts are for somebody who does not know what a key is, and who proves who they are to the
+   person who runs the server with their voice or face (the maintainer, 2027-01-02). So they say what
+   a click does and not what becomes of a key. The page first says that the other one can come back at
+   any time and that this account needs a new one in its place. Then it has the steps in the order in
+   which they can be done: remove every computer that is not yours, because one click stops the other
+   one for now; talk to the admin by voice or camera, because a new account may need their invite;
+   make the new account; the admin bans the old one and gives the new one its roles and rooms; tell
+   your friends in the same way.
 7. **The danger of waiting.** Until the answer a computer that had the clear key goes on having it,
    also when the passphrase was the user's own. So the notice comes before every other one except that
-   this computer was removed, it has no **Not now**, and it says what stays on the computer until then.
-   Settings → Devices says the same under the passphrase, and has the steps after a no. On the computer
-   on which the passphrase was set the row of the other one says: "Start HayChat there, and say that it
-   was you who set one."
+   this computer was removed, it has no **Not now**, and it says that the new passphrase does not work
+   here until then. Settings → Devices says the same under the passphrase, and has the steps after a
+   no. On the computer on which the passphrase was set the row of the other one says: "Start HayChat
+   there, and say that it was you who set it."
 
 - **A computer that the stranger removed comes back with its key.** Removing the others is the first thing
   that a stranger would do. Until #463 a removed computer offered **Add this computer again** only when
   nobody was left on the list (12.1). Now it does so too when it has the account key and a copy waits
-  or was refused. It says that somebody else has the account's key if it was not the user who removed it
+  or was refused. It says that somebody else can use the account if it was not the user who removed it
   (`State_canReturnWithKey`).
 - **After a no the client stops asking for a passphrase.** "Protect this account…" stays on the page,
   but neither the reminder nor the notice after a loss comes: the user is to make another account.
@@ -2644,7 +2650,7 @@ What it does not help against:
   they set none. A yes takes the wrong one. A no also silences the user's own earlier copy on this
   computer, which goes on with the key that it has. When the user changes the passphrase on the other
   computer, this one asks again (`testANoAlsoSilencesAnEarlierPassphrase`). That is why Settings →
-  Devices says of a computer only that it has a passphrase that this one did not take.
+  Devices says of a computer only that it has a passphrase that does not work on this one.
 - **A computer that has lost its `account.dat` remembers one refused copy.** After a no to two of them,
   the earlier one is taken there if it comes again, because it looks like the user's own.
 - **A folder that was put back from before the passphrase** has forgotten the answer and asks again. So
@@ -2902,8 +2908,8 @@ Tests: `client/offered_key_test.odin`, and steps 13, 14, 16, 18, 23 and 24 of `.
   A server is common when it has seen the other one, or its keys came from there.
 - **A computer that was added later** has heard nothing from one that was off since, also when that
   has had the passphrase for long. Its row says what is known, and not more: "As far as this computer
-  knows, your account's key is there without a passphrase. Start HayChat there, and say that it was you
-  who set one."
+  knows, your passphrase does not protect that one yet. Start HayChat there, and say that it was you who
+  set it."
 - **A removed computer gets nothing:** it is no recipient from the moment on that the sender knows of
   the removal, and the servers delete what still waits for it
   (`testARemovedComputerGetsNoLockedKey`).

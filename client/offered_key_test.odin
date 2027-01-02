@@ -99,6 +99,7 @@ testNothingChangesWithoutAnAnswer :: proc(t: ^testing.T) {
 				testing.expect(t, notice.offered == offered, "expected it about that copy")
 				day := formatUnixTimeUTC(i64(LockedAccountKey_lockedAt(offered)))
 				testing.expect(t, strings.contains(notice.text, day), notice.text)
+				testing.expect(t, !strings.contains(notice.text, "key"), notice.text)
 				protection := Config_deviceKeyProtection(state.config, desktop.key)
 				testing.expect_value(t, protection, DeviceKeyProtection.OtherPassphrase)
 			}
@@ -317,7 +318,6 @@ testALostKeyIsTakenWithoutAQuestion :: proc(t: ^testing.T) {
 		expectOffer(t, state, later, .Open)
 		notice := State_ownDeviceNotice(state)
 		testing.expect_value(t, notice.kind, OwnDeviceNoticeKind.Offered)
-		testing.expect(t, !strings.contains(notice.text, "Until you answer"), notice.text)
 		if isMine {
 			State_answerDeviceNotice(state, notice, .ItWasMe)
 			testing.expect(t, state.config.lockedKey == later, "expected it taken after a yes")
@@ -385,8 +385,6 @@ testAPassphraseAndItsComputerAreAskedAboutOnce :: proc(t: ^testing.T) {
 		notice := State_ownDeviceNotice(state)
 		testing.expect_value(t, notice.kind, OwnDeviceNoticeKind.Offered)
 		testing.expect(t, notice.device == stranger.key, "expected the computer in the question")
-		taken := strings.contains(notice.text, "taken this one's place in your account")
-		testing.expect(t, taken, notice.text)
 		if what == .Yes {
 			State_answerDeviceNotice(state, notice, .ItWasMe)
 			testing.expect(t, state.config.lockedKey == locked, "expected it taken")
@@ -397,6 +395,7 @@ testAPassphraseAndItsComputerAreAskedAboutOnce :: proc(t: ^testing.T) {
 		testing.expect_value(t, state.devices.page, DevicesPage.NotMine)
 		notice = State_ownDeviceNotice(state)
 		testing.expect_value(t, notice.kind, OwnDeviceNoticeKind.NewKey)
+		testing.expect_value(t, notice.title, OFFERED_KEY_REFUSED_TITLE)
 		testing.expect_value(t, notice.text, OFFERED_KEY_REFUSED_NOTICE_TEXT)
 		if what == .NoAndThenYes {
 			State_answerDeviceNotice(state, notice, .ItWasMe)
@@ -482,7 +481,7 @@ testANoAlsoSilencesAnEarlierPassphrase :: proc(t: ^testing.T) {
 	for row in buildDeviceRows(state) {
 		if row.deviceKey == desktop.key {
 			hints += 1
-			expected := "It has a passphrase that this computer did not take."
+			expected := "It has a passphrase that does not work on this computer. If it is"
 			testing.expect(t, strings.has_prefix(row.hint, expected), row.hint)
 		}
 	}
@@ -554,7 +553,7 @@ testALostComputerDoesNotComeBackWithOneClick :: proc(t: ^testing.T) {
 		notice := State_ownDeviceNotice(state)
 		testing.expect_value(t, notice.kind, OwnDeviceNoticeKind.Removed)
 		testing.expect_value(t, notice.canReturn, hasHeard)
-		testing.expect_value(t, strings.contains(notice.text, "add it again"), hasHeard)
+		testing.expect_value(t, strings.contains(notice.text, "add this computer again"), hasHeard)
 	}
 }
 
@@ -583,9 +582,9 @@ testTheQuestionAndThePageAfterANo :: proc(t: ^testing.T) {
 	testing.expect(t, !has(&test, button(.NotNow)), "expected no way to put it off")
 	State_openDevices(state)
 	DevicesViewTest_settle(&test)
-	said := DevicesViewTest_shows(&test, "Another computer has a new one.")
+	said := DevicesViewTest_shows(&test, "A new passphrase was set on another computer.")
 	testing.expect(t, said, "expected it said of this computer")
-	said = DevicesViewTest_shows(&test, "It has a passphrase that this computer has not taken.")
+	said = DevicesViewTest_shows(&test, "It has a passphrase that does not work on this computer.")
 	testing.expect(t, said, "expected it said of the other one")
 	testing.expect(t, !has(&test, ui.idOf("passphrase-not-mine")), "expected no page yet")
 

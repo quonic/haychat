@@ -21,36 +21,39 @@ OfferedKeyAnswer :: enum u8 {
 	Refused, // They have said that it was not them
 }
 
+// The texts are for somebody who does not know what a key is, and who proves who they are to the
+// person who runs the server with their voice or face.
 OFFERED_KEY_TITLE :: "Was it you who set a new passphrase for your account?"
+// Of the computer that came with a passphrase that was not the user's.
+OFFERED_KEY_REFUSED_TITLE :: "A computer on your account may not be yours."
 OFFERED_KEY_REFUSED_NOTICE_TEXT ::
-	"You said that it was not you who set the new passphrase. If this other computer is not yours, " +
-	"remove it. Then make a new account. Whoever set the passphrase has the key of this one for good."
+	"You said that it was not you who set the new passphrase. If that computer is not yours, remove " +
+	"it. Settings → Devices says what else to do."
 // Instead of ACCOUNT_PASSPHRASE_WRONG_TEXT: the user may have typed the one of the other computer.
 OFFERED_KEY_WRONG_TEXT ::
-	"This is not the passphrase that this computer has. Another one was set on another computer. " +
-	"It only counts here once you have said that it was you."
+	"This is not the passphrase of this computer. A new one was set on another computer. It works " +
+	"here only after you have said that it was you."
 
-// What the user is told who did not set the passphrase, and has to do (DevicesPage.NotMine).
-NOT_MINE_TITLE :: "Somebody else has your account's key."
+// What the user is told who did not set the passphrase, and has to do (DevicesPage.NotMine), in the
+// order in which they can: one click stops the other one for now, and the new account may need an
+// invite from the admin.
+NOT_MINE_TITLE :: "Somebody else can use your account."
 NOT_MINE_ABOUT ::
-	"This computer did not take their passphrase. Your account's key is still on it, so you can " +
-	"remove computers and tell people. But whoever set the passphrase has the key for good. They " +
-	"can add a computer again at any time, and nobody can take the key away from them. So:"
-// The same when account.dat was lost.
-NOT_MINE_ABOUT_MISSING ::
-	"This computer did not take their passphrase. But your account's key is missing on it, and it " +
-	"needs that to remove another one. A key backup brings it back, or another computer of yours. " +
-	"Whoever set the passphrase has the key for good. They can add a computer again at any time, " +
-	"and nobody can take the key away from them. So:"
-NOT_MINE_REMOVE_TEXT ::
-	"1.  Remove every computer that is not yours. It can then no longer sign in or read new messages."
+	"They can come back at any time, also after you have removed their computer. That cannot be " +
+	"undone for this account, so you need a new one."
+NOT_MINE_REMOVE_TEXT :: "1.  Remove every computer that is not yours. That stops them for now."
+// When account.dat was lost.
+NOT_MINE_MISSING_TEXT ::
+	"This computer cannot do that now. Start HayChat on another computer of yours, or use a key " +
+	"backup. If you have neither, go on with step 2."
 NOT_MINE_NO_OTHER_TEXT :: "No other computer is on your account now. Look here again later."
-NOT_MINE_ACCOUNT_TEXT ::
-	"2.  Make a new account, and use that one from now on. This one does not become safe again."
-NOT_MINE_CONTACTS_TEXT ::
-	"3.  Tell your contacts about the new account, with a call or when you meet. Messages from the " +
-	"old one can be from whoever has its key."
-NOT_MINE_BAN_TEXT :: "4.  Ask an admin of each of your servers to ban the old account."
+NOT_MINE_STEPS := [?]string {
+	"2.  Talk to the person who runs your server (an admin), by voice or camera, so that they hear " +
+	"or see that it is you. Do not only write: somebody else can write in your name.",
+	"3.  Make a new account, and use only that one from now on.",
+	"4.  The admin bans the old account, and gives the new one its roles and rooms.",
+	"5.  Tell your friends, by voice or camera too.",
+}
 
 // ── In the profile ───────────────────────────────────────────────
 
@@ -227,34 +230,14 @@ State_offeredKeyNotice :: proc(
 	notice.kind = .Offered
 	notice.offered = offered
 	notice.title = OFFERED_KEY_TITLE
-	because := ""
 	if device, found := State_offeredKeyDevice(state, offered, devices); found {
 		notice.device = device
-		title := State_deviceTitle(state, device)
-		own, _ := Config_deviceKey(state.config)
-		switch {
-		case !state.config.device.isSet || Config_ownDeviceIndex(state.config, own) < 0:
-			// This one went by the account key. The other one goes by the name that the user gave
-			// to this one (State_ownDeviceNotice).
-			because = " That computer has taken this one's place in your account."
-		case title == DEVICE_WITHOUT_NAME:
-			because = " One of your computers got a key of its own because of it."
-		case:
-			because = fmt.tprintf(" %s got a key of its own because of it.", title)
-		}
-	}
-	keeps := " Until you answer, your account's key stays on this computer without a passphrase."
-	if State_accountKeyIsMissing(state) {
-		keeps = ""
-	} else if Config_hasPassphrase(state.config) {
-		keeps = " Until you answer, the passphrase from before goes on counting on this computer."
 	}
 	notice.text = fmt.tprintf(
-		"It was set on another computer of your account%s.%s If it was you, this computer uses it " +
-		"from now on too.%s",
+		"It was set%s on another computer that uses your account. If it was you, this computer uses " +
+		"it too from now on. If it was not you, HayChat shows you what to do. Until you answer, the " +
+		"new passphrase does not work here.",
 		offeredKeyDayText(offered),
-		because,
-		keeps,
 	)
 	return
 }

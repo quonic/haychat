@@ -1361,14 +1361,13 @@ others. A name that you give on this computer stays as it is here.
   of their own: "This computer is now a device of its own." From then on you see them all under
   Settings → Devices. Until you have started it on a computer, that computer shares its keys with
   the one it was copied from, and what is written meanwhile can be missing on it.
-- **"Was it you who set a new passphrase for your account?"** See [your account's
-  passphrase](#the-accounts-passphrase). If it was not you, click **No, it was not me**.
+- **"Was it you who set a new passphrase for your account?"** See
+  [Was it you who set a new passphrase?](#was-it-you-who-set-a-new-passphrase).
 - **"Another computer has taken this one's place in your account."** You read that when two computers
   have copies of the same HayChat folder, and you have set a [passphrase](#the-accounts-passphrase) on
   the other one. It does not matter which of them had the folder first. Then click **It was me**. If it
-  was not you, somebody else has your account's key. Remove their computer, if you still can. That does
-  not take the key from them. Make a new account, ask an admin to ban this one, and tell your contacts,
-  with a call or when you meet. "Desktop got a key of its own, because your account has a passphrase
+  was not you, somebody else can use your account: do
+  [these steps](#was-it-you-who-set-a-new-passphrase). "Desktop got a key of its own, because your account has a passphrase
   now" on your other computers means the same.
 - **"Is HayChat also running on another computer with a copy of this profile?"** Somebody has signed
   in with the keys of this computer, and it was not this one. If you copied the folder to another
@@ -1378,8 +1377,7 @@ others. A name that you give on this computer stays as it is here.
   [My computer was lost or stolen](#my-computer-was-lost-or-stolen).
 - **"This computer was removed from your account."** See
   [On the computer that was removed](#on-the-computer-that-was-removed). When nobody else is left on
-  the account's list, HayChat also offers **Add this computer again**. It does so too while it asks
-  whether it was you who set a new passphrase, and after **No, it was not me**.
+  the account's list, HayChat also offers **Add this computer again**.
 
 ### My Computer Was Lost or Stolen
 
@@ -1472,7 +1470,7 @@ leads there. Your other computers hear what you answered, and do not ask again.
 - **The key from before the passphrase.** If the computer had HayChat before you set the passphrase, old
   bytes of the key can still be on the disk, and also in a backup of the disk or a snapshot. The
   same goes for a computer on which HayChat was not started since. The list said so: "As far as this
-  computer knows, your account's key is there without a passphrase."
+  computer knows, your passphrase does not protect that one yet."
 - **Rooms that are not encrypted.** HayChat cannot tell there who was let in by which computer. Look at
   the **Members** page of rooms that matter to you.
 - **What others wrote before they heard of it.** A contact who is offline still encrypts for the lost
@@ -1511,10 +1509,10 @@ your messages.
     by itself at the next start.
   - The disk can still have parts of what was deleted. Before the computer goes to somebody else, erase
     the whole disk.
-- **Add this computer again** is there when no other computer is left on your account. It is there too
-  when this computer had asked whether it was you who set a new passphrase, and you had not answered or
-  had said **No, it was not me**. If you did not remove this computer yourself, click it, and then remove
-  every computer that is not yours. If you removed it yourself, leave it.
+- **Add this computer again** is for when somebody else removed it. Click it, and then remove every
+  computer that is not yours. It is there when no other computer is left on your account, and when this
+  one had asked [whether it was you who set a new passphrase](#was-it-you-who-set-a-new-passphrase) and you
+  had not clicked **Yes, it was me**.
 - To use it again, make a file with **Add a computer…** on one of the others and restore it here.
 
 #### When a contact lost a computer
@@ -1545,19 +1543,15 @@ connected since you set the passphrase.
   still know it. Settings → Devices → **Try it…** does so at any time.
 - **You do not have to have one.** HayChat reminds you once a month as soon as your account is on two
   computers. **Not now** ends that for a month.
-- **Your other computers.** They get the locked key by themselves the next time they are started. Each
-  asks once: **"Was it you who set a new passphrase for your account?"** Click **Yes, it was me**, and
-  it deletes the key without a passphrase. Until you have answered, that key stays there. The locked
-  one comes from this computer or another one of yours, encrypted, through a server that both are on.
-  Until this one hears of it, the list says: "As far as this computer knows, your account's key is
-  there without a passphrase. Start HayChat there, and say that it was you who set one." If it has been
-  off for more than a month, start HayChat here as well. If you do not use one any more, remove it. A
+- **Your other computers.** Start HayChat there. Each asks once whether it was you who set the
+  passphrase: click **Yes, it was me**. Until then the passphrase does not protect that computer, and the
+  list here says: "As far as this computer knows, your passphrase does not protect that one yet." If it
+  has been off for more than a month, start HayChat here as well. If you do not use one any more, remove it. A
   computer that is on none of this one's servers cannot say whether it has the passphrase, and the list
   says that too.
 - **Changing it.** Settings → Devices → **Change it…** asks for the one you have, and then for the new
-  one. Your other computers get that too, and ask again whether it was you. Until you answer, the one
-  from before counts there. What was made before stays as it was: a computer that was
-  stolen before, and older key backups, still open with the old one. Settings → Devices →
+  one. Your other computers ask again whether it was you. Until you answer, the one from before counts
+  there. What was made before stays as it was: a computer that was stolen before, and older key backups, still open with the old one. Settings → Devices →
   **Old files…** lists the backups that this computer wrote. Delete them, and make a new one.
 - **You do not know it any more?** Settings → Devices → **Change it…** → **I do not know it any
   more**. A key backup that you made with another passphrase still opens your account with that one,
@@ -1566,23 +1560,10 @@ connected since you set the passphrase.
 - **"The key that is still on this computer without one is deleted as soon as HayChat has signed in to
   a server."** The computer has just got a key of its own, and a server has to know that before
   the account's key can go. Connect to one of your servers.
-- **"Was it you who set a new passphrase for your account?"** Somebody set one on another computer of
-  your account, at the time that HayChat names. Messages go on as before until you answer.
-  - **Yes, it was me:** from now on that passphrase counts here too, and the one before does not. If
-    you set one on two computers at nearly the same time, only the later one counts, and the other
-    computer asks.
-  - **No, it was not me:** then somebody else has your account's key, for example from an old copy of your
-    HayChat folder. This computer does not take their passphrase, so you can still act. HayChat shows you
-    what to do, in this order: remove every computer that is not yours, make a new account, tell your
-    contacts about it with a call or when you meet, and ask the admins to ban the old account. Do
-    not stop after the first step. They have the key for good and can add a computer again at any time.
-  - **Not sure?** Look at the time, and ask whoever uses HayChat on your other computers. You do not have
-    to answer at once. But until you do, a computer without a passphrase stays without one.
-  - Did you click **No, it was not me** by mistake? Settings → Devices → **What you have to do…** →
-    **It was me after all**.
-- **"Your account has a new passphrase."** An earlier version of HayChat took a passphrase from another
-  computer without asking, and you read it after the update. If it was not you, somebody else has your
-  account's key: make a new account and tell your contacts.
+- **"Was it you who set a new passphrase for your account?"** See
+  [below](#was-it-you-who-set-a-new-passphrase).
+- **"Your account has a new passphrase."** An earlier version of HayChat took one from another computer
+  without asking. If it was not you, do [these steps](#was-it-you-who-set-a-new-passphrase).
 - **"No passphrase can be set on this computer."** Your account has had 64 computers, counting the
   ones that you removed, and that is as many as it can have. Setting the passphrase would need one
   place more. Make a new account and tell your contacts.
@@ -1599,6 +1580,30 @@ connected since you set the passphrase.
   bytes of `config.json` with the key can still be on the disk, where special tools find them, and
   so can a backup of the disk or a snapshot from that time.
   Encrypting the disk protects from all that.
+
+### Was It You Who Set a New Passphrase?
+
+HayChat asks that when a passphrase was set on another computer that uses your account.
+
+- **It was you:** click **Yes, it was me**. That is all.
+- **It was not you:** click **No, it was not me**. Somebody else can use your account. Remove their
+  computer, and then **talk to your admin**, the person who runs your server, by voice or camera.
+
+Look at the day and the time if you are not sure. You can go on chatting before you answer, but until then
+the new passphrase does not work on this computer.
+
+After a **No**, HayChat shows you these steps:
+
+1. **Remove every computer that is not yours.** That stops them for now. They can come back at any time,
+   and nobody can change that for this account.
+2. **Talk to your admin,** by voice or camera, so that they hear or see that it is you. Somebody else can
+   write in your name. If you are on several servers, talk to the admin of each.
+3. **Make a new account,** and use only that one from now on.
+4. **The admin bans the old account,** and gives the new one its roles and rooms.
+5. **Tell your friends,** by voice or camera too.
+
+You find the steps again in Settings → Devices → **What you have to do…**. If you clicked **No** by mistake,
+**It was me after all** is there too.
 
 ## Administration
 

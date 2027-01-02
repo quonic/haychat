@@ -1687,17 +1687,17 @@ wait-text "Was it you who set a new passphrase for your account?" 20000
 wait 700
 screenshot $screenshot_dir/81-devices-offered.bmp
 click-id device-notice 2
-wait-text "Somebody else has your account's key." 5000
+wait-text "Somebody else can use your account." 5000
 wait 700
 screenshot $screenshot_dir/81a-devices-not-mine.bmp
 click-id not-mine-back
-wait-text "Another computer has taken this one's place in your account." 5000
+wait-text "A computer on your account may not be yours." 5000
 wait 300
 screenshot $screenshot_dir/81d-devices-not-mine-list.bmp
 scroll-until "What you have to do…" 700 400 2 20000
 screenshot $screenshot_dir/81f-devices-not-mine-section.bmp
 click-id passphrase-not-mine
-wait-text "Somebody else has your account's key." 5000
+wait-text "Somebody else can use your account." 5000
 scroll-until "It was me after all" 700 400 2 20000
 wait 700
 screenshot $screenshot_dir/81g-devices-not-mine-end.bmp
