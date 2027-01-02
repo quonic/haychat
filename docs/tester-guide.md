@@ -411,17 +411,20 @@ Use HayChat as you would use any chat app, and keep an eye on these:
   HayChat's.
 - **Key backup:** make one in Settings → **Keys**, try a wrong passphrase, and look whether you
   would find the file and the passphrase again in a month.
-- **Your account's passphrase:** set one in Settings → **Devices** → **Protect this account…**, and tell
-  us whether you understood what it is for and what happens when it is lost. Start HayChat on your
-  other computers and check that each of them asks for it when you add or remove a computer, and that
-  the list no longer says that your account's key is on one of them "without a passphrase". Then
-  change it on another computer than before, and do the same again. The others should say that your
-  account has a new passphrase. Ask a contact what they read after you had set the first one: a grey
-  line says that a device with a new key took the place of your first one. Did they understand it, or
-  were they worried? If your account was on five computers and a new one took the place of
-  your **first** one with an earlier version, do not start HayChat on that first one again: as soon as
-  one of the five places is free it is back in your account without a question, and your other
-  computers say "A device was added to your account", with **Remove it…**.
+- **Your account's passphrase:** set one in Settings → **Devices** → **Protect this account…**, and
+  tell us whether you understood what it is for and what happens when it is lost. Start HayChat on your
+  other computers. Each asks once whether it was you who set it: was it clear what to click, and did it
+  worry you? After **Yes, it was me**, check that each of them asks for the passphrase when you add or
+  remove a computer, and that the list no longer says that the passphrase does not protect one of
+  them yet. Then change it on another computer than before, and do the same again. The
+  others should ask again, with the day and the time. Try **No, it was not me** on one of them too, and
+  tell us whether somebody who knows nothing of keys would know what to do there; **It was me after all** on that page takes it back. Ask a
+  contact what they read after you had set the first one: a grey line says that a device with a new key
+  took the place of your first one. Did they understand it, or were they worried? If your account was
+  on five computers and a new one took the place of your **first** one with an earlier version, do not
+  start HayChat on that first one again: as soon as one of the five places is free it is back in your
+  account without a question, and your other computers say "A device was added to your account", with
+  **Remove it…**.
 - **Messages kept on this computer:** restart HayChat and check that encrypted conversations show
   what they did before. If you like to try more, make a key backup first, because some messages may
   not come back: then Settings → **Storage** → **Delete messages from this device…**, and tell us

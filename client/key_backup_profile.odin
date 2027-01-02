@@ -617,6 +617,8 @@ keyBackupMakeConfig :: proc(
 	if Config_isNewLockedKey(next, contents.lockedKey) {
 		Config_setLockedKey(&next, contents.lockedKey)
 	}
+	// The passphrase of the file's key was typed just now, so nobody is asked about it.
+	Config_tidyOfferedKey(&next)
 	if contents.lockedKey != {} {
 		// Its passphrase has just been typed.
 		next.passphrase_try_after = e2eeNowUnix() + ACCOUNT_PASSPHRASE_TRY_SECONDS

@@ -108,6 +108,8 @@ SETTINGS_FILE_LEFT_OUT := [?]string {
 	"account_key_locked",
 	"locked_key_devices",
 	"passphrase_changed_at",
+	"offered_locked_key",
+	"offered_key_refused_at",
 	"passphrase_ask_after",
 	"passphrase_files_after",
 	"passphrase_seek_after",

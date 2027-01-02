@@ -117,7 +117,7 @@ headlessKeyExport :: proc(
 	messages := &export if export.worker != nil else nil
 	err := keyBackupWriteFile(&contents, passphrase, parameters, path, messages)
 	if err != .None {
-		headlessWriteError(harness, command.name, accountKeyErrorText(err, false))
+		headlessWriteError(harness, command.name, State_accountKeyErrorText(state, err, false))
 		return
 	}
 	State_noteKeyBackup(state, path, contents.lockedKey)
