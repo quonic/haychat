@@ -36,7 +36,7 @@ ModerationAction :: enum u8 {
 	SetRoles    = 13, // The account's permissions before and after, and the roles that changed
 	InviteRoles = 14, // What SetRoles has, for a new account and the code's maker as the actor
 	StopVideo   = 15, // Protocol 58 (#230): also of an account that shared nothing just then
-	// Protocol 61 (#467): the target is the old account, which is banned and has newName now, and
+	// Protocol 62 (#467): the target is the old account, which is banned and has newName now, and
 	// newUserId the one in its place. The permissions, rolesAdded and roomsAdded are the new one's.
 	ReplaceAccount = 16,
 }
@@ -71,7 +71,7 @@ ModerationLogEntry :: struct {
 	placeBefore:       int,
 	placeAfter:        int,
 	roomsFailed:       string, // A ban: encrypted rooms that still list the account, like roles
-	// Protocol 61, ReplaceAccount: the new account, its name until then, and the rooms it got.
+	// Protocol 62, ReplaceAccount: the new account, its name until then, and the rooms it got.
 	newUserId:         int,
 	newUserName:       string,
 	roomsAdded:        int,
@@ -102,7 +102,7 @@ ModerationLogEntries_deinit :: proc(entries: ^[dynamic]ModerationLogEntry) {
 // Which entries to read (protocol 51, #303): those about targetUserId, those of what actorUserId
 // did, or with both what one did to the other. 0 is anybody. The accounts are matched by ID, so
 // a renamed account keeps its entries; an entry about a role has no target. One of a replaced
-// account (protocol 61) is about both.
+// account (protocol 62) is about both.
 ModerationLogFilter :: struct {
 	targetUserId: int,
 	actorUserId:  int,
@@ -213,7 +213,7 @@ adminBanIsValid :: proc(ban: AdminBan) -> bool {
 	return ban.userId > 0 && ban.bannedByUserId >= 0 && len(ban.bannedAt) <= 64
 }
 
-// Kicks, video stops (protocol 58), bans, unbans and new accounts for old ones (protocol 61, also
+// Kicks, video stops (protocol 58), bans, unbans and new accounts for old ones (protocol 62, also
 // the questions) that one session may ask for in a minute, so that nobody floods the log with them;
 // the server refuses the rest of the minute's with the message.
 ADMIN_REMOVALS_PER_MINUTE :: 30
@@ -241,7 +241,7 @@ adminReasonIsValid :: proc(reason: string) -> bool {
 DatabaseModerationAction :: enum u8 {
 	Log, // A page of moderation_log
 	Bans, // The banned accounts
-	NewAccounts, // Protocol 61 (replace_account.odin): when the newest were made
+	NewAccounts, // Protocol 62 (replace_account.odin): when the newest were made
 }
 
 // Reads for actorUserId, whose right is checked in the statement: the admin role for Log and

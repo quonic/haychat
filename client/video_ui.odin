@@ -38,6 +38,7 @@ VideoAdminField :: enum u8 {
 	ScreenWidth,
 	ScreenHeight,
 	ScreenFps,
+	SoundKbps,
 }
 
 VideoAdminForm :: struct {
@@ -48,6 +49,7 @@ VideoAdminForm :: struct {
 	dirty:         bool,
 	cameraEnabled: bool,
 	screenEnabled: bool,
+	screenSoundEnabled: bool,
 	fields:        [VideoAdminField][dynamic]u8,
 	// What the form was loaded from, and what the last Save sent (hasSent until the server's
 	// ServerVideoSettings brings it back).
@@ -611,6 +613,7 @@ VIDEO_ADMIN_FIELD_LABELS := [VideoAdminField]string {
 	.ScreenWidth         = "Screen width",
 	.ScreenHeight        = "Screen height",
 	.ScreenFps           = "Screen frames per second",
+	.SoundKbps           = "Sound bitrate (kbit/s)",
 }
 
 // The bounds design 4.1's CHECK constraints hold, inclusive.
@@ -628,6 +631,8 @@ videoAdminFieldBounds :: proc(field: VideoAdminField) -> (low, high: int) {
 		return common.VIDEO_SETTINGS_HEIGHT_MIN, common.VIDEO_SETTINGS_HEIGHT_MAX
 	case .CameraFps, .ScreenFps:
 		return common.VIDEO_SETTINGS_FPS_MIN, common.VIDEO_SETTINGS_FPS_MAX
+	case .SoundKbps:
+		return common.VIDEO_SETTINGS_SOUND_KBPS_MIN, common.VIDEO_SETTINGS_SOUND_KBPS_MAX
 	}
 	return 0, 0
 }
@@ -657,6 +662,8 @@ videoAdminFieldValue :: proc(settings: common.VideoSettings, field: VideoAdminFi
 		return settings.screen.maxHeight
 	case .ScreenFps:
 		return settings.screen.maxFps
+	case .SoundKbps:
+		return settings.screenSoundMaxKbps
 	}
 	return 0
 }
@@ -690,6 +697,8 @@ videoAdminSetFieldValue :: proc(
 		settings.screen.maxHeight = value
 	case .ScreenFps:
 		settings.screen.maxFps = value
+	case .SoundKbps:
+		settings.screenSoundMaxKbps = value
 	}
 }
 
@@ -702,6 +711,7 @@ VideoAdminForm_load :: proc(form: ^VideoAdminForm, serverID: int, settings: comm
 	form.base = settings
 	form.cameraEnabled = settings.cameraEnabled
 	form.screenEnabled = settings.screenEnabled
+	form.screenSoundEnabled = settings.screenSoundEnabled
 	for field in VideoAdminField {
 		clear(&form.fields[field])
 		append(&form.fields[field], fmt.tprintf("%d", videoAdminFieldValue(settings, field)))
@@ -721,6 +731,7 @@ videoAdminParse :: proc(
 	settings = form.base
 	settings.cameraEnabled = form.cameraEnabled
 	settings.screenEnabled = form.screenEnabled
+	settings.screenSoundEnabled = form.screenSoundEnabled
 	for field in VideoAdminField {
 		text := strings.trim_space(string(form.fields[field][:]))
 		low, high := videoAdminFieldBounds(field)

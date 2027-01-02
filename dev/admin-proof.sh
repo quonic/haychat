@@ -45,7 +45,7 @@ set -euo pipefail
 #               moderation log; A reads all of it, newest first, and (protocol 51, #303) what
 #               was done to D, what B did, and what B did to D. Then SQL makes more banned
 #               accounts than two pages hold, and A's admin-bans brings every one of them.
-#  10. new account: (protocol 61, #467) O has a role, two rooms and an encrypted one, and has
+#  10. new account: (protocol 62, #467) O has a role, two rooms and an encrypted one, and has
 #               written something. Its owner makes a new account, N. Nobody but A may ask; A's
 #               question changes nothing. A's change ends O's session with the reason, O cannot
 #               sign in again, and N, online all the time, has O's name, role and rooms at once.

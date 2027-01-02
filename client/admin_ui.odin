@@ -91,7 +91,7 @@ AdminUserControls :: struct {
 	restriction:  AdminControl,
 	// Protocol 23, and 47 for ManageRoles: "Roles…".
 	roles:        AdminControl,
-	// Protocol 61 (replace_account.odin): "Has a new account…", for admins.
+	// Protocol 62 (replace_account.odin): "Has a new account…", for admins.
 	newAccount:   AdminControl,
 }
 
@@ -435,7 +435,7 @@ AdminMemberRow :: struct {
 	roleRows:       []AdminMemberRoleRow,
 	// Protocol 47: when a banned account was banned, by whom and why (moderation.odin), or "".
 	banNote:        string,
-	// Protocol 61: the panel that is open under this row.
+	// Protocol 62: the panel that is open under this row.
 	newAccountOpen: bool,
 	newAccountView: NewAccountView,
 }

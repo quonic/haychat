@@ -161,6 +161,7 @@ DATABASE_MIGRATION_SQL_SHA256 := [?]string {
 	"c8e787b530ed68884a92678e5c2be20ac195152dac4aca79a365c90230e3393b",
 	"69b0054ceac0f2db5b5b64fce0722506b85d9705f89b217e9f7c500baa83a6db",
 	"a1711e13d8194d7468dfc8b9e370edec2bf6e6bf5a22af1b06f1a8050e81fadc",
+	"1e41ffd9347207490d940ca7eacc4668512864ff9c682bfdedf296e0f54605c7",
 	"4882a59e469593ac9d7d6343862cdcd9c3e4ac4e62d4d757ec943abffb461c6f",
 }
 
@@ -3472,7 +3473,7 @@ testAttachmentScaleMigrationUpgradesAFilledDatabaseAgainstPostgreSQL :: proc(t: 
 // The position of the replaced accounts migration in DATABASE_MIGRATIONS, and the version its test
 // upgrades to.
 @(private = "file")
-REPLACED_ACCOUNTS_VERSION :: 39
+REPLACED_ACCOUNTS_VERSION :: 40
 
 // The replaced accounts migration (#467) upgrades a database with accounts and a log: nobody knows
 // when the accounts there were made, and the old entries are about one account as before. An

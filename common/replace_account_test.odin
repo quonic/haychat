@@ -6,7 +6,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 
-// A new account in the place of an old one (replace_account.odin, protocol 61, #467).
+// A new account in the place of an old one (replace_account.odin, protocol 62, #467).
 
 @(test)
 testReplaceAccountPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {

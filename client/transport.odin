@@ -175,7 +175,7 @@ ClientTransportRuntimeEventKind :: enum {
 	// ServerAdminBans (adminBans, owned).
 	ModerationLogReceived,
 	AdminBansReceived,
-	// A new account for an old one (protocol 61, replace_account.odin): ServerAdminNewAccounts
+	// A new account for an old one (protocol 62, replace_account.odin): ServerAdminNewAccounts
 	// (newAccounts, owned) and ServerAdminReplacedAccount (replacedAccount, owned).
 	NewAccountsReceived,
 	ReplacedAccount,
@@ -362,7 +362,7 @@ ClientTransportRuntimeEvent :: struct {
 	// Protocol 47.
 	moderationLog:             common.ServerAdminModerationLogPayload,
 	adminBans:                 common.ServerAdminBansPayload,
-	// Protocol 61.
+	// Protocol 62.
 	newAccounts:               [dynamic]common.AdminNewAccount,
 	replacedAccount:           common.ServerAdminReplacedAccountPayload,
 	blobID:                    common.AttachmentBlobID,
@@ -2275,7 +2275,7 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				valid &&
 				stream.userId > 0 &&
 				common.videoStreamKindIsKnown(stream.kind) &&
-				common.videoCodecIsKnown(stream.codec) &&
+				common.videoKindTakesCodec(stream.kind, stream.codec) &&
 				common.videoTemporalLayersAreValid(stream.temporalLayers)
 		}
 		if !valid {

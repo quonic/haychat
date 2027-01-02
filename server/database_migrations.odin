@@ -2649,7 +2649,33 @@ DATABASE_OWN_DEVICE_MESSAGES_CHECKS ::
 	"AND to_regclass('own_device_messages_by_stored_at') IS NOT NULL " +
 	"AND to_regclass('own_device_message_wraps_by_message') IS NOT NULL)"
 
-// Migration 39 (a new account in the place of an old one, protocol 61, #467):
+// Migration 39, the sound of a shared screen (#226, protocol 61,
+// docs/plan/2027-01-02-shared-sound.md 3):
+//
+// - server_settings gains whether it may be shared, and what one stream of it may send
+//   (common.videoSettingsAreValid holds the same bounds).
+//
+// Never edit it; append a migration instead.
+DATABASE_MIGRATION_39_SCREEN_SOUND_SQL ::
+	"ALTER TABLE server_settings " +
+	"ADD COLUMN video_screen_sound_enabled BOOLEAN NOT NULL DEFAULT true, " +
+	"ADD COLUMN video_screen_sound_max_kbps INTEGER NOT NULL DEFAULT 128, " +
+	"ADD CONSTRAINT server_settings_video_screen_sound_check " +
+	"CHECK (video_screen_sound_max_kbps BETWEEN 64 AND 256);"
+
+// What migration 39 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_SCREEN_SOUND_CHECKS ::
+	"('server settings screen sound columns', (SELECT count(*) = 2 " +
+	"FROM information_schema.columns WHERE table_schema = current_schema() " +
+	"AND table_name = 'server_settings' AND is_nullable = 'NO' " +
+	"AND (column_name, data_type, column_default) IN (" +
+	"('video_screen_sound_enabled', 'boolean', 'true'), " +
+	"('video_screen_sound_max_kbps', 'integer', '128')))), " +
+	"('server settings screen sound check', EXISTS (SELECT 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('server_settings') AND contype = 'c' " +
+	"AND conname = 'server_settings_video_screen_sound_check'))"
+
+// Migration 40 (a new account in the place of an old one, protocol 62, #467):
 //
 // - users.created_at: when the account was made, so that an admin finds the new account of somebody
 //   who tells them that they just made one. NULL for every account from before, whose day nobody
@@ -2659,7 +2685,7 @@ DATABASE_OWN_DEVICE_MESSAGES_CHECKS ::
 //   index serves the log of that account, next to moderation_log_by_target.
 //
 // Never edit it; append a migration instead.
-DATABASE_MIGRATION_39_REPLACED_ACCOUNTS_SQL ::
+DATABASE_MIGRATION_40_REPLACED_ACCOUNTS_SQL ::
 	"ALTER TABLE users ADD COLUMN created_at TIMESTAMPTZ NULL; " +
 	"ALTER TABLE users ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP; " +
 	"ALTER TABLE moderation_log ADD COLUMN new_user_id BIGINT NULL, " +
@@ -2668,7 +2694,7 @@ DATABASE_MIGRATION_39_REPLACED_ACCOUNTS_SQL ::
 	"CREATE INDEX moderation_log_by_new_user ON moderation_log (new_user_id, id) " +
 	"WHERE new_user_id IS NOT NULL;"
 
-// What migration 39 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+// What migration 40 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
 DATABASE_REPLACED_ACCOUNTS_CHECKS ::
 	"('users created_at', EXISTS (SELECT 1 FROM information_schema.columns " +
 	"WHERE table_schema = current_schema() AND table_name = 'users' " +
@@ -2907,8 +2933,14 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	},
 	{
 		version = 39,
+		name = "the sound of a shared screen",
+		sql = DATABASE_MIGRATION_39_SCREEN_SOUND_SQL,
+		checks = DATABASE_SCREEN_SOUND_CHECKS,
+	},
+	{
+		version = 40,
 		name = "replaced accounts",
-		sql = DATABASE_MIGRATION_39_REPLACED_ACCOUNTS_SQL,
+		sql = DATABASE_MIGRATION_40_REPLACED_ACCOUNTS_SQL,
 		checks = DATABASE_REPLACED_ACCOUNTS_CHECKS,
 	},
 }
@@ -3085,6 +3117,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_JOINED_CHANGE_CHECKS +
 	", " +
 	DATABASE_OWN_DEVICE_MESSAGES_CHECKS +
+	", " +
+	DATABASE_SCREEN_SOUND_CHECKS +
 	", " +
 	DATABASE_REPLACED_ACCOUNTS_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX

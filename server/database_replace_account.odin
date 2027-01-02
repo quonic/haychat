@@ -7,7 +7,7 @@ import "core:strings"
 import "core:unicode/utf8"
 import "pg"
 
-// Somebody's new account in the place of their old one (protocol 61, migration 39, #467). What it
+// Somebody's new account in the place of their old one (protocol 62, migration 40, #467). What it
 // does and why: common/replace_account.odin.
 //
 // It is one transaction of several statements, because the old account leaves its encrypted rooms

@@ -102,7 +102,7 @@ PendingDBRequestType :: enum {
 	// Protocol 47 (router_moderation.odin): a page of the moderation log, and the bans.
 	ModerationLog,
 	ListBans,
-	// Protocol 61 (#467): when the newest accounts were made (router_moderation.odin), and a new
+	// Protocol 62 (#467): when the newest accounts were made (router_moderation.odin), and a new
 	// account for an old one (router_replace_account.odin), which outlives its peer's disconnect
 	// like AdminUserAction.
 	NewAccounts,
@@ -612,7 +612,7 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		// list, which must end the sessions of a removed device, (protocol 55) an entry of a
 		// member log, which members may be waiting for, (protocol 59) a message for the account's
 		// other devices, which must get it, (protocol 60) a removal that the server writes
-		// for a member, which is an entry of a member log too, and (protocol 61) an account that
+		// for a member, which is an entry of a member log too, and (protocol 62) an account that
 		// takes another's place, which is a ban. Each carries the
 		// asking session's ID and answers only it (MainRouterState_askingSession, #188).
 		// The router's own reads (no peer, peerID 0, which ENet also gives a peer) stay too.

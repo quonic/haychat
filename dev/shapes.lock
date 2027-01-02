@@ -1,5 +1,5 @@
 # Written by ./dev/lint.sh --update; see dev/tools/repo-lint/shapes.odin. Never by hand.
-[wire] protocolVersion 61
+[wire] protocolVersion 62
 AccountDevice.deviceKey: DevicePublicKeyBytes
 AccountDevice.isOnline: bool
 AccountDevice.lastSeenDay: int
@@ -1338,6 +1338,7 @@ UserSummary.isOnline: bool
 UserSummary.isRestricted: bool
 UserSummary.nickname: string
 UserSummary.roleIds: [dynamic]int
+VideoCodec.Opus = 2
 VideoCodec.VP9 = 1
 VideoDropCount.count: int
 VideoDropCount.reason: VideoDropReason
@@ -1395,6 +1396,8 @@ VideoSettings.maxStreamsPerServer: int
 VideoSettings.maxTotalKbps: int
 VideoSettings.screen: VideoKindLimits
 VideoSettings.screenEnabled: bool
+VideoSettings.screenSoundEnabled: bool
+VideoSettings.screenSoundMaxKbps: int
 VideoStreamInfo.codec: VideoCodec
 VideoStreamInfo.fps: int
 VideoStreamInfo.height: int
@@ -1406,6 +1409,7 @@ VideoStreamInfo.userId: int
 VideoStreamInfo.width: int
 VideoStreamKind.Camera = 0
 VideoStreamKind.Screen = 1
+VideoStreamKind.ScreenSound = 2
 VoiceParticipant.deafened: bool
 VoiceParticipant.muted: bool
 VoiceParticipant.nickname: string

@@ -410,7 +410,7 @@ MainRouterState_handleAccountChangesResult :: proc(
 // an admin's action on it would send it, and is noted. Returns what differed; for an account
 // that already matches nothing is sent, so a change is never announced twice. An account the
 // router never heard of (made with SQL) differs in everything. An account in another's place
-// (protocol 61, router_replace_account.odin) comes this way too.
+// (protocol 62, router_replace_account.odin) comes this way too.
 MainRouterState_applyAccountChange :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,

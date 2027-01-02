@@ -9,7 +9,7 @@ import "core:strings"
 //   what was done to an account or by one (#303), answered by moderation_log.
 // - admin-bans (ban-members): the bans, answered by one admin_bans for every page.
 // - admin-new-accounts (admins): when the newest accounts were made, answered by
-//   admin_new_accounts; admin-replace-account (admins, protocol 61, #467): a new account in the
+//   admin_new_accounts; admin-replace-account (admins, protocol 62, #467): a new account in the
 //   place of an old one, or what it would change, answered by admin_replaced_account.
 //
 // Like the other admin commands, the harness checks nothing the server checks, so an agent can

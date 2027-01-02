@@ -9,7 +9,7 @@ import "core:testing"
 import "core:unicode/utf8"
 import "pg"
 
-// A new account in the place of an old one (protocol 61, migration 39, #467;
+// A new account in the place of an old one (protocol 62, migration 40, #467;
 // database_replace_account.odin) against a real PostgreSQL when HAYCHAT_DATABASE_SQL_TEST=1
 // (dev/live-proof.sh --all and --sql): what the new account gets and the old one loses, encrypted
 // rooms, an admin's and a restricted account, every refusal, and an error in each step. Every

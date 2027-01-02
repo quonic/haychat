@@ -83,7 +83,7 @@ testVideoKeyframeSizes :: proc(t: ^testing.T) {
 		{"3840x2160@30", 50000},
 		{"3840x2160@60", 50000},
 	}
-	for kind in common.VideoStreamKind {
+	for kind in VIDEO_PICTURE_KINDS {
 		kindName := "screen" if kind == .Screen else "camera"
 		for testCase in cases {
 			spec, _ := videoParseSourceSpec(

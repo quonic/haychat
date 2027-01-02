@@ -259,6 +259,9 @@ roles and your rooms back, and nobody can use the old account any more. To some 
 add you again; the admin sees which. The messages on the server stay, but encrypted ones from before,
 also your direct messages, cannot be read with the new account.
 
+If you still have a computer with your account, but somebody else uses the account too, do
+[these steps](#was-it-you-who-set-a-new-passphrase) first.
+
 ### When Somebody Else Has a New Account
 
 You may see two accounts of a friend, "bob" and "bob (old)". Write to "bob". If you want to be sure
@@ -1429,7 +1432,8 @@ others. A name that you give on this computer stays as it is here.
      **Remove…** beside each. The file may not know all of them. The others come when HayChat has signed in,
      so wait for that.
    - Without a backup nobody can lock it out for you. Ask an admin to ban your account, make a new one, and
-     tell your contacts another way.
+     tell your contacts another way. The admin can give the new one your name, roles and rooms:
+     [I lost my computer](#i-lost-my-computer).
 3. **Read the orange text on the next page.** It says how your account's key was kept on that computer.
    - *Without a passphrase:* whoever has the computer has your account, and can add the computer again.
      If it is in somebody else's hands, make a new account, ask an admin to ban the old one, and tell
@@ -1619,7 +1623,8 @@ After a **No**, HayChat shows you these steps:
 2. **Talk to your admin,** by voice or camera, so that they hear or see that it is you. Somebody else can
    write in your name. If you are on several servers, talk to the admin of each.
 3. **Make a new account,** and use only that one from now on.
-4. **The admin bans the old account,** and gives the new one its roles and rooms.
+4. **The admin bans the old account,** and gives the new one its roles and rooms. That is
+   [one step for them](#a-friend-lost-their-account).
 5. **Tell your friends,** by voice or camera too.
 
 You find the steps again in Settings → Devices → **What you have to do…**. If you clicked **No** by mistake,

@@ -4,7 +4,7 @@ import "../common"
 import "ui"
 
 // The panel under a member's row that puts somebody's new account in the place of this old one
-// (protocol 61, #467, replace_account.odin): choose the account, see what would change, and what
+// (protocol 62, #467, replace_account.odin): choose the account, see what would change, and what
 // was done.
 //
 // Widget IDs, all with the server ID and then the old account's: admin-member-new-account (the

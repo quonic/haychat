@@ -7,7 +7,7 @@ import "core:strings"
 import "core:testing"
 
 // Router tests for a new account in the place of an old one (router_replace_account.odin,
-// protocol 61, #467): who hears what of the question and of the change, and the refusals. What the
+// protocol 62, #467): who hears what of the question and of the change, and the refusals. What the
 // statements do is database_replace_account_test.odin.
 
 @(private = "file")

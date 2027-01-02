@@ -3,7 +3,7 @@ package server
 import "../common"
 import "core:fmt"
 
-// Somebody's new account in the place of their old one (protocol 61, #467;
+// Somebody's new account in the place of their old one (protocol 62, #467;
 // common/replace_account.odin, database_replace_account.odin):
 //
 // - ClientAdminListNewAccounts, admins -> ServerAdminNewAccounts: when the newest were made.

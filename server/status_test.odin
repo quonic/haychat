@@ -95,13 +95,13 @@ testServerStatusLineListsVoiceCounters :: proc(t: ^testing.T) {
 		15 +
 			len(VoiceRelayDropReason) +
 			10 +
-			23 +
+			24 +
 			len(VideoRelayDropReason) +
 			len(VideoRelayNackDropReason) +
 			len(VideoRelayRepairSkip),
 		fmt.tprintf(
 			"expected 15 process and voice pairs, one per voice drop reason, 10 attachment " +
-			"pairs, 23 video pairs and one per video drop, NACK drop and repair skip reason, " +
+			"pairs, 24 video pairs and one per video drop, NACK drop and repair skip reason, " +
 			"got %d in %q",
 			len(pairs),
 			text,

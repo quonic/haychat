@@ -427,7 +427,7 @@ escalationTestStep :: proc(conn: pg.Conn, world: ^EscalationTestWorld, step: int
 		}
 		outcome = databaseRoleTestRun(conn, request).outcome
 	} else if kind < 79 {
-		// Protocol 61 (#467): a helper in the place of the admin, or of anybody, or somebody in
+		// Protocol 62 (#467): a helper in the place of the admin, or of anybody, or somebody in
 		// a helper's.
 		request := common.DatabaseReplaceAccountRequest {
 			actorUserId = actor,

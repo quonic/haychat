@@ -228,7 +228,7 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	// Protocol 60: whom a lost device let into an encrypted room.
 	{.ClientRemoveAddedByLost, 283},
 	{.ServerRemoveAddedByLostResult, 284},
-	// Protocol 61 (#467: a new account in the place of an old one).
+	// Protocol 62 (#467: a new account in the place of an old one).
 	{.ClientAdminListNewAccounts, 285},
 	{.ServerAdminNewAccounts, 286},
 	{.ClientAdminReplaceAccount, 287},
@@ -291,10 +291,15 @@ testPayloadEnumWireValuesArePinned :: proc(t: ^testing.T) {
 		"expected VideoQuality to stay Off 0, Paused 1, Low 2, Full 3",
 	)
 	assert(
-		int(VideoStreamKind.Camera) == 0 && int(VideoStreamKind.Screen) == 1,
-		"expected VideoStreamKind to stay Camera 0, Screen 1",
+		int(VideoStreamKind.Camera) == 0 &&
+		int(VideoStreamKind.Screen) == 1 &&
+		int(VideoStreamKind.ScreenSound) == 2,
+		"expected VideoStreamKind to stay Camera 0, Screen 1, ScreenSound 2",
 	)
-	assert(int(VideoCodec.VP9) == 1, "expected VideoCodec VP9 to stay 1")
+	assert(
+		int(VideoCodec.VP9) == 1 && int(VideoCodec.Opus) == 2,
+		"expected VideoCodec to stay VP9 1, Opus 2",
+	)
 	// Protocol 43 (#260): UserSummary.encryptionKey, also the number the server's SQL writes
 	// (DATABASE_ENCRYPTION_KEY_STATUS_SQL).
 	assert(
@@ -830,13 +835,14 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// ModerationAction.StopVideo); 59 added messages between an account's own devices (#86, MD6:
 	// own_device_protocol.odin, ClientOwnDeviceMessage to ClientConfirmOwnDeviceMessages); 60 added
 	// the server's help against people whom a lost device let into an encrypted room (#86, MD6:
-	// lost_device.odin, ClientRemoveAddedByLost and ServerRemoveAddedByLostResult); 61 lets an
-	// admin put somebody's new account in the place of their old one (#467, replace_account.odin,
-	// four messages, AdminAction and ModerationAction.ReplaceAccount, and three fields of
-	// ModerationLogEntry).
+	// lost_device.odin, ClientRemoveAddedByLost and ServerRemoveAddedByLostResult); 61 added the
+	// sound of a shared screen (#226: VideoStreamKind.ScreenSound, VideoCodec.Opus and the two
+	// screenSound fields of VideoSettings); 62 lets an admin put somebody's new account in the
+	// place of their old one (#467, replace_account.odin, four messages, AdminAction and
+	// ModerationAction.ReplaceAccount, and three fields of ModerationLogEntry).
 	assert(
-		protocolVersion == 61,
-		fmt.tprintf("expected protocol version 61 for #467, got %d", protocolVersion),
+		protocolVersion == 62,
+		fmt.tprintf("expected protocol version 62 for #467, got %d", protocolVersion),
 	)
 }
 
@@ -2605,8 +2611,10 @@ testVideoPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 		VIDEO_SETTINGS_DEFAULT.camera ==
 			VideoKindLimits{maxKbps = 1500, maxWidth = 1280, maxHeight = 720, maxFps = 30} &&
 		VIDEO_SETTINGS_DEFAULT.screen ==
-			VideoKindLimits{maxKbps = 3000, maxWidth = 1920, maxHeight = 1080, maxFps = 30},
-		"expected V12's default limits",
+			VideoKindLimits{maxKbps = 3000, maxWidth = 1920, maxHeight = 1080, maxFps = 30} &&
+		VIDEO_SETTINGS_DEFAULT.screenSoundEnabled &&
+		VIDEO_SETTINGS_DEFAULT.screenSoundMaxKbps == 128,
+		"expected V12's default limits and S14's",
 	)
 	invalid := VIDEO_SETTINGS_DEFAULT
 	invalid.camera.maxFps = 61
@@ -2620,6 +2628,14 @@ testVideoPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 	invalid = VIDEO_SETTINGS_DEFAULT
 	invalid.maxTotalKbps = -1
 	assert(!videoSettingsAreValid(invalid), "expected a negative budget refused")
+	for kbps in ([4]int{63, 64, 256, 257}) {
+		sound := VIDEO_SETTINGS_DEFAULT
+		sound.screenSoundMaxKbps = kbps
+		assert(
+			videoSettingsAreValid(sound) == (kbps == 64 || kbps == 256),
+			fmt.tprintf("expected sound at 64 to 256 kbps only, got %d wrong", kbps),
+		)
+	}
 	edge := VIDEO_SETTINGS_DEFAULT
 	edge.maxStreamsPerRoom = 0
 	edge.maxTotalKbps = 0

@@ -49,7 +49,7 @@ AdminRequest :: struct {
 	toVersion:   int,
 	// Protocol 36 (video_state.odin). SetVideoSettings: the whole settings.
 	videoSettings: common.VideoSettings,
-	// Protocol 61 (replace_account.odin). ReplaceAccount: userID the old account, newUserID, and
+	// Protocol 62 (replace_account.odin). ReplaceAccount: userID the old account, newUserID, and
 	// flag (false only asks).
 	newUserID:   int,
 }
@@ -158,7 +158,7 @@ AdminRequestState :: struct {
 	blobID:    common.AttachmentBlobID,
 	// Protocol 35: the room a TruncateRoomLog names.
 	roomID:    int,
-	// Protocol 61: the new account a ReplaceAccount names.
+	// Protocol 62: the new account a ReplaceAccount names.
 	newUserID: int,
 	pending:  bool,
 	// The server's sentence for a success (ServerAdminActionResult.message).

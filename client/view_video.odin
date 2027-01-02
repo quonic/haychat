@@ -571,7 +571,7 @@ VideoAdminAction :: enum u8 {
 	Revert,
 }
 
-// Admin → Video (admins, design 4.1 and 9.1): the two switches and every limit, saved with
+// Admin → Video (admins, design 4.1 and 9.1): the three switches and every limit, saved with
 // ClientAdminSetVideoSettings. Draws into column; the caller runs the action after drawing.
 viewAdminVideo :: proc(
 	state: ^State,
@@ -604,6 +604,17 @@ viewAdminVideo :: proc(
 		true,
 	) {
 		form.screenEnabled = !form.screenEnabled
+		form.dirty = true
+	}
+	if adminCheckbox(
+		ctx,
+		column,
+		ui.idOf("admin-video-sound", serverID),
+		"Allow sound with a shared screen",
+		form.screenSoundEnabled,
+		true,
+	) {
+		form.screenSoundEnabled = !form.screenSoundEnabled
 		form.dirty = true
 	}
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
@@ -722,9 +733,10 @@ viewVoiceBarVideoButtons :: proc(
 	ids := [common.VideoStreamKind]string {
 		.Camera = "voice-camera",
 		.Screen = "voice-screen",
+		.ScreenSound = "", // no button
 	}
 	clicked: [common.VideoStreamKind]bool
-	for kind in common.VideoStreamKind {
+	for kind in VIDEO_PICTURE_KINDS {
 		button := buttons[kind]
 		rect := ui.cutLeft(&row, width)
 		_ = ui.cutLeft(&row, gap)

@@ -11,7 +11,7 @@ import "../common"
 // - ClientAdminListBans{beforeId}, BanMembers -> ServerAdminBans{beforeId, bans, hasMore}: why an
 //   account is banned, when and by whom, for the accounts the requester may see, paged by account
 //   ID since protocol 51.
-// - ClientAdminListNewAccounts, admins -> ServerAdminNewAccounts (protocol 61, #467;
+// - ClientAdminListNewAccounts, admins -> ServerAdminNewAccounts (protocol 62, #467;
 //   common/replace_account.odin): when the newest accounts were made.
 //
 // The log is written by the statements that act on accounts and roles, never here.

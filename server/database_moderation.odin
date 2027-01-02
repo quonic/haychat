@@ -36,7 +36,7 @@ DATABASE_MODERATION_INVITE_ROLES_SQL :: "14"
 DATABASE_MODERATION_STOP_VIDEO_SQL :: "15"
 DATABASE_MODERATION_REPLACE_ACCOUNT_SQL :: "16"
 
-// The entries that ban their target: a ban, and (protocol 61, #467) a new account in its place.
+// The entries that ban their target: a ban, and (protocol 62, #467) a new account in its place.
 DATABASE_MODERATION_BANS_SQL ::
 	"(" + DATABASE_MODERATION_BAN_SQL + ", " + DATABASE_MODERATION_REPLACE_ACCOUNT_SQL + ")"
 
@@ -72,7 +72,7 @@ DATABASE_MODERATION_INVITE_ROLES_CLOSE_SQL ::
 
 // A page of the log for an admin ($1; DATABASE_ACTOR_IS_ADMIN_SQL in the statement): at most $3
 // rows with an ID below $2 (0 for the newest), newest first, of those about account $4 and by
-// account $5 (0 for anybody, protocol 51, #303). An entry of a replaced account (protocol 61) is
+// account $5 (0 for anybody, protocol 51, #303). An entry of a replaced account (protocol 62) is
 // about the new one too. moderation_log_by_target, moderation_log_by_new_user and
 // moderation_log_by_actor serve one person's page. Always one row at least: the first
 // column says whether the requester is an admin, and the rest are NULL when there is no entry
@@ -120,7 +120,7 @@ DATABASE_LIST_BANS_SQL ::
 	" AND x.created_at >= b.banned_at ORDER BY x.id DESC LIMIT 1) l ON true " +
 	"ORDER BY b.id DESC NULLS LAST"
 
-// The newest accounts whose day is known, for an admin ($1): at most $2 (protocol 61, #467). Always
+// The newest accounts whose day is known, for an admin ($1): at most $2 (protocol 62, #467). Always
 // one row at least, like the pages above. Columns: allowed, the account, and when it was made.
 DATABASE_NEW_ACCOUNTS_SQL ::
 	"WITH actor AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS ok) " +

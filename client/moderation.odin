@@ -126,7 +126,7 @@ ClientServerTransport_requestAdminBans :: proc(
 ModerationSend :: enum u8 {
 	Log,
 	Bans,
-	NewAccounts, // Protocol 61 (replace_account.odin)
+	NewAccounts, // Protocol 62 (replace_account.odin)
 }
 
 ModerationSendBridge :: #type proc(
@@ -212,7 +212,7 @@ State_requestModerationLog :: proc(state: ^State, serverID: int, beforeID := 0) 
 	return errorMessage
 }
 
-// Asks when the newest accounts were made (protocol 61). The answer is NewAccountsReceived.
+// Asks when the newest accounts were made (protocol 62). The answer is NewAccountsReceived.
 State_requestNewAccounts :: proc(state: ^State, serverID: int) -> string {
 	_, errorMessage := State_sendModerationRequest(state, serverID, .NewAccounts)
 	return errorMessage

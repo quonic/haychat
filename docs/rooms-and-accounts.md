@@ -316,7 +316,7 @@ their holders may do, and to whom, is in [Rank](#rank).
   and nothing proves it came from a ban: a server that is not honest can take any manager away
   this way, in the open, which freezes who joins a room but lets it read nothing and add no
   one.
-- **New account for an old one** (protocol 61, #467): puts the account that somebody made after
+- **New account for an old one** (protocol 62, #467): puts the account that somebody made after
   losing their old one in the place of that one; [below](#a-new-account-for-an-old-one).
 - **Damaged member lists** (protocol 35, #196): an encrypted room whose stored member list
   does not replay (an entry that no longer verifies, a gap, or a head that does not match, for
@@ -346,7 +346,7 @@ their holders may do, and to whom, is in [Rank](#rank).
 
 Whoever lost their only computer makes a new account and tells an admin, best in a call where the
 admin hears or sees that it is them. The admin then puts the new account in the place of the old one
-(protocol 61, schema migration 39, #467). Only admins can, and no role gives the right. Everything
+(protocol 62, schema migration 40, #467). Only admins can, and no role gives the right. Everything
 happens in one transaction: when a part is refused, nothing has changed.
 
 - **The old account is banned**, with everything a ban does (above), with the reason "You have a new

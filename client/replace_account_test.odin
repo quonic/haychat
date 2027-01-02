@@ -8,7 +8,7 @@ import "ui"
 import SDL "vendor:sdl3"
 import "vendor:sdl3/ttf"
 
-// The panel that puts somebody's new account in the place of their old one (protocol 61, #467,
+// The panel that puts somebody's new account in the place of their old one (protocol 62, #467,
 // replace_account.odin, view_replace_account.odin): whom it is offered for and to choose from, what
 // is asked and when, what it says, and the harness.
 

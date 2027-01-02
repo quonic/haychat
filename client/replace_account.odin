@@ -6,7 +6,7 @@ import "core:fmt"
 import "core:slice"
 import "core:strings"
 
-// Somebody's new account in the place of their old one (protocol 61, #467,
+// Somebody's new account in the place of their old one (protocol 62, #467,
 // common/replace_account.odin). Most people who lose a computer make a new account and call the
 // admin, who is a friend: "Has a new account…" in the old account's row of Server settings →
 // Admin → Members opens a panel (ServerSettingsForm.newAccount, view_replace_account.odin) with

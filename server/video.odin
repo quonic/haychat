@@ -24,6 +24,12 @@ import "core:time"
 // room's complete list to every participant session. A refusal is ServerVideoStartRejected. An
 // end the sender did not ask for sends it ServerVideoStreamEnded first; ClientVideoStop does not.
 //
+// The sound of a shared screen (ScreenSound, protocol 61, #226,
+// docs/plan/2027-01-02-shared-sound.md 3) is a stream of its own beside its session's screen: it
+// starts after that one and ends with it (videoEndStreamAt), and every viewer starts at Off. It is
+// left out of the stream limits and is never scaled down, but the budget counts it with its
+// headers. It has no keyframes and no layers.
+//
 // The admin's video settings (migration 20) are loaded once at startup and kept in memory
 // (V20); ClientAdminSetVideoSettings changes them through one statement that checks the admin,
 // then V21 applies: a kind turned off ends its streams, lower caps reach running senders as a
@@ -42,6 +48,8 @@ VIDEO_REJECT_TEXT_ONLY :: "Voice is disabled in this room"
 VIDEO_REJECT_DISABLED :: "Video is disabled on this server"
 VIDEO_REJECT_CAMERA_OFF :: "Camera video is turned off on this server"
 VIDEO_REJECT_SCREEN_OFF :: "Screen sharing is turned off on this server"
+VIDEO_REJECT_SOUND_OFF :: "Sharing sound is turned off on this server"
+VIDEO_REJECT_NO_SCREEN :: "Share your screen first"
 VIDEO_REJECT_NO_CAMERA_PERMISSION :: "You may not share your camera in this room"
 VIDEO_REJECT_NO_SCREEN_PERMISSION :: "You may not share your screen in this room"
 VIDEO_REJECT_ROOM_FULL :: "This room has as many video streams as it allows"
@@ -286,8 +294,8 @@ MainRouterState_videoSettings :: proc(state: ^MainRouterState) -> common.VideoSe
 
 MainRouterState_videoCounts :: proc(state: ^MainRouterState) -> (streams: int, viewers: int) {
 	for _, room in state.video.rooms {
-		streams += len(room.streams)
 		for stream in room.streams {
+			streams += 1
 			for viewer in stream.viewers {
 				if common.videoQualityForwards(viewer.quality) {
 					viewers += 1
@@ -337,6 +345,11 @@ MainRouterState_videoLoad :: proc(state: ^MainRouterState) -> common.VideoLoad {
 				load.cameraStreams += 1
 			case .Screen:
 				load.screenStreams += 1
+			case .ScreenSound:
+				// Only what it costs: it comes with a screen that is counted (S13).
+				load.demandKbps += videoStreamEgressKbps(stream, stream.targetKbps)
+				load.allocatedKbps += videoStreamEgressKbps(stream, stream.targetKbps)
+				continue
 			}
 			viewers := videoForwardedViewers(stream)
 			if viewers == 0 {
@@ -421,7 +434,51 @@ MainRouterState_sendVideoSessionOpen :: proc(
 
 @(private = "file")
 videoDefaultQuality :: proc(kind: common.VideoStreamKind) -> common.VideoQuality {
-	return .Off if kind == .Screen else .Low // V5
+	switch kind { // V5
+	case .Camera:
+		return .Low
+	case .Screen, .ScreenSound:
+		return .Off
+	}
+	return .Off
+}
+
+// Why a stream of kind may not start, or ends, when an admin turned the kind off.
+@(private = "file")
+videoKindOffReason :: proc(kind: common.VideoStreamKind) -> string {
+	switch kind {
+	case .Camera:
+		return VIDEO_REJECT_CAMERA_OFF
+	case .Screen:
+		return VIDEO_REJECT_SCREEN_OFF
+	case .ScreenSound:
+		return VIDEO_REJECT_SOUND_OFF
+	}
+	return VIDEO_REJECT_INVALID
+}
+
+// Why a start of kind is refused without the room's permission for it.
+@(private = "file")
+videoNoPermissionReason :: proc(kind: common.VideoStreamKind) -> string {
+	switch kind {
+	case .Camera:
+		return VIDEO_REJECT_NO_CAMERA_PERMISSION
+	case .Screen, .ScreenSound:
+		return VIDEO_REJECT_NO_SCREEN_PERMISSION
+	}
+	return VIDEO_REJECT_INVALID
+}
+
+// Why a running stream of kind ends when its sender lost that permission.
+@(private = "file")
+videoLostPermissionReason :: proc(kind: common.VideoStreamKind) -> string {
+	switch kind {
+	case .Camera:
+		return VIDEO_ENDED_NO_CAMERA_PERMISSION
+	case .Screen, .ScreenSound:
+		return VIDEO_ENDED_NO_SCREEN_PERMISSION
+	}
+	return VIDEO_REJECT_INVALID
 }
 
 @(private = "file")
@@ -449,16 +506,24 @@ videoForwardedViewers :: proc(stream: VideoStreamState) -> int {
 	return count
 }
 
+// What one viewer costs the server when a stream of kind sends kbps. A picture's headers are a
+// hundredth of it and left out.
+@(private = "file")
+videoViewerEgressKbps :: proc(kind: common.VideoStreamKind, kbps: int) -> int {
+	return kbps + common.VIDEO_SOUND_HEADERS_KBPS if kind == .ScreenSound else kbps
+}
+
 // What stream costs the server at kbps: once per viewer, plus the repairs a viewer's reported loss
 // predicts (#223: of p lost, p is sent again, and p of that...). Without them the budget would be
 // full of originals, and the relay, which never lets repairs exceed it, would send none.
 @(private = "file")
 videoStreamEgressKbps :: proc(stream: VideoStreamState, kbps: int) -> int {
 	egress := 0
+	each := videoViewerEgressKbps(stream.kind, kbps)
 	for viewer in stream.viewers {
 		if common.videoQualityForwards(viewer.quality) {
 			loss := min(viewer.lossPercent, VIDEO_REPAIR_LOSS_PERCENT_MAX)
-			egress += kbps * 100 / (100 - loss)
+			egress += each * 100 / (100 - loss)
 		}
 	}
 	return egress
@@ -904,7 +969,8 @@ MainRouterState_videoAllocate :: proc(
 
 	// Step 3: scale every stream with viewers by one factor until egress, with the repairs its
 	// viewers' loss predicts, fits, never below its floor; streams held at their floor leave the
-	// rest of the budget to the others.
+	// rest of the budget to the others. Sound's target is its floor, so the first factor below 1
+	// leaves it as it is, and the next one divides what is left among the pictures.
 	if settings.maxTotalKbps > 0 {
 		egress := 0
 		for stream in active {
@@ -1037,8 +1103,12 @@ MainRouterState_videoTick :: proc(pm: ^ProcessManager, state: ^MainRouterState, 
 
 // ── Ending streams ───────────────────────────────────────────────
 
-// Ends room.streams[index]. The sender hears ServerVideoStreamEnded{reason} when notify is set
-// and it is still connected; the room's stream list and route go out at the next flush.
+// Ends room.streams[index], and the sound of a screen before it. The sender hears
+// ServerVideoStreamEnded{reason} of each when notify is set and it is still connected; the room's
+// stream list and route go out at the next flush.
+//
+// A caller that goes through room.streams may go on at index: the list keeps the order of the
+// starts and a sound starts after its screen, so nothing before index goes.
 @(private = "file")
 videoEndStreamAt :: proc(
 	pm: ^ProcessManager,
@@ -1049,6 +1119,12 @@ videoEndStreamAt :: proc(
 	notify: bool,
 ) {
 	stream := room.streams[index]
+	if stream.kind == .Screen {
+		if _, sound := videoFindStream(room, stream.senderUserID, .ScreenSound); sound >= 0 {
+			assert(sound > index, "a screen's sound starts after it")
+			videoEndStreamAt(pm, state, room, sound, reason, notify)
+		}
+	}
 	if notify {
 		MainRouterState_sendPeerMessage(
 			pm,
@@ -1314,10 +1390,7 @@ MainRouterState_videoCheckPermissions :: proc(
 			continue // the voice change that removed it ends the stream
 		}
 		if common.videoStreamKindPermission(stream.kind) not_in participant.permissions {
-			reason := VIDEO_ENDED_NO_CAMERA_PERMISSION
-			if stream.kind == .Screen {
-				reason = VIDEO_ENDED_NO_SCREEN_PERMISSION
-			}
+			reason := videoLostPermissionReason(stream.kind)
 			videoEndStreamAt(pm, state, room, index, reason, true)
 			index -= 1
 			ended = true
@@ -1331,7 +1404,8 @@ MainRouterState_videoCheckPermissions :: proc(
 // ── Client messages ──────────────────────────────────────────────
 
 // ClientVideoStart: the checks of design 1 step 2, in its order, then the stream joins the
-// route (replacing the session's earlier stream of the same kind, if any).
+// route (replacing the session's earlier stream of the same kind, if any, and with a screen its
+// sound). Sound needs the session's screen in the same room, and the stream limits leave it out.
 MainRouterState_handleClientVideoStart :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -1386,16 +1460,11 @@ MainRouterState_handleClientVideoStart :: proc(
 	}
 	settings := state.video.settings
 	if !common.videoSettingsKindEnabled(settings, req.kind) {
-		reason := VIDEO_REJECT_SCREEN_OFF if req.kind == .Screen else VIDEO_REJECT_CAMERA_OFF
-		reject(pm, state, peerID, req, reason)
+		reject(pm, state, peerID, req, videoKindOffReason(req.kind))
 		return
 	}
 	if common.videoStreamKindPermission(req.kind) not_in participant.permissions {
-		reason := VIDEO_REJECT_NO_CAMERA_PERMISSION
-		if req.kind == .Screen {
-			reason = VIDEO_REJECT_NO_SCREEN_PERMISSION
-		}
-		reject(pm, state, peerID, req, reason)
+		reject(pm, state, peerID, req, videoNoPermissionReason(req.kind))
 		return
 	}
 	userID := session.authenticatedUserID
@@ -1406,32 +1475,50 @@ MainRouterState_handleClientVideoStart :: proc(
 		return
 	}
 
-	// Counts and the bandwidth floor leave out the stream this start replaces.
+	isSound := req.kind == .ScreenSound
+	if isSound {
+		screen: ^VideoStreamState
+		if room, roomOK := &state.video.rooms[roomID]; roomOK {
+			screen, _ = videoFindStream(room, userID, .Screen)
+		}
+		if screen == nil || screen.senderPeerID != peerID {
+			reject(pm, state, peerID, req, VIDEO_REJECT_NO_SCREEN)
+			return
+		}
+	}
+
+	// Counts and the bandwidth floor leave out what this start replaces.
 	roomCount, serverCount, floorEgress := 0, 0, 0
 	for otherRoomID, room in state.video.rooms {
 		for stream in room.streams {
-			if otherRoomID == roomID && stream.senderUserID == userID && stream.kind == req.kind {
+			if otherRoomID == roomID &&
+			   stream.senderUserID == userID &&
+			   (stream.kind == req.kind ||
+					   req.kind == .Screen && stream.kind == .ScreenSound) {
 				continue
 			}
-			serverCount += 1
-			if otherRoomID == roomID {
-				roomCount += 1
+			if stream.kind != .ScreenSound {
+				serverCount += 1
+				if otherRoomID == roomID {
+					roomCount += 1
+				}
 			}
 			limits := common.videoSettingsLimitsFor(settings, stream.kind)
 			floor := common.videoKindMinKbps(stream.kind, limits)
-			floorEgress += floor * videoForwardedViewers(stream)
+			floorEgress +=
+				videoViewerEgressKbps(stream.kind, floor) * videoForwardedViewers(stream)
 		}
 	}
-	if roomCount >= settings.maxStreamsPerRoom {
+	if !isSound && roomCount >= settings.maxStreamsPerRoom {
 		reject(pm, state, peerID, req, VIDEO_REJECT_ROOM_FULL)
 		return
 	}
-	if serverCount >= settings.maxStreamsPerServer {
+	if !isSound && serverCount >= settings.maxStreamsPerServer {
 		reject(pm, state, peerID, req, VIDEO_REJECT_SERVER_FULL)
 		return
 	}
 	limits := common.videoSettingsLimitsFor(settings, req.kind)
-	floor := common.videoKindMinKbps(req.kind, limits)
+	floor := videoViewerEgressKbps(req.kind, common.videoKindMinKbps(req.kind, limits))
 	if settings.maxTotalKbps > 0 &&
 	   floorEgress + floor * (len(voiceRoom.participants) - 1) > settings.maxTotalKbps {
 		reject(pm, state, peerID, req, VIDEO_REJECT_BANDWIDTH)
@@ -1491,8 +1578,8 @@ MainRouterState_handleClientVideoStart :: proc(
 	room.routeDirty = true
 	room.streamsDirty = true
 	state.video.stats.streamsStarted += 1
-	// The sender starts with a keyframe, so no request is needed now. The allocator tells it
-	// its first target (and the clamped caps) and sends the route, then the stream list goes to
+	// The sender starts a picture with a keyframe, so no request is needed now. The allocator tells
+	// it its first target (and the clamped caps) and sends the route, then the stream list goes to
 	// every participant.
 	MainRouterState_videoAllocate(pm, state, MainRouterState_videoNow(state))
 }
@@ -1525,8 +1612,8 @@ MainRouterState_handleClientVideoStop :: proc(
 
 // ClientVideoSubscribe: the quality this session wants of a stream in the room whose voice it
 // is in. A stream that is gone (a race with its end) or the session's own is ignored. Starting
-// to forward (from Off or Paused to Low or Full) asks the sender for a keyframe, and the relay
-// holds the viewer back until one begins.
+// to forward (from Off or Paused to Low or Full) asks the sender of a picture for a keyframe, and
+// the relay holds the viewer back until one begins.
 MainRouterState_handleClientVideoSubscribe :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -1534,9 +1621,7 @@ MainRouterState_handleClientVideoSubscribe :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientVideoSubscribePayload
-	if !routerDecode(payload, &req) ||
-	   !common.videoStreamKindIsKnown(req.kind) ||
-	   !common.videoQualityIsKnown(req.quality) {
+	if !routerDecode(payload, &req) || !common.videoQualityIsValidFor(req.kind, req.quality) {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid ClientVideoSubscribe payload")
 		return
 	}
@@ -1572,7 +1657,7 @@ MainRouterState_handleClientVideoSubscribe :: proc(
 		room.routeDirty = true
 	}
 	now := MainRouterState_videoNow(state)
-	if starting {
+	if starting && stream.kind != .ScreenSound {
 		videoRequestKeyframe(pm, state, req.roomId, stream, now)
 	}
 	MainRouterState_videoAllocate(pm, state, now)
@@ -1581,7 +1666,7 @@ MainRouterState_handleClientVideoSubscribe :: proc(
 // ClientVideoKeyframeRequest: a viewer lost a base-layer frame or its decoder failed. Passed
 // to the sender as ServerVideoKeyframeRequest, at most once per stream per 500 ms (one waits
 // when it comes sooner); each viewer session may ask VIDEO_KEYFRAME_REQUESTS_PER_SECOND times a
-// second and the rest are dropped.
+// second and the rest are dropped. Sound has no keyframes, so asking for one is invalid.
 MainRouterState_handleClientVideoKeyframeRequest :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -1589,7 +1674,9 @@ MainRouterState_handleClientVideoKeyframeRequest :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientVideoKeyframeRequestPayload
-	if !routerDecode(payload, &req) || !common.videoStreamKindIsKnown(req.kind) {
+	if !routerDecode(payload, &req) ||
+	   !common.videoStreamKindIsKnown(req.kind) ||
+	   req.kind == .ScreenSound {
 		MainRouterState_sendProtocolError(
 			pm,
 			state,
@@ -1842,9 +1929,9 @@ MainRouterState_handleVideoSettingsResult :: proc(
 }
 
 // Takes new settings (V21) and tells every authenticated session: a kind turned off ends its
-// streams, a stream larger than its kind's new caps is listed at the clamped size, and the
-// allocator sends running senders their new targets and caps. Lower stream limits refuse only
-// new starts.
+// streams (screens with their sound, and sound alone), a stream larger than its kind's new caps is
+// listed at the clamped size, and the allocator sends running senders their new targets and caps.
+// Lower stream limits refuse only new starts.
 MainRouterState_videoApplySettings :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -1870,10 +1957,7 @@ MainRouterState_videoApplySettings :: proc(
 		for index := 0; index < len(room.streams); index += 1 {
 			stream := &room.streams[index]
 			if !common.videoSettingsKindEnabled(settings, stream.kind) {
-				reason := VIDEO_REJECT_CAMERA_OFF
-				if stream.kind == .Screen {
-					reason = VIDEO_REJECT_SCREEN_OFF
-				}
+				reason := videoKindOffReason(stream.kind)
 				videoEndStreamAt(pm, state, &room, index, reason, true)
 				index -= 1
 				continue

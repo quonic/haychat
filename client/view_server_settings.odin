@@ -27,7 +27,7 @@ import "ui"
 //
 // Roles (protocol 23, roles.odin; ManageRoles): admin-member-roles (the member's Roles… button,
 // server and user ID), admin-member-role-toggle (server, user and role ID),
-// admin-member-roles-close (server, user ID); a new account for an old one (protocol 61): see
+// admin-member-roles-close (server, user ID); a new account for an old one (protocol 62): see
 // view_replace_account.odin; admin-role-new (server ID), and per role
 // admin-role-select (its name: picks it for the keyboard), admin-role-up, admin-role-down and
 // admin-role-edit (server, role ID); admin-role-list (server ID) has the keyboard once a role

@@ -61,7 +61,7 @@ ServerSettingsForm :: struct {
 	// Where the picked role was last drawn: the view follows it when the keyboard moves it.
 	selectedRoleIndex: int,
 	memberRolesUserID: int,
-	// Protocol 61 (replace_account.odin): the panel that puts somebody's new account in the place
+	// Protocol 62 (replace_account.odin): the panel that puts somebody's new account in the place
 	// of an old one.
 	newAccount:       NewAccountForm,
 	// Protocol 35 (#196, room_log_repair.odin): the damaged room whose Truncate log to version

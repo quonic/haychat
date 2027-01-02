@@ -1,6 +1,6 @@
 package common
 
-// Somebody's new account in the place of their old one (protocol 61, #467).
+// Somebody's new account in the place of their old one (protocol 62, #467).
 //
 // Whoever lost their computer and has no passphrase makes a new account, and proves to an admin
 // in a call who they are. The admin picks the new account in the old one's row, and
@@ -40,7 +40,7 @@ AdminNewAccounts_deinit :: proc(accounts: ^[dynamic]AdminNewAccount) {
 }
 
 // ServerAdminNewAccounts: the newest accounts, newest first. Not those from before the server
-// wrote down when an account is made (migration 39). It is not in UserSummary, because everybody
+// wrote down when an account is made (migration 40). It is not in UserSummary, because everybody
 // gets that.
 ServerAdminNewAccountsPayload :: struct {
 	accounts: [dynamic]AdminNewAccount,
