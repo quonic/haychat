@@ -26,6 +26,10 @@ jobs:
       - name: Compile checks and leak-checked tests
         run: ./dev.sh check
 
+      - name: What crashed, if anything did
+        if: failure()
+        run: ./dev.sh crash-report
+
   live:
     name: Live proofs
     runs-on: orcjo-fedora-45
@@ -38,3 +42,7 @@ jobs:
 
       - name: Live startup auth, two-client chat, harness, GUI, and SQL proofs
         run: ./dev.sh live --all
+
+      - name: What crashed, if anything did
+        if: failure()
+        run: ./dev.sh crash-report
