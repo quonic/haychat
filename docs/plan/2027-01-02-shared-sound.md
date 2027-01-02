@@ -1,9 +1,10 @@
 # HayChat: the sound of a shared screen (#226) (2027-01-02)
 
 `main` is at protocol 60 and migration 38. Nothing here is built. This document is what the building
-packages get; the decisions marked **M** are the maintainer's to take. Numbers of the protocol and
-of migrations are the next free ones today: a package takes the next free one when it merges. "V5",
-"V11" and "V16" are decisions of [the video design](2026-11-29-video-and-screen-sharing.md).
+packages get. The maintainer took the decisions marked **M** on 2027-01-02, all as recommended here.
+Numbers of the protocol and of migrations are the next free ones today: a package takes the next
+free one when it merges. "V5", "V11" and "V16" are decisions of [the video
+design](2026-11-29-video-and-screen-sharing.md).
 
 ## Summary
 
@@ -39,7 +40,8 @@ hears it in stereo; nobody else gets it, and nobody hears their own voice come b
 It needs protocol 61 and migration 39, and is built in seven packages (S-A to S-G). Clients and
 servers must be updated together, as with every protocol.
 
-**For the maintainer:** S2, S4, S10, S12, S14 and S16 below.
+**Decided by the maintainer** (2027-01-02): S2, S4, S10, S12, S14 and S16 below. The others are the
+design's.
 
 ## What exists today
 
@@ -76,25 +78,25 @@ servers must be updated together, as with every protocol.
 
 | | Decision | Why, and what else was possible |
 | --- | --- | --- |
-| S1 | HayChat's own sound is never taken, without exception. Where that cannot be had, there is no sound. It is not subtracted, and the speakers' monitor is never recorded. | Subtracting leaves a rest as soon as a clock drifts or a filter sits in between. The monitor contains the voices (measured: full level). |
-| S2 **M** | First everything except HayChat; one program is the package after this round. **Recommended.** | One program first needs a list of programs with names and icons, and the portal does not say which program a shared window belongs to, so the user would have to choose twice. It would be about one package more before anybody hears anything. The capture on both systems can do it already (tried). |
+| S1 | HayChat's own sound is never taken. Where that cannot be had, there is no sound. One gap is left: on Windows an *older* HayChat that starts during a share is heard for a moment ([below](#windows-1)). It is not subtracted, and the speakers' monitor is never recorded. | Subtracting leaves a rest as soon as a clock drifts or a filter sits in between. The monitor contains the voices (measured: full level). |
+| S2 **M** | First everything except HayChat; one program is the package after this round. | One program first needs a list of programs with names and icons, and the portal does not say which program a shared window belongs to, so the user would have to choose twice. It would be about one package more before anybody hears anything. The capture on both systems can do it already (tried). |
 | S3 | A stream of a program whose process HayChat cannot tell is left out, and so is the output of an audio filter. | The filter's output contains HayChat's sound (measured). It costs the sound of a line-in that is played through a loopback. |
-| S4 **M** | No sound on Windows before build 19045 (10 22H2), on a real PulseAudio server, and on Windows while another HayChat runs; the button says why. **Recommended.** | 19045 and 26100 were tried. 19041 to 19044 may work, but a build that ignored "exclude" would leak without a sign. Windows leaves out one process tree only, so a second HayChat would be heard. On PulseAudio each program can be recorded by itself (tried), but HayChat would have to mix them: about one package for few computers. |
+| S4 **M** | No sound on Windows before build 19045 (10 22H2), on a real PulseAudio server, and on Windows while another HayChat runs; the button says why. | 19045 and 26100 were tried. 19041 to 19044 may work, but a build that ignored "exclude" would leak without a sign. Windows leaves out one process tree only, so a second HayChat would be heard. On PulseAudio each program can be recorded by itself (tried), but HayChat would have to mix them: about one package for few computers. |
 | S5 | A third kind `ScreenSound` in the video channel. | Compared [below](#why-the-video-channel). |
 | S6 | Opus, stereo, 48 kHz, 20 ms, `OPUS_APPLICATION_AUDIO`, 128 kbit/s, constant bitrate, **no** in-band FEC, no voice processing, no gate. | With FEC on, libopus 1.6 leaves its music mode (measured). Constant bitrate: the size of a packet does not tell what is played. |
 | S7 | Loss on the way to a listener is mended by the repair that exists (NACK), as far as the round trip allows, and then concealed by Opus. | A second copy for every listener would double the server's share. |
 | S8 | Nothing is sent after 1 s of complete silence; the time stamp carries the gap. | PipeWire delivers nothing at all when nothing plays, so silence has to be told by time anyway. The second keeps short pauses from the server. |
 | S9 | Sound belongs to a running screen stream of the same user and ends with it. | Sound alone ("play music to the room") is another feature with its own rules. |
-| S10 **M** | Watching a screen includes its sound, and it goes on while the picture is `Paused` (another room, minimised window). **Recommended.** | A film or a talk goes on when one looks up a message. The other choice, silence when looking away, is one line less but surprises. |
+| S10 **M** | Watching a screen includes its sound, and it goes on while the picture is `Paused` (another room, minimised window). | A film or a talk goes on when one looks up a message. The other choice, silence when looking away, is one line less but surprises. |
 | S11 | Deafen, **Stop watching**, leaving voice and the listener's own mute unsubscribe, so nothing is sent. | Playing silence would cost the server's bandwidth. Turning it on again takes one round trip. |
-| S12 **M** | The room permission ShareScreen covers the sound. **Recommended.** | A bit of its own costs a migration of every role, a line in the role editor and a question to every admin; who may show a film may let it be heard. |
+| S12 **M** | The room permission ShareScreen covers the sound. | A bit of its own costs a migration of every role, a line in the role editor and a question to every admin; who may show a film may let it be heard. |
 | S13 | The sound does not count as a stream in the limits for a room and the server. It does count in the bandwidth, and is never scaled down. | It always comes with a screen that was counted. Opus at half the rate saves 64 kbit/s, the picture beside it can give up ten times that. |
-| S14 **M** | Admins get a switch (default: allowed) and a bitrate (default 128, 64 to 256 kbit/s). **Recommended.** | Default off: nobody finds the feature. 96 kbit/s saves a fifth of a small number, 160 costs as much for a difference few hear. Below 64 the relay's byte bucket leaves no room for repairs ([server](#3-server)). |
+| S14 **M** | Admins get a switch (default: allowed) and a bitrate (default 128, 64 to 256 kbit/s). | Default off: nobody finds the feature. 96 kbit/s saves a fifth of a small number, 160 costs as much for a difference few hear. Below 64 the relay's byte bucket leaves no room for repairs ([server](#3-server)). |
 | S15 | The sound is never sent with the voice, and always enters the listener's echo reference. At the sharer the captured sound enters the reference of their own echo canceller, held back 30 ms. | Tried: [echo at the sharer](#echo-at-the-sharer). A second canceller for the film alone was no better and costs twice the time. |
-| S16 **M** | "Share sound" is off the first time; HayChat then remembers the last choice. A button shows the state as long as the screen is shared, and a notice appears when remembered sound starts without a dialog of ours. **Recommended.** | Always on gives away a notification or another call to somebody who did not think of it. Always off is forgotten each time. |
+| S16 **M** | "Share sound" is off the first time; HayChat then remembers the last choice. A button shows the state as long as the screen is shared, and a notice appears when remembered sound starts without a dialog of ours. | Always on gives away a notification or another call to somebody who did not think of it. Always off is forgotten each time. |
 | S17 | Picture and sound get one clock at the sharer. The listener delays the sound when it is early, never the picture. | Holding back the picture would make every screen share slower for the sake of films. |
 | S18 | On Windows the capture stays in HayChat's ordinary audio session, and HayChat's own slider in the volume mixer is divided out. | The system applies the slider to what HayChat records (measured on 10 and 11). An audio session of its own does not help: on 10 the slider still counts, on 11 the capture gets a volume of its own, which a mixer changes too. A helper process would avoid it, at the price of a second program to ship, sign and supervise. |
-| S19 | The sharer sends every sound frame twice: again 20 ms later, just before the next one. The relay forwards the first that arrives. | A frame lost on the sharer's uplink is lost for everybody, and NACK does not cover that way. The copy costs the sharer 170 kbit/s and nobody else anything. Sent before the next frame, it fills the hole before a listener sees one. With 2 % random loss 0.04 % is left. 40 ms later would cover longer bursts, but each loss would then look like a gap and be asked for in vain. |
+| S19 | The sharer sends every sound frame twice: again 20 ms later, just before the next one. The relay forwards the first that arrives. | A frame lost on the sharer's uplink is lost for everybody, and NACK does not cover that way. The copy costs the sharer 170 kbit/s and nobody else anything, and it is left out when the server's limits for the session are small ([client engine](#4-client-engine)). Sent before the next frame, it fills the hole before a listener sees one. With 2 % random loss 0.04 % is left. 40 ms later would cover longer bursts, but each loss would then look like a gap and be asked for in vain. |
 
 ## What was tried
 
@@ -255,13 +257,20 @@ sandbox does not allow links, `open` fails with a reason that the interface can 
 our own process ID. Asked for only from build 19045 on, and if it fails there, that is "not
 possible", not an error.
 
-- **A second HayChat** is not in our tree and would be heard, so there is no sound beside one.
-  Another HayChat is one that holds the named object every HayChat makes at its start, or, for older
-  ones, a process or an audio session of the same program outside our tree. It is looked for before
-  the start, and at every new audio session (`IAudioSessionNotification`). When one comes during a
-  share, the sound stops and the button says why. A new HayChat signals the sharing one and waits
-  200 ms before it opens its speakers, so nothing of it gets out. Leaving out both would need one
-  capture for each other program, mixed by HayChat: that comes with S2's next step.
+- **A second HayChat** is not in our tree and would be heard, so there is no sound beside one. Each
+  HayChat makes a named object at its start; an older one, which has none, is known by a process or
+  an audio session of the same program outside our tree. Both are looked for before a share's sound
+  starts.
+- **When one starts during a share**, it asks first. While it captures, the sharing HayChat holds
+  two named events, "stop" and "stopped"; where they are not there, nobody waits. The new one sets
+  "stop" before it opens its speakers and waits for "stopped", for 2 s at most; then it opens them
+  anyway, because the other one hangs. The sharing one waits for "stop" in the thread that reads the
+  capture, together with the audio event, not in the window's loop, which a dialog can block. It
+  closes the capture, sets "stopped", and the button says why.
+- **An older HayChat** does not ask. It is noticed when its audio session appears
+  (`IAudioSessionNotification`), and until then a moment of it gets out; S-D measures how long.
+  Leaving out both would need one capture for each other program, mixed by HayChat: that comes with
+  S2's next step.
 - Each packet is placed by its time stamp, and a jump becomes silence.
 - The capture is opened in HayChat's ordinary audio session (no session ID of its own), the one case
   that behaved the same on 10 and 11.
@@ -353,12 +362,21 @@ leaving the room work through the same path. If an admin turns the sound off, on
 Everybody starts at `Off`.
 
 **Relay** (`server/video_relay.odin`). For this kind a viewer is never gated and no keyframe is
-asked for; layers do not apply; the caches are not emptied. Two things differ from a picture:
+asked for; layers do not apply; the caches are not emptied. Four things differ from a picture:
 
-- **Copies and late frames.** The relay remembers the last 64 frame numbers of a sound stream. What
-  it has seen is dropped without being counted as loss, and before the stream's byte bucket, which
-  the copies would overdraw. What is late but new is forwarded and cached. For pictures a late frame
-  is dropped for everybody today (`:697`-`:705`, `:759`), which is right there and wrong here.
+- **Copies.** The relay remembers which of the last 64 frame numbers of a sound stream it has seen.
+  A frame it has seen ends there: before the stream's byte bucket, which the copies would overdraw,
+  and under no drop reason, or the sharer would get a `ServerVideoDrops` each second (#232). The
+  peer's packet and byte buckets have charged both copies by then, before decryption
+  (`:802`-`:819`).
+- **Late frames.** What is late but new is forwarded to every viewer at `Full`, and cached. For
+  pictures it is dropped for everybody (`:697`-`:705`, `:759`), which is right there and wrong here.
+  So sound does not use the viewer's decision bits at all, neither here nor for a repair
+  (`VideoRelay__repair`, `:1087`-`:1095`), which would refuse a late frame as `NotForwarded`: a
+  sound repair needs a viewer at `Full` and a cached frame, nothing else.
+- **Loss.** `VideoRelayStream__account` counts a frame as lost as soon as a newer one comes
+  (`:689`-`:695`) and never takes it back. For sound a frame is lost when its number leaves the
+  window of 64 unseen.
 - **Room for repairs.** A viewer's bucket fills at 1.5 times the payload's rate
   (`server/video.odin:469`) and pays for whole datagrams, 49 bytes more each, 67 when sealed. At 128
   kbit/s that leaves 12 repairs a second, at 64 three, and below 54 in an encrypted room none. That
@@ -376,13 +394,29 @@ DEFAULT true` and `video_screen_sound_max_kbps INTEGER NOT NULL DEFAULT 128 CHEC
 
 ## 4. Client engine
 
-**Sharer.** The capture writes into a ring; its callback does nothing else. A thread of its own
-(`client/sound_send.odin`) takes 960 frames, compares them with silence, encodes, seals and hands
-them to the sender. Encoding takes 0.12 ms of 20, but the voice thread must not wait for the sound
-of a film, nor the picture's encoder for either. In `client/video_send.odin` sound does not queue
-behind fragments of the picture, and is taken off the session's budget first. While nobody listens
-the server says so (`paused` in `ServerVideoBitrate`, as for the picture): the capture stays open,
-and what it delivers is thrown away.
+**Sharer.** Every capture, and every test source, hands its pieces with their time stamps to one
+procedure, `SoundCapture_push` in `client/sound_capture.odin`. It may run on PipeWire's realtime
+thread, so it only copies: no lock, no allocation, no log. It fills two rings, each with this one
+writer and one reader: one for the send thread, and one for the voice thread's echo reference (see
+below).
+
+The send thread (`client/sound_send.odin`) takes 960 frames, compares them with silence, encodes,
+seals and hands them to the sender, each frame twice (S19). Encoding takes 0.12 ms of 20, but the
+voice thread must not wait for the sound of a film, nor the picture's encoder for either. While
+nobody listens the server says so (`paused` in `ServerVideoBitrate`, as for the picture): the
+capture stays open, and the send thread throws away what it delivers.
+
+**The session's limits.** The server tells the client its caps for packets and bytes of a session
+(3000 a second and 20 Mbit/s, which an operator may lower to 100 and 500 kbit/s). Sound comes first:
+
+- It does not queue behind fragments of the picture in `client/video_send.odin`, but both session
+  pacers count it, the copy too.
+- `videoSessionFitTargets` (`client/video_send.odin:128`) scales all kinds by one factor. Take the
+  sound out before, with headers and copy, and fit the pictures into the rest. The arrays by kind at
+  `client/video_state.odin:146` and `:670` get a third place that stays out of this.
+- The copy is sent only if the sound with its copy is at most a quarter of each cap: 100 packets a
+  second, and at 128 kbit/s 340 kbit/s. So it needs caps of 400 packets and 1400 kbit/s. Below that
+  each frame goes once, and loss on the uplink is concealed.
 
 **Listener.** The thread that receives pictures also decodes them
 (`client/video_receive.odin:1233`), so sound must not wait there. The network worker puts a sound
@@ -392,7 +426,13 @@ lock, as today.
 
 - **Repair.** A lost frame shows when the next one arrives, 20 ms later. It is asked for after
   another 10 ms (`VIDEO_REPAIR_REORDER_MS`) and up to 5 of waiting, so it is there 35 ms and a round
-  trip after it was due. Requests count in the session's existing rate.
+  trip after it was due.
+- **The rate of requests.** The voice thread sends them, and `receiver.nackPacer` belongs to the
+  receive thread (`client/video_receive.odin:1306`). So the rate is divided instead of shared: of
+  the 300 a second that the server takes (`VIDEO_NACKS_PER_SECOND`) pictures get 70 % instead of 90,
+  and all sounds together 20 % with a pacer of the voice thread's own. One request names up to 16
+  missing frames of a stream, so 60 a second are three for each lost frame when four sounds lose 10
+  %.
 - **Depth.** It starts at 60 ms and follows the jitter and that sum, 40 to 120 ms. So at 60 ms
   frames are repaired up to a round trip of 25 ms, at 120 up to 85.
 - **Only concealed** by Opus: what is lost on the way to a listener with a longer round trip than
@@ -410,19 +450,45 @@ lock, as today.
 
 **Echo at the sharer.** With speakers, the sharer's microphone hears the film too, and the listeners
 would get it a second time with the voice; the voice gate would stay open for it as well. So while
-sound is shared and echo cancellation is on, the captured sound also goes into the reference
-(`VoiceEngine_addEchoReference`), as (L+R)/2:
+sound is shared and echo cancellation is on, the captured sound also goes into the reference, as
+(L+R)/2:
 
-- **Place.** At the sample of the engine's clock that its time stamp names, with the conversion of
-  section 5 but without the output's latency, which HayChat's voices do not have in the reference
-  either. An error of some 10 ms does no harm as long as it stays the same.
-- **Held back.** `VoiceEngine_emitEchoReference` gives the canceller the samples up to 30 ms
-  **before** now instead of up to now, for the voices and the film alike. The ring has 320 ms. A
-  piece that comes later still is left out, as today. Only while sound is shared: nobody else gets a
-  shorter distance to the echo. The change is a jump of 30 ms, so the first second is weaker.
-- **When the echo comes too soon.** If AEC3 reports less than 10 ms for 3 s, the microphone is held
-  back by 20 ms until the share ends. The voice is then 20 ms later. Whether any computer needs it
-  is not known: the sound card's buffers on both ways are in the distance.
+- **Who writes.** The voice thread, as it alone may touch the reference. At each turn, before it
+  gives the canceller its reference, it takes **every piece that is there** from the second ring. It
+  must not wait for 960 frames: that would add up to 20 ms to the 5 to 31 ms the pieces are late,
+  and 30 ms of holding back would be too short.
+- **Place.** The first piece goes to the sample of the engine's clock that its time stamp names,
+  with the conversion of section 5 but without the output's latency, which HayChat's voices do not
+  have in the reference either. From then on the samples are **counted**: each piece follows the one
+  before. Stamps jitter by a millisecond or two, and the reference adds what is put into it, so
+  placing each piece by its stamp would double some samples and leave holes. If the mean of a second
+  is off, one sample is dropped or repeated with each piece until it fits, which is far more than
+  two clocks drift. Only a stamp more than 10 ms away (silence, lost pieces) sets the place anew. A
+  constant error of some 10 ms does no harm.
+- **Held back.** The canceller gets the samples up to 30 ms **before** now instead of up to now, for
+  the voices and the film alike. The ring has 320 ms. A piece that comes later still is left out, as
+  today. Only while sound is shared: nobody else gets a shorter distance to the echo. The change is
+  a jump of 30 ms, so the first second is weaker. The delay hint (`deviceDelayMS + backlogMS`,
+  `client/voice_engine.odin:1775`) goes down by the same 30 ms, not below 0.
+- **When the echo comes too soon**, before its reference, the film stays and HayChat's own voices
+  echo too, which would be worse than today. So: if for 3 s, while the reference is not silent, AEC3
+  reports less than 10 ms or no estimate (`hasDelay`), the microphone is held back by 20 ms until
+  the share ends, and the hint goes up by 20. The voice is then 20 ms later. Whether any computer
+  needs it is not known: the sound card's buffers on both ways are in the distance.
+- **What S-G still has to try** for that rule, in the trial's way: a share that starts while the
+  echo's distance is long known, and then is 20 ms too short. Does the report follow, or stay at the
+  old value? In the trial, where it was too short from the start, AEC3 reported 0 ms all the time.
+  But it also reported 0 before it had found an echo, and with headphones from start to end, so
+  there the rule fires for nothing. That costs 20 ms; if it is common, ask for the canceller's own
+  ERLE as well.
+- **One piece of code for all outputs.** Today only the device output has the ring and the holding
+  back (`VoiceEngine_emitEchoReference`, called at `client/voice_engine.odin:2372`); the file and
+  null outputs hand their mix to the canceller directly (`:2417`), and the simulated echo and the
+  engine's test use those. S-G moves the ring into a type of its own, `client/echo_reference.odin`
+  (add at a sample, add the film's next piece, give out up to a sample, hold back), which has no
+  clock but is told the time, and **both** ways use it. Without a share it holds back 0 ms and gives
+  out what it does today. In the file and null outputs the film goes into the reference and into the
+  simulated echo, not into the file, which is what HayChat plays.
 - **Volumes.** The film is captured after its program's volume and before the computer's, as
   HayChat's voices are. The canceller learns the computer's volume as part of the room, and a change
   costs a second. On Windows the slider is divided out first (S18). HayChat's output volume does not
@@ -535,8 +601,8 @@ row in a plain and an encrypted room:
 7. `dev/tools/udp-tap` finds no Opus packet in the encrypted room.
 8. The listener's echo canceller removes the tone (`dev/voice-proof.sh` has this for voices).
 9. The sharer's canceller removes the film: `voice-echo-sim` also puts the shared sound back into
-   the microphone, and the listener's recording of the **voice** has 30 dB less of it than with
-   `voice-echo off`, while a second tone as the voice stays within 6 dB.
+   the microphone, 120 ms later, and the listener's recording of the **voice** has 30 dB less of it
+   than with `voice-echo off`, while a second tone as the voice stays within 6 dB.
 
 **`dev/sound-pipewire-check.sh`**, after the pattern of `dev/screencast-pipewire-check.sh`: a
 private PipeWire in a container, a real client that plays a voice of 1500 Hz on it and shares
@@ -550,21 +616,24 @@ the development image. (The trial ran there without special rights, in under a m
 11, the volume mixer's slider, and two sound cards. The probe has done the system's part of this.
 
 **Unit tests:** the pairs of kind and codec, sizes and flags; the router's rules above, one each;
-the relay without a gate; the film's place in the echo reference, pieces that come too late, and the
-jump at the start and end of a share (beside `client/voice_echo_test.odin`, with the cases above);
-buffer, drift and offset on a clock of the test's own; the choice of nodes from a list of
-properties, with IDs given out again, and after a lost connection.
+the relay without a gate; the echo reference as a unit on the test's clock: stamps that jitter by 2
+ms give no double samples and no holes, 100 ppm of drift, pieces that come too late, silence
+between, and the jump at the start and end of a share; with the real canceller the cases above,
+beside `client/voice_echo_test.odin`, where `testVoiceEngineCancelsTheEchoOfWhatItPlays` must give
+what it gave before; the relay's copies, late frames, their repair, and loss counted once; the copy
+left out at small caps; buffer, drift and offset on a clock of the test's own; the choice of nodes
+from a list of properties, with IDs given out again, and after a lost connection.
 
 ## 9. Packages
 
 | | Contents | Files | Needs |
 | --- | --- | --- | --- |
-| S-A | Wire format, the helpers and loops of [section 2](#why-the-video-channel), router, relay, settings and their admin page | `common/video_wire.odin`, `common/video_protocol.odin`, `server/video.odin`, `server/video_relay.odin`, `server/database_video.odin`, `server/database_migrations.odin`, the client's files named there and its admin page, `dev/shapes.lock`, `docs/protocol.md` | **protocol 61, migration 39** |
-| S-B | Sending (twice) and playing on tones, echo reference, drift, origin of time and offset, harness, `dev/sound-proof.sh`. **The seam for S-C, S-D and S-E:** the capture's interface with a stub on each system, the list of reasons the button can show, `sound-source system` | new `client/sound_capture.odin`, `client/sound_send.odin`, `client/sound_playout.odin`; `client/opus/`, `client/voice_engine.odin`, `client/video_network.odin`, `client/video_send.odin`, `client/video_state.odin`, the screen sources' time stamps, `client/headless_video.odin` | S-A |
+| S-A | Wire format, the helpers and loops of [section 2](#why-the-video-channel), router, relay, settings and their admin page | `common/video_wire.odin`, `common/video_protocol.odin`, `server/video.odin`, `server/video_relay.odin`, `server/database_video.odin`, `server/database_migrations.odin`, the client's files named there (sound stays out of the arrays by kind that share the rate among pictures) and its admin page, `dev/shapes.lock`, `docs/protocol.md` | **protocol 61, migration 39** |
+| S-B | Sending (twice) and playing on tones, echo reference, drift, origin of time and offset, harness, `dev/sound-proof.sh`. **The seam for S-C, S-D and S-E:** `SoundCapture_push` with its two rings, the capture's interface with a stub on each system, the list of reasons the button can show, `sound-source system` | new `client/sound_capture.odin`, `client/sound_send.odin`, `client/sound_playout.odin`; `client/opus/`, `client/voice_engine.odin`, `client/video_network.odin`, `client/video_send.odin`, `client/video_receive.odin` (the requests' rate), `client/video_state.odin`, the screen sources' time stamps, `client/headless_video.odin` | S-A |
 | S-C | Capture on PipeWire, `dev/sound-pipewire-check.sh` in CI | new `client/screencast/native/haychat_sound.c`, `client/sound_capture_linux.odin`; `deploy/build-linux-screencast.sh`, the development image, `dev.sh` | S-B |
-| S-D | Capture on Windows, the slider, the second HayChat, Windows 10 and 11 | new `client/sound_capture_windows.odin`; `client/voice_devices.odin` (the wait before the speakers open) | S-B |
+| S-D | Capture on Windows, the slider, the second HayChat and its two events, Windows 10 and 11 | new `client/sound_capture_windows.odin`; `client/voice_devices.odin` (the wait before the speakers open) | S-B |
 | S-E | Interface, kept settings, user guide | `client/view_video.odin`, `client/video_ui.odin`, `client/context_menu.odin`, `client/config.odin`, `docs/user-guide.md`, `docs/client-configuration.md` | S-B |
-| S-G | Echo at the sharer: captured sound in the reference, held back, the microphone's 20 ms, tests and proof 9 | `client/voice_engine.odin`, `client/voice_capture.odin`, `client/sound_send.odin`, `client/voice_echo_test.odin`, `client/headless_voice.odin`, `dev/sound-proof.sh` | S-B |
+| S-G | Echo at the sharer: the reference as a unit, the captured sound in it, held back, the microphone's 20 ms and the trial for it, tests and proof 9 | new `client/echo_reference.odin`; `client/voice_engine.odin`, `client/voice_capture.odin`, `client/voice_echo_test.odin`, `client/headless_voice.odin`, `dev/sound-proof.sh` | S-B |
 | S-F | Offset measured, the real distance to the echo with speakers (`echoDelayMS`), music listened to at 96 and 128 kbit/s, texts, limits | `docs/video-manual-test.md`, `docs/user-guide.md` | S-C, S-D, S-E, S-G |
 
 S-C, S-D, S-E and S-G do not touch each other's files and can be built at the same time. S-A can be
