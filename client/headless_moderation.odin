@@ -8,6 +8,9 @@ import "core:strings"
 // - moderation-log [BEFORE_ID] [about=USER_ID] [by=USER_ID] (admins): a page of the log, or of
 //   what was done to an account or by one (#303), answered by moderation_log.
 // - admin-bans (ban-members): the bans, answered by one admin_bans for every page.
+// - admin-new-accounts (admins): when the newest accounts were made, answered by
+//   admin_new_accounts; admin-replace-account (admins, protocol 61, #467): a new account in the
+//   place of an old one, or what it would change, answered by admin_replaced_account.
 //
 // Like the other admin commands, the harness checks nothing the server checks, so an agent can
 // see the server refuse (protocol_error).
@@ -29,6 +32,7 @@ HEADLESS_MODERATION_ACTION_NAMES := [common.ModerationAction]string {
 	.SetRoles    = "set-roles",
 	.InviteRoles = "invite-roles",
 	.StopVideo   = "stop-video",
+	.ReplaceAccount = "replace-account",
 }
 
 // One entry; actorID 0 for an operator (SQL). What an action does not have is 0, "", false or
@@ -53,6 +57,9 @@ HeadlessModerationEntryJSON :: struct {
 	placeBefore:       int,
 	placeAfter:        int,
 	roomsFailed:       string,
+	newID:             int,
+	newUserName:       string,
+	roomsAdded:        int,
 }
 
 // moderation_log: a page of the log, newest first; beforeID the cursor it answers (0 for the
@@ -87,6 +94,45 @@ HeadlessAdminBansJSON :: struct {
 	bans:     []HeadlessAdminBanJSON,
 }
 
+// admin_new_accounts: newest first, without those from before the server kept the time.
+HeadlessAdminNewAccountsJSON :: struct {
+	event:    string,
+	serverID: int,
+	accounts: []HeadlessAdminNewAccountJSON,
+}
+
+HeadlessAdminNewAccountJSON :: struct {
+	userID:    int,
+	createdAt: string,
+}
+
+// admin_replaced_account: what the change did, or (confirmed false) would do. encryptedRooms are
+// those that somebody has to add the new account to.
+HeadlessAdminReplacedAccountJSON :: struct {
+	event:             string,
+	serverID:          int,
+	oldID:             int,
+	newID:             int,
+	confirmed:         bool,
+	name:              string,
+	oldName:           string,
+	roleIDs:           []int,
+	becomesAdmin:      bool,
+	restricted:        bool,
+	restrictedChanged: bool,
+	roomsAdded:        int,
+	encryptedRooms:    []HeadlessReplacedAccountRoomJSON,
+	failedRoomIDs:     []int,
+}
+
+HeadlessReplacedAccountRoomJSON :: struct {
+	roomID:        int,
+	name:          string,
+	managerIDs:    []int,
+	membersCanAdd: bool,
+	youCanAdd:     bool,
+}
+
 HeadlessModerationRequestJSON :: struct {
 	ok:       bool,
 	cmd:      string,
@@ -101,7 +147,7 @@ headlessModerationActionName :: proc(action: common.ModerationAction) -> string 
 	return HEADLESS_MODERATION_ACTION_NAMES[action]
 }
 
-// The two events' lines; ok false for other kinds.
+// The events' lines; ok false for other kinds.
 headlessRenderModerationEvent :: proc(
 	event: ^ClientTransportRuntimeEvent,
 	allocator := context.allocator,
@@ -136,6 +182,9 @@ headlessRenderModerationEvent :: proc(
 				placeBefore       = entry.placeBefore,
 				placeAfter        = entry.placeAfter,
 				roomsFailed       = entry.roomsFailed,
+				newID             = entry.newUserId,
+				newUserName       = entry.newUserName,
+				roomsAdded        = entry.roomsAdded,
 			}
 		}
 		line = headlessMarshal(
@@ -170,6 +219,65 @@ headlessRenderModerationEvent :: proc(
 				beforeID = event.adminBans.beforeId,
 				hasMore = event.adminBans.hasMore,
 				bans = bans,
+			},
+			allocator,
+		)
+		return line, kind, true
+	case .NewAccountsReceived:
+		kind = .AdminNewAccounts
+		accounts := make(
+			[]HeadlessAdminNewAccountJSON,
+			len(event.newAccounts),
+			context.temp_allocator,
+		)
+		for account, index in event.newAccounts {
+			accounts[index] = {
+				userID    = account.userId,
+				createdAt = account.createdAt,
+			}
+		}
+		line = headlessMarshal(
+			HeadlessAdminNewAccountsJSON {
+				event = HEADLESS_EVENT_NAMES[kind],
+				serverID = event.serverID,
+				accounts = accounts,
+			},
+			allocator,
+		)
+		return line, kind, true
+	case .ReplacedAccount:
+		kind = .AdminReplacedAccount
+		answer := &event.replacedAccount
+		rooms := make(
+			[]HeadlessReplacedAccountRoomJSON,
+			len(answer.encryptedRooms),
+			context.temp_allocator,
+		)
+		for room, index in answer.encryptedRooms {
+			rooms[index] = {
+				roomID        = room.roomId,
+				name          = room.name,
+				managerIDs    = room.managerIds[:],
+				membersCanAdd = room.membersCanAdd,
+				youCanAdd     = room.youCanAdd,
+			}
+		}
+		line = headlessMarshal(
+			HeadlessAdminReplacedAccountJSON {
+				event = HEADLESS_EVENT_NAMES[kind],
+				serverID = event.serverID,
+				oldID = answer.oldUserId,
+				newID = answer.newUserId,
+				confirmed = answer.confirmed,
+				name = answer.name,
+				oldName = answer.oldName,
+				roleIDs = answer.roleIds[:],
+				becomesAdmin = answer.becomesAdmin,
+				restricted = answer.isRestricted,
+				restrictedChanged = answer.restrictedChanged,
+				roomsAdded = answer.roomsAdded,
+				encryptedRooms = rooms,
+				failedRoomIDs = answer.failedRoomIds[:],
 			},
 			allocator,
 		)
@@ -232,5 +340,40 @@ headlessCommandModerationLog :: proc(harness: ^HeadlessHarness, command: ^Headle
 headlessCommandAdminBans :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
 	state := &harness.state
 	errorMessage := State_requestAdminBans(state, state.selected_server_id)
+	headlessWriteModerationRequest(harness, command, errorMessage)
+}
+
+headlessCommandAdminNewAccounts :: proc(
+	harness: ^HeadlessHarness,
+	command: ^HeadlessParsedCommand,
+) {
+	state := &harness.state
+	errorMessage := State_requestNewAccounts(state, state.selected_server_id)
+	headlessWriteModerationRequest(harness, command, errorMessage)
+}
+
+headlessCommandAdminReplaceAccount :: proc(
+	harness: ^HeadlessHarness,
+	command: ^HeadlessParsedCommand,
+) {
+	oldUserID, oldOK := headlessParseNumber(command.args[0])
+	newUserID, newOK := headlessParseNumber(command.args[1])
+	confirmed := command.argCount > 2
+	if !oldOK || !newOK || (confirmed && command.args[2] != "confirm") {
+		headlessWriteError(
+			harness,
+			command.name,
+			"usage: admin-replace-account OLD_USER_ID NEW_USER_ID [confirm]",
+		)
+		return
+	}
+	state := &harness.state
+	errorMessage := State_sendAdminReplaceAccount(
+		state,
+		state.selected_server_id,
+		oldUserID,
+		newUserID,
+		confirmed,
+	)
 	headlessWriteModerationRequest(harness, command, errorMessage)
 }

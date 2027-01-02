@@ -2,7 +2,7 @@ package server
 
 import "../common"
 
-// The moderation log and the bans (protocol 47, #113; common/moderation.odin). Both are reads
+// The moderation log and the bans (protocol 47, #113; common/moderation.odin). All are reads
 // whose right is checked in the statement (database_moderation.odin):
 //
 // - ClientAdminListModerationLog{beforeId, filter}, admins -> ServerAdminModerationLog{beforeId,
@@ -11,6 +11,8 @@ import "../common"
 // - ClientAdminListBans{beforeId}, BanMembers -> ServerAdminBans{beforeId, bans, hasMore}: why an
 //   account is banned, when and by whom, for the accounts the requester may see, paged by account
 //   ID since protocol 51.
+// - ClientAdminListNewAccounts, admins -> ServerAdminNewAccounts (protocol 61, #467;
+//   common/replace_account.odin): when the newest accounts were made.
 //
 // The log is written by the statements that act on accounts and roles, never here.
 
@@ -30,6 +32,11 @@ MainRouterState_enqueueModerationRequest :: proc(
 	if !ok {
 		return
 	}
+	requestTypes := [common.DatabaseModerationAction]PendingDBRequestType {
+		.Log         = .ModerationLog,
+		.Bans        = .ListBans,
+		.NewAccounts = .NewAccounts,
+	}
 	MainRouterState_enqueueChannelDatabaseRequest(
 		pm,
 		state,
@@ -42,7 +49,7 @@ MainRouterState_enqueueModerationRequest :: proc(
 			filter = filter,
 		},
 		PendingDBRequest {
-			requestType = action == .Log ? .ModerationLog : .ListBans,
+			requestType = requestTypes[action],
 			moderationBeforeID = beforeID,
 			moderationFilter = filter,
 		},
@@ -91,6 +98,44 @@ MainRouterState_handleClientAdminListBans :: proc(
 		.Bans,
 		req.beforeId,
 		common.ADMIN_BANS_PAGE_MAX,
+	)
+}
+
+MainRouterState_handleClientAdminListNewAccounts :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+) {
+	MainRouterState_enqueueModerationRequest(
+		pm,
+		state,
+		peerID,
+		.NewAccounts,
+		0,
+		common.ADMIN_NEW_ACCOUNTS_MAX,
+	)
+}
+
+MainRouterState_handleNewAccountsResult :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	request: PendingDBRequest,
+	response: common.DatabaseQueryResponse,
+) {
+	result, resultOK := response.result.(common.DatabaseModerationResult)
+	if MainRouterState_databaseFailed(pm, state, request.peerID, response, resultOK) {
+		return
+	}
+	if !result.permitted {
+		MainRouterState_sendAdminRequired(pm, state, request.peerID)
+		return
+	}
+	MainRouterState_sendPeerMessage(
+		pm,
+		state,
+		request.peerID,
+		.ServerAdminNewAccounts,
+		common.ServerAdminNewAccountsPayload{accounts = result.newAccounts},
 	)
 }
 

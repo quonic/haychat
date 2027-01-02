@@ -175,6 +175,10 @@ ClientTransportRuntimeEventKind :: enum {
 	// ServerAdminBans (adminBans, owned).
 	ModerationLogReceived,
 	AdminBansReceived,
+	// A new account for an old one (protocol 61, replace_account.odin): ServerAdminNewAccounts
+	// (newAccounts, owned) and ServerAdminReplacedAccount (replacedAccount, owned).
+	NewAccountsReceived,
+	ReplacedAccount,
 	// Editing and deleting messages (protocol 30, message_edits.odin). editKind says Room
 	// (roomID) or Direct (senderID and peerUserID the message's sender and recipient; for
 	// MessageEditsReceived peerUserID is the conversation's peer). MessageEdited carries the
@@ -358,6 +362,9 @@ ClientTransportRuntimeEvent :: struct {
 	// Protocol 47.
 	moderationLog:             common.ServerAdminModerationLogPayload,
 	adminBans:                 common.ServerAdminBansPayload,
+	// Protocol 61.
+	newAccounts:               [dynamic]common.AdminNewAccount,
+	replacedAccount:           common.ServerAdminReplacedAccountPayload,
 	blobID:                    common.AttachmentBlobID,
 	// Protocol 30.
 	editKind:                  common.MessageEditsKind,
@@ -723,6 +730,8 @@ ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) 
 	common.ServerAdminAttachmentRemovalsPayload_deinit(&event.attachmentRemovals)
 	common.ServerAdminModerationLogPayload_deinit(&event.moderationLog)
 	common.ServerAdminBansPayload_deinit(&event.adminBans)
+	common.AdminNewAccounts_deinit(&event.newAccounts)
+	common.ServerAdminReplacedAccountPayload_deinit(&event.replacedAccount)
 	common.ServerAdminRoomLogStatusPayload_deinit(&event.roomLogStatus)
 	delete(event.videoStreams)
 	common.ServerVideoDropsPayload_deinit(&event.videoDrops)
@@ -2915,6 +2924,8 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 	case .ServerAdminModerationLog, .ServerAdminBans:
 		// Protocol 47 (moderation.odin).
 		return ClientServerTransport_translateModerationPacket(transport, innerPacket)
+	case .ServerAdminNewAccounts, .ServerAdminReplacedAccount:
+		return ClientServerTransport_translateReplacedAccountPacket(transport, innerPacket)
 	case .ServerAttachmentRemoved, .ServerAdminAttachmentUsage, .ServerAdminAttachmentRemovals:
 		return ClientServerTransport_translateAttachmentModerationPacket(transport, innerPacket)
 

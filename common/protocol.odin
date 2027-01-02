@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 60
+protocolVersion: ProtocolVersion = 61
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -577,6 +577,11 @@ MessageType :: enum {
 	// Protocol 60 (#86, lost_device.odin): whom a lost device let into an encrypted room.
 	ClientRemoveAddedByLost, // ClientRemoveAddedByLostPayload: take this person out
 	ServerRemoveAddedByLostResult, // ServerRemoveAddedByLostResultPayload: what came of it
+	// Protocol 61 (#467, replace_account.odin): a new account in the place of an old one.
+	ClientAdminListNewAccounts, // ClientAdminListNewAccountsPayload: admins
+	ServerAdminNewAccounts, // ServerAdminNewAccountsPayload: when the newest were made
+	ClientAdminReplaceAccount, // ClientAdminReplaceAccountPayload: admins, a question or the change
+	ServerAdminReplacedAccount, // ServerAdminReplacedAccountPayload: what it does, or did
 }
 
 // Whether a member is a retired placeholder (#33): never sent by either side and refused by
@@ -2195,6 +2200,9 @@ AdminAction :: enum u8 {
 	MoveRole            = 14,
 	// Protocol 58 (#230): ClientAdminStopVideo.
 	StopVideo           = 15,
+	// Protocol 61 (#467): ClientAdminReplaceAccount, which ServerAdminReplacedAccount answers and
+	// no ServerAdminActionResult.
+	ReplaceAccount      = 16,
 }
 
 // ClientAdminSetRole: grant (isAdmin true) or revoke the admin role.
@@ -2857,6 +2865,8 @@ DatabaseQueryRequest :: union {
 	DatabaseOwnDevicesRequest,
 	// The server's help against somebody whom a lost device let in (protocol 60, lost_device.odin).
 	DatabaseRemoveAddedByLostRequest,
+	// A new account in the place of an old one (protocol 61, common/replace_account.odin).
+	DatabaseReplaceAccountRequest,
 	// Message sync (protocol 53, common/message_sync.odin).
 	DatabaseSyncMessagesRequest,
 	DatabaseChangedDirectsRequest,
@@ -3302,6 +3312,7 @@ DatabaseQueryResult :: union {
 	DatabaseRepairDevicesResult, // Protocol 55
 	DatabaseOwnDevicesResult, // Protocol 59
 	DatabaseRemoveAddedByLostResult, // Protocol 60
+	DatabaseReplaceAccountResult, // Protocol 61
 	DatabaseSyncMessagesResult,
 	DatabaseChangedDirectsResult,
 	DatabaseSyncMarksResult,
@@ -3582,6 +3593,7 @@ DatabaseAdminOutcome :: enum u8 {
 	NotGrantable, // The role would hold, or gives, something the requester does not have
 	HolderOutranks, // The change would reach a holder who ranks as high or higher
 	RestrictedRoom, // The role opens a room to a restricted account, whose members others manage
+	SameAccount, // Protocol 61 (#467): an account in its own place
 }
 
 // user (nickname owned) is the target's directory entry after the action, isOnline false (the

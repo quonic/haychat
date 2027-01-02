@@ -102,6 +102,11 @@ PendingDBRequestType :: enum {
 	// Protocol 47 (router_moderation.odin): a page of the moderation log, and the bans.
 	ModerationLog,
 	ListBans,
+	// Protocol 61 (#467): when the newest accounts were made (router_moderation.odin), and a new
+	// account for an old one (router_replace_account.odin), which outlives its peer's disconnect
+	// like AdminUserAction.
+	NewAccounts,
+	ReplaceAccount,
 	// Protocol 50 (router_devices.odin, #86): device lists stored or fetched, or a sign-in number
 	// confirmed. It outlives its peer's disconnect like MessageChange, so a stored list always
 	// ends the sessions it removes and reaches those who see the account.
@@ -606,8 +611,9 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		// a message report, whose handlers must hear of it, (protocol 50, #86) a device
 		// list, which must end the sessions of a removed device, (protocol 55) an entry of a
 		// member log, which members may be waiting for, (protocol 59) a message for the account's
-		// other devices, which must get it, and (protocol 60) a removal that the server writes
-		// for a member, which is an entry of a member log too. Each carries the
+		// other devices, which must get it, (protocol 60) a removal that the server writes
+		// for a member, which is an entry of a member log too, and (protocol 61) an account that
+		// takes another's place, which is a ban. Each carries the
 		// asking session's ID and answers only it (MainRouterState_askingSession, #188).
 		// The router's own reads (no peer, peerID 0, which ENet also gives a peer) stay too.
 		if request.peerID == peerID &&
@@ -625,6 +631,7 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		   request.requestType != .MessageChange &&
 		   request.requestType != .RegistrationMode &&
 		   request.requestType != .AdminUserAction &&
+		   request.requestType != .ReplaceAccount &&
 		   request.requestType != .MessageReport &&
 		   request.requestType != .RoomLogRepair &&
 		   request.requestType != .AppendRoomLog &&
@@ -1168,6 +1175,7 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		     .RegistrationRequests,
 		     .ModerationLog,
 		     .ListBans,
+		     .NewAccounts,
 		     .VideoSettings:
 			MainRouterState_sendProtocolError(pm, state, request.peerID, message)
 			MainRouterState_forgetInviteCode(state, requestID)
@@ -1211,6 +1219,7 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		     .RoomLogRepair,
 		     .AppendRoomLog,
 		     .AdminUserAction,
+		     .ReplaceAccount,
 		     .MessageReport,
 		     .Devices:
 			// Two of these are never answered (MainRouterState_handleDevicesResult).
@@ -2018,6 +2027,10 @@ MainRouterState_dispatchApplicationPacket :: proc(
 		MainRouterState_handleClientAdminDeleteRole(pm, state, peerID, packet.payload)
 	case .ClientAdminMoveRole:
 		MainRouterState_handleClientAdminMoveRole(pm, state, peerID, packet.payload)
+	case .ClientAdminListNewAccounts:
+		MainRouterState_handleClientAdminListNewAccounts(pm, state, peerID)
+	case .ClientAdminReplaceAccount:
+		MainRouterState_handleClientAdminReplaceAccount(pm, state, peerID, packet.payload)
 	case .ClientAdminListModerationLog:
 		MainRouterState_handleClientAdminListModerationLog(pm, state, peerID, packet.payload)
 	case .ClientAdminListBans:
@@ -2883,6 +2896,10 @@ MainRouterState_handleDatabaseResult :: proc(
 		MainRouterState_handleModerationLogResult(pm, state, request, response)
 	case .ListBans:
 		MainRouterState_handleListBansResult(pm, state, request, response)
+	case .NewAccounts:
+		MainRouterState_handleNewAccountsResult(pm, state, request, response)
+	case .ReplaceAccount:
+		MainRouterState_handleReplaceAccountResult(pm, state, request, response)
 	case .RoomPermissions:
 		MainRouterState_handleRoomPermissionsResult(pm, state, request, response)
 	case .PublishEncryptionKey:

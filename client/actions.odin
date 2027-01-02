@@ -787,6 +787,7 @@ State_transportProtocolError :: proc(
 	State_roomEditorProtocolError(state, serverID, message)
 	State_roomMembersProtocolError(state, serverID)
 	State_adminProtocolError(state, serverID, message)
+	State_newAccountProtocolError(state, serverID, message)
 	State_moderationProtocolError(state, serverID)
 	State_roomLogStatusProtocolError(state, serverID, message)
 	State_registrationProtocolError(state, serverID, message)
@@ -1071,6 +1072,10 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_moderationLogReceived(state, event.serverID, &event.moderationLog)
 	case .AdminBansReceived:
 		State_adminBansReceived(state, event.serverID, &event.adminBans)
+	case .NewAccountsReceived:
+		State_newAccountsReceived(state, event.serverID, &event.newAccounts)
+	case .ReplacedAccount:
+		State_replacedAccount(state, event.serverID, &event.replacedAccount)
 	case .RoomLogStatusReceived:
 		State_roomLogStatusReceived(state, event.serverID, &event.roomLogStatus)
 	case .MessageReportResult:

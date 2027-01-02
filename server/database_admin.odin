@@ -285,6 +285,8 @@ databaseAdminOutcomeFromText :: proc(text: string) -> (common.DatabaseAdminOutco
 		return .Outranked, true
 	case "reason_required":
 		return .ReasonRequired, true
+	case "same_account":
+		return .SameAccount, true
 	}
 	return .NotAdmin, false
 }

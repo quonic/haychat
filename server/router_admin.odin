@@ -253,7 +253,6 @@ MainRouterState_handleClientAdminBanUser :: proc(
 
 // Every kick, video stop and ban writes to the moderation log, also when it changes nothing, so
 // a session may ask for only so many. False when the minute's are used up, and refused.
-@(private = "file")
 MainRouterState_allowAdminRemoval :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -308,6 +307,11 @@ MainRouterState_adminRefusalMessage :: proc(
 			return "You cannot rename yourself here"
 		case .SetUserRoles:
 			return "You cannot change your own roles"
+		case .ReplaceAccount:
+			return(
+				"This is the account you are using right now. Sign in with your new account and " +
+				"do it there, or ask another admin." \
+			)
 		}
 		return "You cannot remove your own admin role"
 	case .AdminTarget:
@@ -326,6 +330,9 @@ MainRouterState_adminRefusalMessage :: proc(
 	case .NicknameTaken:
 		return "That name is already in use on this server"
 	case .BannedTarget:
+		if action == .ReplaceAccount {
+			return "The new account is banned. Unban it first."
+		}
 		return "Unban the account before making it an admin"
 	case .UnknownRole:
 		return "Unknown role"
@@ -387,6 +394,8 @@ MainRouterState_adminRefusalMessage :: proc(
 			return "Someone who does not rank below you has this role"
 		}
 		return "This would change what someone who does not rank below you may do"
+	case .SameAccount:
+		return "This is one account. Choose the new account of the same person."
 	case .RestrictedRoom:
 		return(
 			"This account is restricted, and the role opens a room whose members " +
@@ -513,7 +522,8 @@ MainRouterState_adminSuccessMessage :: proc(
 	     .RemoveAttachment,
 	     .TruncateRoomLog,
 	     .SetVideoSettings,
-	     .MoveRole:
+	     .MoveRole,
+	     .ReplaceAccount:
 	}
 	return strings.clone("Done")
 }
@@ -747,11 +757,13 @@ MainRouterState_handleAdminUserResult :: proc(
 	     .RemoveAttachment,
 	     .TruncateRoomLog,
 	     .SetVideoSettings,
-	     .MoveRole:
+	     .MoveRole,
+	     .ReplaceAccount:
 	// Role actions are DatabaseRoleRequests (router_roles.odin), registration ones
 	// router_registration.odin's, attachment removal router_attachment_moderation.odin's,
-	// (protocol 35) a member log truncation router_room_log_repair.odin's, and (protocol 36)
-	// the video settings video.odin's.
+	// (protocol 35) a member log truncation router_room_log_repair.odin's, (protocol 36) the
+	// video settings video.odin's, and (protocol 61) a new account for an old one
+	// router_replace_account.odin's.
 	}
 }
 

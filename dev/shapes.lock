@@ -1,5 +1,5 @@
 # Written by ./dev/lint.sh --update; see dev/tools/repo-lint/shapes.odin. Never by hand.
-[wire] protocolVersion 60
+[wire] protocolVersion 61
 AccountDevice.deviceKey: DevicePublicKeyBytes
 AccountDevice.isOnline: bool
 AccountDevice.lastSeenDay: int
@@ -22,6 +22,7 @@ AdminAction.Kick = 2
 AdminAction.MoveRole = 14
 AdminAction.RemoveAttachment = 11
 AdminAction.Rename = 1
+AdminAction.ReplaceAccount = 16
 AdminAction.RevokeInvite = 7
 AdminAction.SaveRole = 4
 AdminAction.SetRegistrationMode = 8
@@ -36,6 +37,13 @@ AdminBan.bannedByName: string
 AdminBan.bannedByUserId: int
 AdminBan.reason: string
 AdminBan.userId: int
+AdminNewAccount.createdAt: string
+AdminNewAccount.userId: int
+AdminReplacedAccountRoom.managerIds: [dynamic]int
+AdminReplacedAccountRoom.membersCanAdd: bool
+AdminReplacedAccountRoom.name: string
+AdminReplacedAccountRoom.roomId: int
+AdminReplacedAccountRoom.youCanAdd: bool
 AdminRoomChange.Created = 0
 AdminRoomChange.Deleted = 2
 AdminRoomChange.Edited = 1
@@ -97,6 +105,9 @@ ClientAdminRemoveAttachmentPayload.reason: string
 ClientAdminRenameUserPayload.locked: bool
 ClientAdminRenameUserPayload.nickname: string
 ClientAdminRenameUserPayload.userId: int
+ClientAdminReplaceAccountPayload.confirmed: bool
+ClientAdminReplaceAccountPayload.newUserId: int
+ClientAdminReplaceAccountPayload.oldUserId: int
 ClientAdminRoomLogStatusPayload.roomId: int
 ClientAdminSaveRolePayload.name: string
 ClientAdminSaveRolePayload.permissions: ServerPermissions
@@ -447,11 +458,13 @@ MessageType.ClientAdminKickUser = 151
 MessageType.ClientAdminListAttachmentRemovals = 216
 MessageType.ClientAdminListBans = 253
 MessageType.ClientAdminListModerationLog = 251
+MessageType.ClientAdminListNewAccounts = 285
 MessageType.ClientAdminListRoles = 180
 MessageType.ClientAdminListRooms = 159
 MessageType.ClientAdminMoveRole = 250
 MessageType.ClientAdminRemoveAttachment = 214
 MessageType.ClientAdminRenameUser = 150
+MessageType.ClientAdminReplaceAccount = 287
 MessageType.ClientAdminRoomLogStatus = 230
 MessageType.ClientAdminSaveRole = 182
 MessageType.ClientAdminSetRegistrationMode = 191
@@ -585,6 +598,8 @@ MessageType.ServerAdminAttachmentRemovals = 217
 MessageType.ServerAdminAttachmentUsage = 213
 MessageType.ServerAdminBans = 254
 MessageType.ServerAdminModerationLog = 252
+MessageType.ServerAdminNewAccounts = 286
+MessageType.ServerAdminReplacedAccount = 288
 MessageType.ServerAdminRoomChanged = 228
 MessageType.ServerAdminRoomLogStatus = 231
 MessageType.ServerAdminRoomPermissions = 189
@@ -722,6 +737,7 @@ ModerationAction.InviteRoles = 14
 ModerationAction.Kick = 4
 ModerationAction.MoveRole = 12
 ModerationAction.Rename = 3
+ModerationAction.ReplaceAccount = 16
 ModerationAction.Restrict = 7
 ModerationAction.RevokeAdmin = 2
 ModerationAction.SetRoles = 13
@@ -736,6 +752,8 @@ ModerationLogEntry.createdAt: string
 ModerationLogEntry.id: int
 ModerationLogEntry.nameLocked: bool
 ModerationLogEntry.newName: string
+ModerationLogEntry.newUserId: int
+ModerationLogEntry.newUserName: string
 ModerationLogEntry.permissionsAfter: ServerPermissions
 ModerationLogEntry.permissionsBefore: ServerPermissions
 ModerationLogEntry.placeAfter: int
@@ -745,6 +763,7 @@ ModerationLogEntry.roleId: int
 ModerationLogEntry.roleName: string
 ModerationLogEntry.rolesAdded: string
 ModerationLogEntry.rolesRemoved: string
+ModerationLogEntry.roomsAdded: int
 ModerationLogEntry.roomsFailed: string
 ModerationLogEntry.targetName: string
 ModerationLogEntry.targetUserId: int
@@ -928,6 +947,19 @@ ServerAdminModerationLogPayload.beforeId: int
 ServerAdminModerationLogPayload.entries: [dynamic]ModerationLogEntry
 ServerAdminModerationLogPayload.filter: ModerationLogFilter
 ServerAdminModerationLogPayload.hasMore: bool
+ServerAdminNewAccountsPayload.accounts: [dynamic]AdminNewAccount
+ServerAdminReplacedAccountPayload.becomesAdmin: bool
+ServerAdminReplacedAccountPayload.confirmed: bool
+ServerAdminReplacedAccountPayload.encryptedRooms: [dynamic]AdminReplacedAccountRoom
+ServerAdminReplacedAccountPayload.failedRoomIds: [dynamic]int
+ServerAdminReplacedAccountPayload.isRestricted: bool
+ServerAdminReplacedAccountPayload.name: string
+ServerAdminReplacedAccountPayload.newUserId: int
+ServerAdminReplacedAccountPayload.oldName: string
+ServerAdminReplacedAccountPayload.oldUserId: int
+ServerAdminReplacedAccountPayload.restrictedChanged: bool
+ServerAdminReplacedAccountPayload.roleIds: [dynamic]int
+ServerAdminReplacedAccountPayload.roomsAdded: int
 ServerAdminRoomChangedPayload.change: AdminRoomChange
 ServerAdminRoomChangedPayload.roomId: int
 ServerAdminRoomLogStatusPayload.checkedRooms: int

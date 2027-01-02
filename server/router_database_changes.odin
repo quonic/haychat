@@ -409,8 +409,8 @@ MainRouterState_handleAccountChangesResult :: proc(
 // One account as the database has it now: what differs from what clients were told goes out as
 // an admin's action on it would send it, and is noted. Returns what differed; for an account
 // that already matches nothing is sent, so a change is never announced twice. An account the
-// router never heard of (made with SQL) differs in everything.
-@(private = "file")
+// router never heard of (made with SQL) differs in everything. An account in another's place
+// (protocol 61, router_replace_account.odin) comes this way too.
 MainRouterState_applyAccountChange :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -477,8 +477,8 @@ MainRouterState_applyAccountChange :: proc(
 	)
 	if len(account.failedRoomIDs) > 0 {
 		fmt.printfln(
-			"[Main] Account %d was banned in the database, but encrypted room(s) %v could not " +
-			"be changed and still list it; ban it again from a client to retry",
+			"[Main] Account %d was banned, but encrypted room(s) %v could not be changed and " +
+			"still list it; ban it again from a client to retry",
 			userID,
 			account.failedRoomIDs[:],
 		)

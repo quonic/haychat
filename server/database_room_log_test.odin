@@ -20,14 +20,12 @@ import "pg"
 // the worker's transaction becomes a savepoint. The pure rules have tests without a database.
 
 // One account with a real identity key, stored in users.public_key.
-@(private = "file")
 RoomLogTestAccount :: struct {
 	userID:     int,
 	privateKey: common.IdentityPrivateKeyBytes,
 	publicKey:  common.IdentityPublicKeyBytes,
 }
 
-@(private = "file")
 roomLogTestAccount :: proc(conn: pg.Conn, nickname: string) -> RoomLogTestAccount {
 	privateKey, publicKey, ok := common.generateIdentityKeyPair()
 	assert(ok, "expected test identity key generation to succeed")
@@ -50,7 +48,6 @@ roomLogTestAccount :: proc(conn: pg.Conn, nickname: string) -> RoomLogTestAccoun
 }
 
 // The head the test expects, advanced after each stored entry.
-@(private = "file")
 RoomLogTestHead :: struct {
 	roomID:  int,
 	version: int,
@@ -258,7 +255,6 @@ roomLogTestFetch :: proc(
 	return got.outcome, len(got.entries), got.headVersion
 }
 
-@(private = "file")
 roomLogTestIDs :: proc(ids: []int) -> string {
 	builder := strings.builder_make(context.temp_allocator)
 	for id, index in ids {
@@ -270,7 +266,6 @@ roomLogTestIDs :: proc(ids: []int) -> string {
 	return strings.to_string(builder)
 }
 
-@(private = "file")
 roomLogTestMembers :: proc(conn: pg.Conn, roomID: int) -> string {
 	return databaseAdminTestValue(
 		conn,
@@ -1183,7 +1178,6 @@ roomLogTestLogged :: proc(conn: pg.Conn) -> string {
 }
 
 // An encrypted Admin invite room alice creates and joins, with members added by her.
-@(private = "file")
 roomLogTestBanRoom :: proc(
 	conn: pg.Conn,
 	serverKey: common.IdentityPublicKeyBytes,
@@ -1209,7 +1203,6 @@ roomLogTestBanRoom :: proc(
 }
 
 // Stores an unsigned Add of target behind the server's back, so the log no longer replays.
-@(private = "file")
 roomLogTestDamage :: proc(conn: pg.Conn, head: ^RoomLogTestHead, target: RoomLogTestAccount) {
 	data := roomLogTestUnsigned(head^, .Add, target)
 	entryHex := common.encodeBytesToHex(data)
@@ -1632,7 +1625,6 @@ roomLogTestSealedPost :: proc(
 
 // An encrypted Admin invite room alice creates and joins with managers alice and manager, then
 // her signed adds of members.
-@(private = "file")
 roomLogTestManagedRoom :: proc(
 	conn: pg.Conn,
 	serverKey: common.IdentityPublicKeyBytes,

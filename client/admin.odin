@@ -49,6 +49,9 @@ AdminRequest :: struct {
 	toVersion:   int,
 	// Protocol 36 (video_state.odin). SetVideoSettings: the whole settings.
 	videoSettings: common.VideoSettings,
+	// Protocol 61 (replace_account.odin). ReplaceAccount: userID the old account, newUserID, and
+	// flag (false only asks).
+	newUserID:   int,
 }
 
 AdminSendBridge :: #type proc(transport: ^ClientServerTransport, request: AdminRequest) -> bool
@@ -127,6 +130,16 @@ ClientServerTransport_sendAdminRequest :: proc(
 			.ClientAdminSetVideoSettings,
 			common.ClientAdminSetVideoSettingsPayload{settings = request.videoSettings},
 		)
+	case .ReplaceAccount:
+		return ClientServerTransport_sendEncryptedRuntimeMessage(
+			transport,
+			.ClientAdminReplaceAccount,
+			common.ClientAdminReplaceAccountPayload {
+				oldUserId = request.userID,
+				newUserId = request.newUserID,
+				confirmed = request.flag,
+			},
+		)
 	}
 	return false
 }
@@ -145,6 +158,8 @@ AdminRequestState :: struct {
 	blobID:    common.AttachmentBlobID,
 	// Protocol 35: the room a TruncateRoomLog names.
 	roomID:    int,
+	// Protocol 61: the new account a ReplaceAccount names.
+	newUserID: int,
 	pending:  bool,
 	// The server's sentence for a success (ServerAdminActionResult.message).
 	result:   string,
@@ -270,6 +285,13 @@ validateAdminRequest :: proc(request: AdminRequest) -> string {
 				"and emoji take 2 to 4 bytes)." \
 			)
 		}
+	case .ReplaceAccount:
+		if request.newUserID <= 0 {
+			return "No new account selected."
+		}
+		if request.newUserID == request.userID {
+			return "This is one account. Choose the new account of the same person."
+		}
 	case .Kick, .StopVideo, .Ban:
 		if !common.adminReasonIsValid(request.reason) {
 			return "The reason must be at most 256 bytes long, without control characters."
@@ -315,6 +337,7 @@ State_sendAdminRequest :: proc(state: ^State, serverID: int, request: AdminReque
 	tracked.requestID = request.requestID
 	tracked.blobID = request.blobID
 	tracked.roomID = request.roomID
+	tracked.newUserID = request.newUserID
 	tracked.pending = true
 	AdminRequestState_setText(&tracked.result, "")
 	AdminRequestState_setText(&tracked.error, "")

@@ -272,8 +272,12 @@ LOGGED_SQL := [?]string {
 }
 LOGGED_SQL_NEEDS :: "INSERT INTO moderation_log"
 
-// Files of the server that hold no actions: the schema's history.
-LOGGED_SQL_EXCEPT := [?]string{"server/database_migrations.odin"}
+// The schema's history, which holds no actions, and one action of several statements, whose
+// transaction begins with its one entry (testReplaceAccountErrorsChangeNothingAgainstPostgreSQL).
+LOGGED_SQL_EXCEPT := [?]string {
+	"server/database_migrations.odin",
+	"server/database_replace_account.odin",
+}
 
 LINE_WIDTH_MAX :: 100
 TAB_WIDTH :: 4
