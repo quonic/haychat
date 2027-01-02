@@ -8,6 +8,7 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:thread"
 import "core:time"
 import "opus"
 import SDL "vendor:sdl3"
@@ -273,6 +274,86 @@ testVoiceJoinMuteDeafenAndLeaveDriveTheState :: proc(t: ^testing.T) {
 		State_voiceRoomParticipants(&state, 921, 5) == nil,
 		"expected an empty list to remove the room's participants",
 	)
+}
+
+// The voice thread's first frame, and what the transport knew of the engine then (#456).
+@(private = "file")
+TestFirstVoiceFrame :: struct {
+	worker:    ^ClientNetworkWorker,
+	transport: ^ClientServerTransport,
+	locked:    bool,
+	came:      bool,
+	wasBound:  bool,
+}
+
+@(private = "file")
+testNoteFirstVoiceFrame :: proc(userdata: rawptr, timing: VoiceFrameTiming) {
+	first := (^TestFirstVoiceFrame)(userdata)
+	if timing.played || sync.atomic_load(&first.came) {
+		return
+	}
+	first.wasBound = sync.atomic_load(&first.transport.voice.engine) != nil
+	sync.atomic_store(&first.came, true)
+}
+
+// The network's pass is long: it has the lock while the engine starts, for as long as no frame
+// came, but at most 200 ms.
+@(private = "file")
+testHoldWorkerUntilFirstVoiceFrame :: proc(data: rawptr) {
+	first := (^TestFirstVoiceFrame)(data)
+	ClientNetworkWorker_lock(first.worker)
+	sync.atomic_store(&first.locked, true)
+	began := time.tick_now()
+	for !sync.atomic_load(&first.came) && time.tick_since(began) < 200 * time.Millisecond {
+		time.sleep(time.Millisecond)
+	}
+	ClientNetworkWorker_unlock(first.worker)
+}
+
+// The engine's first frame goes out as soon as its thread runs, so the transport has to know the
+// engine before that: a frame of an engine that is not bound is dropped (#456: the first word after
+// a join was 20 ms shorter on a busy computer).
+@(test)
+testVoiceEngineIsBoundBeforeItsFirstFrame :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	state := testVoiceState(922)
+	defer State_deinit(&state)
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
+	testVoiceControlUseStub()
+	// A worker without a thread: only its lock is needed.
+	state.networkWorker = new(ClientNetworkWorker)
+	first := TestFirstVoiceFrame {
+		worker    = state.networkWorker,
+		transport = &state.serverTransports[State_selectedTransportIndexForServerID(state, 922)],
+	}
+	State_setVoiceEngineTemplate(
+		&state,
+		{
+			source = {kind = .Tone, toneHz = 440, toneAmplitude = 0.5},
+			sink = {kind = .Null},
+			gateMode = .VoiceActivity,
+			onFrameTiming = testNoteFirstVoiceFrame,
+			timingUserdata = &first,
+		},
+	)
+	testing.expect(t, State_joinVoice(&state, 922, 2), "expected the join to go out")
+
+	network := thread.create_and_start_with_data(&first, testHoldWorkerUntilFirstVoiceFrame)
+	for !sync.atomic_load(&first.locked) {
+		time.sleep(time.Millisecond)
+	}
+	testApplyVoiceParticipants(&state, 922, 2, TEST_VOICE_SELF_USER_ID)
+	thread.join(network)
+	thread.destroy(network)
+	testing.expect(t, state.voice.status == .Joined, "expected to be in voice")
+	began := time.tick_now()
+	for !sync.atomic_load(&first.came) && time.tick_since(began) < 5 * time.Second {
+		time.sleep(time.Millisecond)
+	}
+	testing.expect(t, sync.atomic_load(&first.came), "expected a frame of the tone")
+	testing.expect(t, first.wasBound, "the first frame came before the transport knew the engine")
 }
 
 // Joining another room leaves the current one first, on whichever server it is.
