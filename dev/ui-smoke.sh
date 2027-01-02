@@ -1681,7 +1681,12 @@ EOF
 # A copy of alice's profile from before her account had a passphrase, which was away since.
 late_script="$work_dir/late.uis"
 cat >"$late_script" <<EOF
-wait-text "This computer is now a device of its own." 20000
+# Her first computer has its place now: that was her.
+wait-text "Another computer has taken this one's place in your account." 20000
+wait 700
+screenshot $screenshot_dir/81-devices-replaced.bmp
+click-id device-notice 7
+wait-text "This computer is now a device of its own." 5000
 screenshot $screenshot_dir/81-devices-copied.bmp
 wait 700
 click-id device-notice 5

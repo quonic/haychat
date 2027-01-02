@@ -305,7 +305,8 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 		notice.title = "Your account has a new passphrase."
 		notice.text = fmt.tprintf(
 			"It was set on another of your computers%s%s. Use that one from now on, also if you " +
-			"have set one here.",
+			"have set one here. If that was not you, " +
+			DEVICE_KEY_TAKEN_TEXT,
 			len(day) > 0 ? " on " : "",
 			day,
 		)
@@ -318,8 +319,8 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 			"There can be no more, so this one cannot sign in. Which one do you not use any more?"
 		if state.ownDevices.choosing {
 			notice.text =
-				"This one is a copy of another computer's HayChat, and both need a place of " +
-				"their own. Which one do you not use any more?"
+				"This computer and another one have copies of the same HayChat folder, and both " +
+				"need a place of their own. Which one do you not use any more?"
 		}
 		return
 	}
@@ -339,8 +340,8 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 		notice.kind = .PlaceFree
 		notice.title = "There is a place for this computer now."
 		notice.text =
-			"With your account's passphrase it becomes a device of its own. Until then it is a " +
-			"copy of another one."
+			"With your account's passphrase it becomes a device of its own. Until then it has the " +
+			"same keys as another one."
 		return
 	}
 	if Config_listsWaitForPassphrase(state.config) {
@@ -369,7 +370,23 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 	if len(known.devices) == 0 {
 		return
 	}
-	if state.config.device.isSet && Config_ownDeviceIndex(state.config, own) < 0 {
+	becameDevice := state.config.device.isSet && Config_ownDeviceIndex(state.config, own) < 0
+	after, _, isReplaced := common.KnownDeviceLists_deviceAfterAccountKey(known)
+	if becameDevice && isReplaced && State_deviceIsNews(state, devices, after.deviceKey) {
+		// This computer went by the account key, and another one has its place now. Either one can
+		// be the copy of the other, and the user set a passphrase there, or somebody else did that
+		// (#453). The other one goes by the name that the user gave to this one, so the name is not
+		// said. This comes before "Both can go on using it", which would be wrong then.
+		notice.kind = .NewKey
+		notice.device = after.deviceKey
+		notice.title = "Another computer has taken this one's place in your account."
+		notice.text =
+			"That happens when this computer and another one have copies of the same HayChat " +
+			"folder, and you have set a passphrase on the other one. If that was not you, " +
+			DEVICE_KEY_TAKEN_TEXT
+		return
+	}
+	if becameDevice {
 		notice.kind = .BecameDevice
 		notice.title = "This computer is now a device of its own."
 		notice.text =
@@ -378,13 +395,10 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 		return
 	}
 	for device in devices {
-		if device.deviceKey == own ||
-		   Config_ownDeviceIndex(state.config, device.deviceKey) >= 0 ||
-		   State_deviceIsGone(state, device.deviceKey) {
+		if !State_deviceIsNews(state, devices, device.deviceKey) {
 			continue
 		}
-		if after, _, found := common.KnownDeviceLists_deviceAfterAccountKey(known);
-		   found && after.deviceKey == device.deviceKey {
+		if isReplaced && after.deviceKey == device.deviceKey {
 			notice.kind = .NewKey
 			notice.device = device.deviceKey
 			title := State_deviceTitle(state, device.deviceKey)
@@ -394,7 +408,8 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 			)
 			notice.text =
 				"Every computer that had only the account's key gets one. If nobody set a " +
-				"passphrase, somebody else has your account's key."
+				"passphrase, " +
+				DEVICE_KEY_TAKEN_TEXT
 			return
 		}
 		notice.kind = .Added
@@ -411,6 +426,33 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 		return
 	}
 	return State_passphraseNotice(state, devices)
+}
+
+// A removal alone does not help: whoever has the key can add a computer again, and if they have set
+// a passphrase, this computer needs it to remove theirs.
+@(private = "file")
+DEVICE_KEY_TAKEN_TEXT ::
+	"somebody else has your account's key, and this account is no longer safe: make a new one, " +
+	"and ask an admin to ban this one."
+
+// Whether the device is another active one that the user has not said they know.
+@(private = "file")
+State_deviceIsNews :: proc(
+	state: ^State,
+	devices: []common.DeviceEntry,
+	deviceKey: common.DevicePublicKeyBytes,
+) -> bool {
+	own, _ := Config_deviceKey(state.config)
+	isActive := false
+	for device in devices {
+		isActive ||= device.deviceKey == deviceKey
+	}
+	return(
+		isActive &&
+		deviceKey != own &&
+		Config_ownDeviceIndex(state.config, deviceKey) < 0 &&
+		!State_deviceIsGone(state, deviceKey) \
+	)
 }
 
 OwnDeviceAnswer :: enum u8 {

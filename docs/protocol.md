@@ -1607,9 +1607,11 @@ no column says so. The computers give each other the locked key in
 [messages of their own](#messages-between-an-accounts-own-computers-protocol-59). The computer that used the account key as its own signs a list with a new key added
 and the account key removed, both with the same second, and signs in with the new key. That second is
 how others tell it from a removal: when exactly one device was added in the second in which the
-account key was removed, it is the same computer (`common.deviceAfterAccountKey`), and contacts see
-nothing of it. A client therefore gives no other device that second. The list that says for the first
-time that the account key was removed decides which device that is, and a client keeps the answer
+account key was removed, it takes the account key's place (`common.deviceAfterAccountKey`). Contacts
+read that in one line of the conversation, and not that a device was added and another one removed. The
+line does not say that it is the same computer, because whoever has the account key in the clear can
+sign that too (#453). A client therefore gives no other device that second. The list that says for the
+first time that the account key was removed decides which device that is, and a client keeps the answer
 (`account_key_successor`): somebody who has the account key can sign a later list with an earlier
 removal and a device of their own in that second, and that one is a device that was added.
 

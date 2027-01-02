@@ -136,6 +136,7 @@ taken_back.device_key
 taken_back.key
 taken_back.mark
 taken_back.user_id
+users.account_key_replaced_at
 users.account_key_successor
 users.awaited_device_lists.device_key
 users.awaited_device_lists.name
@@ -168,7 +169,7 @@ users.verified`
 	keys := make([dynamic]string, 0, 64, context.temp_allocator)
 	collectKeys(KeyStoreFile, "", &keys)
 	slice.sort(keys[:])
-	testing.expect_value(t, KEY_STORE_FORMAT, 15)
+	testing.expect_value(t, KEY_STORE_FORMAT, 16)
 	testing.expect_value(t, strings.join(keys[:], "\n", context.temp_allocator), KEYS)
 }
 
@@ -206,11 +207,11 @@ testKeyStoreFormat6FileKeepsItsCacheFiles :: proc(t: ^testing.T) {
 	data, encoded := keyStoreEncode(store)
 	testing.expect(t, encoded, "expected the store to encode")
 	defer delete(data)
-	testing.expect(t, strings.contains(string(data), `"format": 15`), "expected format 15 written")
+	testing.expect(t, strings.contains(string(data), `"format": 16`), "expected format 16 written")
 	again := keyStoreParse(data, serverKey)
 	defer KeyStore_deinit(&again)
 	testing.expectf(t, again.writable, "expected a writable store, got %q", again.loadError)
-	expectFormat6(t, &again, "the same as format 15")
+	expectFormat6(t, &again, "the same as format 16")
 }
 
 @(private = "file")
@@ -381,7 +382,7 @@ testKeyStoreFormat8HasTheSync :: proc(t: ^testing.T) {
 	wasThere: bool
 	older, wasThere = strings.replace(
 		older,
-		`"format": 15`,
+		`"format": 16`,
 		`"format": 7`,
 		1,
 		context.temp_allocator,
@@ -460,7 +461,7 @@ testKeyStoreFormat8FileKeepsItsSync :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(string(data), "device_key"), "expected nothing of format 9")
 	text, wasThere := strings.replace(
 		string(data),
-		`"format": 15`,
+		`"format": 16`,
 		`"format": 8`,
 		1,
 		context.temp_allocator,
@@ -493,7 +494,7 @@ testKeyStoreFormat8FileKeepsItsSync :: proc(t: ^testing.T) {
 	)
 	again, againEncoded := keyStoreEncode(parsed)
 	defer delete(again)
-	testing.expect(t, againEncoded && string(again) == string(data), "expected format 15 written")
+	testing.expect(t, againEncoded && string(again) == string(data), "expected format 16 written")
 }
 
 // A pin that came with a key backup says when that was made, until the contact was heard from. A

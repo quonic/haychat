@@ -1245,6 +1245,11 @@ proof builds one. alice gets three devices, bob two and later a third:
    message and a restart it stands at the same place. A computer that tina adds while uwe's is off
    has its line before the next message, without a date. The key store of uwe's client has the time at
    which that client ended as the last one at which the server was heard (#442).
+23. Somebody has a copy of the profile of vera's only computer and gives it a passphrase without
+   signing in (`--offline`, `device-lock`), while hers is off. will's `dm-lines` say once that a device
+   with a new key took the place of her first one, also after a restart and on his second computer,
+   which was off, and `devices` has both days. When vera's computer comes, its `notice` is `NewKey`, and
+   will reads that she added a device (#453).
 
 No client may print a passphrase or a private key.
 
@@ -2804,8 +2809,8 @@ the account's own key removed and two left. (The other one of the two is the cop
 the read marker needed.) Under **Removed computers…** she then says that it was stolen after all. Its
 own window must say at its next start that it was removed. It reads the messages there, with bob's
 name, and deletes everything: only a file that is not HayChat's may be left. A last window starts on a copy from before the
-passphrase: it must say that it is a device of its own now, and get the locked key from her other
-computers. Then none of her four profiles may have the account key without the passphrase.
+passphrase: it must say that another computer has taken its place, and after **It was me** that it is a
+device of its own now, and get the locked key from her other computers. Then none of her four profiles may have the account key without the passphrase.
 Last, hana's laptop is stolen. It lets gail into two encrypted rooms, makes her a manager of one, and
 says that her numbers were compared. hana removes it in her window as stolen, names
 a day and then says that she does not know it, and sends the message to her contacts, which bob must

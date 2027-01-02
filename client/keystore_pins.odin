@@ -70,6 +70,9 @@ KeyPin :: struct {
 	// (keystore_pin_heard.odin).
 	heardAt:      i64, // Unix seconds
 	heardLate:    [dynamic]KeyPinHeardLate,
+	// Where the line stands about the device that took the account key's place, 0 for none
+	// (KeyPin_noteReplaced).
+	replacedAt:   i64, // Unix seconds
 	// In memory only: it said so in this session, and tells of every change since.
 	isCurrent:    bool,
 	// What the account's other devices said of this account key (keystore_pin_sources.odin).
@@ -333,6 +336,7 @@ KeyPin_takeKeys :: proc(
 	// Before the lists are learned: otherwise those that a bundle names but that are no longer
 	// newest are dropped at once (KnownDeviceLists_hold).
 	before := KeyPin_listsInFull(pin^)
+	knew := common.KnownDeviceLists_accountKeyIsRemoved(&pin.known)
 	devicesBefore := slice.clone(pin.known.devices[:], context.temp_allocator)
 	KeyPin_holdLists(pin, bundles)
 	for list in lists {
@@ -345,7 +349,9 @@ KeyPin_takeKeys :: proc(
 	}
 	if answer.learned {
 		isLive := pin.isCurrent && !fromElsewhere
-		KeyPin_noteHeardLate(pin, devicesBefore, isLive ? e2eeNowUnix() : pin.heardAt)
+		known := isLive ? e2eeNowUnix() : pin.heardAt
+		KeyPin_noteHeardLate(pin, devicesBefore, known)
+		KeyPin_noteReplaced(pin, knew, known)
 	}
 	served := make([dynamic]common.DevicePublicKeyBytes, 0, len(bundles), context.temp_allocator)
 	for &bundle in bundles {
@@ -408,6 +414,7 @@ KeyPin_learnFrom :: proc(pin: ^KeyPin, other: KeyPin) -> (learned: bool) {
 	if learned {
 		common.KnownDeviceLists_followSuccessor(&pin.known, knew, &other.known)
 		KeyPin_noteHeardLate(pin, devicesBefore, pin.heardAt, other.heardLate[:])
+		KeyPin_noteReplaced(pin, knew, pin.heardAt, &other)
 		KeyPin_settle(pin)
 	}
 	return learned
@@ -449,6 +456,7 @@ KeyPin_catchUp :: proc(pin: ^KeyPin, other: KeyPin) {
 		common.KnownDeviceLists_learn(&pin.known, list.data)
 	}
 	KeyPin_noteHeardLate(pin, devicesBefore, pin.heardAt, other.heardLate[:])
+	KeyPin_noteReplaced(pin, knew, pin.heardAt, &other)
 	pin.heardAt = max(pin.heardAt, other.heardAt)
 	for awaited in other.awaited {
 		KeyPin_awaitLists(pin, awaited.deviceKey, {awaited.name})

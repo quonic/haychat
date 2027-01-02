@@ -416,7 +416,9 @@ Use HayChat as you would use any chat app, and keep an eye on these:
   other computers and check that each of them asks for it when you add or remove a computer, and that
   the list no longer says that your account's key is on one of them "without a passphrase". Then
   change it on another computer than before, and do the same again. The others should say that your
-  account has a new passphrase. If your account was on five computers and a new one took the place of
+  account has a new passphrase. Ask a contact what they read after you had set the first one: a grey
+  line says that a device with a new key took the place of your first one. Did they understand it, or
+  were they worried? If your account was on five computers and a new one took the place of
   your **first** one with an earlier version, do not start HayChat on that first one again: as soon as
   one of the five places is free it is back in your account without a question, and your other
   computers say "A device was added to your account", with **Remove it…**.
