@@ -1291,8 +1291,8 @@ scroll-until "Server key" 760 400 2 30000
 click-id admin-video-save 1
 wait-text "Saved." 10000
 # The sound of a shared screen (#226) has a switch and a bitrate there.
-scroll-until "Allow sharing sound" 760 400 -2 30000
-wait-text "Allow sharing sound" 5000
+scroll-until "Allow sound with a shared screen" 760 400 -2 30000
+wait-text "Allow sound with a shared screen" 5000
 # Current load (protocol 37, #237): bob's camera and screen, asked for while the screen is open.
 scroll-until "Budget in use" 760 400 2 30000
 wait-text "Sound bitrate (kbit/s)" 5000

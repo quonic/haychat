@@ -610,7 +610,7 @@ viewAdminVideo :: proc(
 		ctx,
 		column,
 		ui.idOf("admin-video-sound", serverID),
-		"Allow sharing sound",
+		"Allow sound with a shared screen",
 		form.screenSoundEnabled,
 		true,
 	) {
