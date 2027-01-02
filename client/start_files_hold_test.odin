@@ -1,6 +1,7 @@
 #+build !windows
 package client
 
+import "core:os"
 import "core:strings"
 
 // A file that another program has open, for start_files_test.odin. Here no program can keep others
@@ -47,4 +48,13 @@ startTestHoldReplacing :: proc(path: string) {
 startTestReleaseReplacing :: proc() {
 	unreplaceable = ""
 	fileWriteTestHook = nil
+}
+
+// Nobody may read the file at path but root, until startTestAllow.
+startTestDeny :: proc(path: string) {
+	assert(os.change_mode(path, os.perm(0o000)) == nil, "expected the mode changed")
+}
+
+startTestAllow :: proc(path: string) {
+	assert(os.change_mode(path, os.perm(0o600)) == nil, "expected the mode changed")
 }

@@ -702,7 +702,7 @@ testNamesInSentences :: proc(t: ^testing.T) {
 	when ODIN_OS == .Windows {
 		// The test program is built on Linux, and the source is not where it runs.
 		if !os.exists(#directory) {
-			log.warn("skipped: the source is not on this computer; the test on Linux reads it")
+			testSkipped("the source is not on this computer; the test on Linux reads it")
 			return
 		}
 	}

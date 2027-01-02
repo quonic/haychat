@@ -424,11 +424,6 @@ testKeyStoreRoundTripsAndRefusesToOverwriteWhatItCannotRead :: proc(t: ^testing.
 // client cannot read is left exactly as it was.
 @(test)
 testKeyStoreFileIsWrittenAtomicallyAndNeverOverwrittenWhenUnreadable :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		_ = t
-		testSkipped("only on Linux")
-		return
-	}
 	tempDir := configTestCreateTempDir("hc_client_key_store")
 	defer configTestRemovePathIfExists(tempDir)
 	dir := configTestJoinPath({tempDir, "keys"})
@@ -444,7 +439,9 @@ testKeyStoreFileIsWrittenAtomicallyAndNeverOverwrittenWhenUnreadable :: proc(t: 
 	assert(saved, fmt.tprintf("expected the store saved, got %q", reason))
 	info, statErr := os.stat(store.path, context.temp_allocator)
 	assert(statErr == nil, "expected the key store file")
-	assert(info.mode & os.perm(0o077) == {}, fmt.tprintf("expected 0600, got %v", info.mode))
+	when ODIN_OS == .Linux {
+		assert(info.mode & os.perm(0o077) == {}, fmt.tprintf("expected 0600, got %v", info.mode))
+	}
 	configTestExpectNoTemporaryFile(store.path)
 
 	loaded := keyStoreLoad(keyStorePath(dir, fingerprint), serverKey)

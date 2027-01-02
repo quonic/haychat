@@ -2,6 +2,7 @@
 package client
 
 import "core:os"
+import "core:strings"
 import win "core:sys/windows"
 import "core:testing"
 import "core:thread"
@@ -64,6 +65,26 @@ startTestReleaseReplacing :: proc() {
 		win.CloseHandle(unreplaceable)
 		unreplaceable = nil
 	}
+}
+
+// Nobody may read the file at path, until startTestAllow.
+startTestDeny :: proc(path: string) {
+	changeRights(path, "/deny", "*S-1-1-0:(R)")
+}
+
+startTestAllow :: proc(path: string) {
+	changeRights(path, "/remove:d", "*S-1-1-0")
+}
+
+// What may be done with path, through Windows' own tool. S-1-1-0 is everybody.
+@(private = "file")
+changeRights :: proc(path: string, change: ..string) {
+	command := make([dynamic]string, context.temp_allocator)
+	windowsPath, _ := strings.replace_all(path, "/", "\\", context.temp_allocator)
+	append(&command, "icacls.exe", windowsPath)
+	append(&command, ..change)
+	state, _, _, err := os.process_exec({command = command[:]}, context.temp_allocator)
+	assert(err == nil && state.exit_code == 0, "expected the rights changed")
 }
 
 // Another program has locked the file's bytes and shares the file itself: it opens, and only

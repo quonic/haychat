@@ -465,13 +465,8 @@ keyBackupTestEnterProfile :: proc(profileDir: string, locked := true) -> ConfigT
 		linked := keyBackupTestLinkDirectory(profileDir, keyBackupTestJoin(home, "haychat"))
 		assert(linked, "expected the profile linked into the config home")
 	}
-	when ODIN_OS == .Windows {
-		configTestSetEnv("APPDATA", home)
-		APP_DATA = ""
-	} else {
-		configTestSetEnv("XDG_CONFIG_HOME", home)
-		XDG_CONFIG_HOME = ""
-	}
+	configTestSetEnv(CONFIG_TEST_HOME_VARIABLE, home)
+	configTestHome()^ = ""
 	if locked {
 		assert(profileLockTakeForProcess() == .Acquired, "expected the profile's lock")
 	}
@@ -483,13 +478,8 @@ keyBackupTestLeaveProfile :: proc(profileDir: string, snapshot: ConfigTestEnvSna
 		profileLockReleaseForProcess()
 		os.remove(keyBackupTestJoin(profileDir, PROFILE_LOCK_FILE_NAME))
 	}
-	when ODIN_OS == .Windows {
-		delete(APP_DATA)
-		APP_DATA = ""
-	} else {
-		delete(XDG_CONFIG_HOME)
-		XDG_CONFIG_HOME = ""
-	}
+	delete(configTestHome()^)
+	configTestHome()^ = ""
 	configTestRestoreEnv(snapshot)
 }
 
@@ -499,11 +489,7 @@ keyBackupTestForgetProfile :: proc() {
 	if profileLockHeldByProcess() {
 		profileLockReleaseForProcess()
 	}
-	when ODIN_OS == .Windows {
-		APP_DATA = ""
-	} else {
-		XDG_CONFIG_HOME = ""
-	}
+	configTestHome()^ = ""
 }
 
 // loadConfig on the profile in profileDir. The caller frees the config.

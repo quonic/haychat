@@ -873,11 +873,6 @@ testSignInNumbersAreStoredAndThenConfirmed :: proc(t: ^testing.T) {
 // itself.
 @(test)
 testSignInNumbersNeedAStoreThatIsWritten :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		_ = t
-		testSkipped("only on Linux")
-		return
-	}
 	bridgesBegin(t)
 	state := twoServers()
 	defer State_deinit(&state)
@@ -892,7 +887,11 @@ testSignInNumbersNeedAStoreThatIsWritten :: proc(t: ^testing.T) {
 	State_e2eeEnsureStore(&state, SERVER_B)
 	other := storeOf(&state, SERVER_B)
 	delete(other.path)
-	other.path = strings.clone("/proc/no-such-directory/store.json")
+	tempDir := configTestCreateTempDir("hc_client_store_not_written")
+	defer configTestRemovePathIfExists(tempDir)
+	other.path = strings.clone(
+		configTestJoinPath({testFolderThatCannotBeMade(tempDir), "store.json"}),
+	)
 	connect(&state, SERVER_B, {number = 4, confirmed = 3})
 	expectSends("a file that cannot be written", SERVER_B, .Confirm, 0)
 }
