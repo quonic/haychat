@@ -105,17 +105,36 @@ videoSettingsAreValid :: proc(settings: VideoSettings) -> bool {
 
 // The caps of one kind.
 videoSettingsLimitsFor :: proc(settings: VideoSettings, kind: VideoStreamKind) -> VideoKindLimits {
-	return settings.screen if kind == .Screen else settings.camera
+	switch kind {
+	case .Camera:
+		return settings.camera
+	case .Screen:
+		return settings.screen
+	}
+	return {}
 }
 
 // Whether one kind may be shared at all.
 videoSettingsKindEnabled :: proc(settings: VideoSettings, kind: VideoStreamKind) -> bool {
-	return settings.screenEnabled if kind == .Screen else settings.cameraEnabled
+	switch kind {
+	case .Camera:
+		return settings.cameraEnabled
+	case .Screen:
+		return settings.screenEnabled
+	}
+	return false
 }
 
 // The room permission that lets a member share one kind (V4).
 videoStreamKindPermission :: proc(kind: VideoStreamKind) -> RoomPermission {
-	return .ShareScreen if kind == .Screen else .ShareCamera
+	permission: RoomPermission
+	switch kind {
+	case .Camera:
+		permission = .ShareCamera
+	case .Screen:
+		permission = .ShareScreen
+	}
+	return permission
 }
 
 // ClientVideoStart: start a stream of kind in roomId, the room whose voice this session is in
@@ -444,7 +463,13 @@ VIDEO_BITRATE_MIN_INTERVAL_MS :: 500
 
 // The floor of one kind's target (design 4.3), never above the kind's cap.
 videoKindMinKbps :: proc(kind: VideoStreamKind, limits: VideoKindLimits) -> int {
-	floor := VIDEO_SCREEN_MIN_KBPS if kind == .Screen else VIDEO_CAMERA_MIN_KBPS
+	floor := 0
+	switch kind {
+	case .Camera:
+		floor = VIDEO_CAMERA_MIN_KBPS
+	case .Screen:
+		floor = VIDEO_SCREEN_MIN_KBPS
+	}
 	return min(floor, limits.maxKbps)
 }
 

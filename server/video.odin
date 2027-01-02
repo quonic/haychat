@@ -421,7 +421,49 @@ MainRouterState_sendVideoSessionOpen :: proc(
 
 @(private = "file")
 videoDefaultQuality :: proc(kind: common.VideoStreamKind) -> common.VideoQuality {
-	return .Off if kind == .Screen else .Low // V5
+	switch kind { // V5
+	case .Camera:
+		return .Low
+	case .Screen:
+		return .Off
+	}
+	return .Off
+}
+
+// Why a stream of kind may not start, or ends, when an admin turned the kind off.
+@(private = "file")
+videoKindOffReason :: proc(kind: common.VideoStreamKind) -> string {
+	switch kind {
+	case .Camera:
+		return VIDEO_REJECT_CAMERA_OFF
+	case .Screen:
+		return VIDEO_REJECT_SCREEN_OFF
+	}
+	return VIDEO_REJECT_INVALID
+}
+
+// Why a start of kind is refused without the room's permission for it.
+@(private = "file")
+videoNoPermissionReason :: proc(kind: common.VideoStreamKind) -> string {
+	switch kind {
+	case .Camera:
+		return VIDEO_REJECT_NO_CAMERA_PERMISSION
+	case .Screen:
+		return VIDEO_REJECT_NO_SCREEN_PERMISSION
+	}
+	return VIDEO_REJECT_INVALID
+}
+
+// Why a running stream of kind ends when its sender lost that permission.
+@(private = "file")
+videoLostPermissionReason :: proc(kind: common.VideoStreamKind) -> string {
+	switch kind {
+	case .Camera:
+		return VIDEO_ENDED_NO_CAMERA_PERMISSION
+	case .Screen:
+		return VIDEO_ENDED_NO_SCREEN_PERMISSION
+	}
+	return VIDEO_REJECT_INVALID
 }
 
 @(private = "file")
@@ -1314,10 +1356,7 @@ MainRouterState_videoCheckPermissions :: proc(
 			continue // the voice change that removed it ends the stream
 		}
 		if common.videoStreamKindPermission(stream.kind) not_in participant.permissions {
-			reason := VIDEO_ENDED_NO_CAMERA_PERMISSION
-			if stream.kind == .Screen {
-				reason = VIDEO_ENDED_NO_SCREEN_PERMISSION
-			}
+			reason := videoLostPermissionReason(stream.kind)
 			videoEndStreamAt(pm, state, room, index, reason, true)
 			index -= 1
 			ended = true
@@ -1386,16 +1425,11 @@ MainRouterState_handleClientVideoStart :: proc(
 	}
 	settings := state.video.settings
 	if !common.videoSettingsKindEnabled(settings, req.kind) {
-		reason := VIDEO_REJECT_SCREEN_OFF if req.kind == .Screen else VIDEO_REJECT_CAMERA_OFF
-		reject(pm, state, peerID, req, reason)
+		reject(pm, state, peerID, req, videoKindOffReason(req.kind))
 		return
 	}
 	if common.videoStreamKindPermission(req.kind) not_in participant.permissions {
-		reason := VIDEO_REJECT_NO_CAMERA_PERMISSION
-		if req.kind == .Screen {
-			reason = VIDEO_REJECT_NO_SCREEN_PERMISSION
-		}
-		reject(pm, state, peerID, req, reason)
+		reject(pm, state, peerID, req, videoNoPermissionReason(req.kind))
 		return
 	}
 	userID := session.authenticatedUserID
@@ -1870,10 +1904,7 @@ MainRouterState_videoApplySettings :: proc(
 		for index := 0; index < len(room.streams); index += 1 {
 			stream := &room.streams[index]
 			if !common.videoSettingsKindEnabled(settings, stream.kind) {
-				reason := VIDEO_REJECT_CAMERA_OFF
-				if stream.kind == .Screen {
-					reason = VIDEO_REJECT_SCREEN_OFF
-				}
+				reason := videoKindOffReason(stream.kind)
 				videoEndStreamAt(pm, state, &room, index, reason, true)
 				index -= 1
 				continue

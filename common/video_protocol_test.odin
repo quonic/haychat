@@ -94,6 +94,29 @@ testVideoClampSizeKeepsTheAspectRatio :: proc(t: ^testing.T) {
 	}
 }
 
+// What each kind's helpers answer. Every number differs, so a kind that took another's shows.
+@(test)
+testVideoKindHelpers :: proc(t: ^testing.T) {
+	_ = t
+	settings := VIDEO_SETTINGS_DEFAULT
+	settings.camera = {maxKbps = 1001, maxWidth = 1002, maxHeight = 1003, maxFps = 11}
+	settings.screen = {maxKbps = 2001, maxWidth = 2002, maxHeight = 2003, maxFps = 21}
+	assert(videoSettingsLimitsFor(settings, .Camera) == settings.camera, "the camera's limits")
+	assert(videoSettingsLimitsFor(settings, .Screen) == settings.screen, "the screen's limits")
+
+	for on in ([2]bool{false, true}) {
+		settings.cameraEnabled, settings.screenEnabled = on, !on
+		assert(videoSettingsKindEnabled(settings, .Camera) == on, "the camera's switch")
+		assert(videoSettingsKindEnabled(settings, .Screen) == !on, "the screen's switch")
+	}
+
+	assert(videoStreamKindPermission(.Camera) == .ShareCamera, "the camera's permission")
+	assert(videoStreamKindPermission(.Screen) == .ShareScreen, "the screen's permission")
+
+	assert(videoKindMinKbps(.Camera, settings.camera) == VIDEO_CAMERA_MIN_KBPS, "its floor")
+	assert(videoKindMinKbps(.Screen, settings.screen) == VIDEO_SCREEN_MIN_KBPS, "its floor")
+}
+
 @(test)
 testVideoKindFloorsAndQualities :: proc(t: ^testing.T) {
 	_ = t
