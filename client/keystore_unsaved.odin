@@ -28,7 +28,6 @@ KEY_STORE_RETRY_MIN_MS :: 5_000
 KEY_STORE_RETRY_MAX_MS :: 60_000
 
 KEY_STORE_NOT_SAVED_TEXT :: "Could not save encryption pins: "
-KEY_STORE_SAVED_TEXT :: "The encryption pins are saved now."
 
 // Hands what a key store's file is to say to the message cache's worker, or writes it here when
 // there is none. Takes write.
@@ -91,13 +90,13 @@ State_keyStoreNotSaved :: proc(state: ^State, reason: string) {
 	State_setChatStatus(state, message)
 }
 
-// One that had failed is on the disk. Takes the place of the line that said so, if it still stands
-// there, once that holds for all.
+// One that had failed is on the disk. The line that said so goes once that holds for all. Nothing
+// takes its place: the line is for what went wrong, and is drawn like that.
 State_keyStoreRecovered :: proc(state: ^State) {
 	State_takeFailedKeyStores(state)
 	if len(state.unsavedKeyStores) == 0 &&
 	   strings.has_prefix(state.chat_status_message, KEY_STORE_NOT_SAVED_TEXT) {
-		State_setChatStatus(state, KEY_STORE_SAVED_TEXT)
+		State_clearChatStatus(state)
 	}
 }
 

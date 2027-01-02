@@ -664,7 +664,7 @@ profile directory at a time; the [profile lock](#one-client-per-profile) makes s
 **When the file cannot be written** (#460), because the disk is full, or because another program has
 it open on Windows, the client says so under the composer and goes on with what it has in memory. It
 writes the file again by itself, 5 seconds later, then after pauses that double up to a minute, and
-says when it has worked. Until then what the file should say counts as if it stood there: for a
+takes the line away when it has worked. Until then what the file should say counts as if it stood there: for a
 server whose name or address you change, for one that you remove and add again, and in a key backup.
 A message from another of your computers that changed it stays on the server so long. When HayChat
 ends it tries once more, half a second long. If the file is still held then, or HayChat crashes

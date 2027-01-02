@@ -55,7 +55,7 @@ fileIsVerified :: proc(path: string) -> bool {
 }
 
 // Nothing changes any more, and it is written all the same, after pauses that grow. The user hears
-// of it once, and that it is over.
+// of it once, and the line goes when it is over.
 @(test)
 testAFailedKeyStoreSaveIsTriedAgain :: proc(t: ^testing.T) {
 	root := configTestCreateTempDir("hc460_again")
@@ -97,7 +97,7 @@ testAFailedKeyStoreSaveIsTriedAgain :: proc(t: ^testing.T) {
 		testing.expectf(t, said, "got %q", state.chat_status_message)
 		startTestReleaseReplacing()
 		tickAfter(state, KEY_STORE_RETRY_MIN_MS)
-		testing.expect_value(t, state.chat_status_message, KEY_STORE_SAVED_TEXT)
+		testing.expect_value(t, state.chat_status_message, "")
 		testing.expect(t, !fileIsVerified(test.path), "expected the newer one written")
 	}
 }
