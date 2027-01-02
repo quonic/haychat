@@ -1126,7 +1126,7 @@ with the same procedures:
 | Command | Meaning |
 | --- | --- |
 | `device-list [USER_ID]` | The devices of this account, or of another one, that this profile knows: `{"ok":true,"cmd":"device-list","serverID":1,"userID":4,"devices":[{"key":"5b37…","name":"Work laptop","addedAt":1766534400,"removedAt":0,"self":true,"online":true,"lastSeenDay":20454}]}` (`name` is there only for this account's devices that have one, `removedAt` 0 while it is active, `self` this one; `online` and `lastSeenDay`, in days since 1970, are what the servers say, and only of this account's devices when it has several). A contact's come with its keys, so run `user-keys` for it first |
-| `device-status` | This computer: `{"ok":true,"cmd":"device-status","key":"5b37…","isAccountKey":true,"standing":"active","copyQuestion":false,"choosing":false,"olderKeys":0,"encryptionKey":"<hex>","hasPassphrase":false,"isLocked":false,"lockedAt":0,"notice":"None"}`. `standing` is `active`, `removed` or `no_room` (five others were there first), by the account's own lists; `copyQuestion` that it asks whether a copy of its profile is in use; `choosing` that it asks which of five computers is not used any more; `olderKeys` counts the encryption keys that only open what was sent to them; `hasPassphrase` that the account has one, as far as this computer knows, and `lockedAt` since when (Unix seconds); `isLocked` that the account's key is here only behind it; `notice` names what the window would say now (`OwnDeviceNoticeKind`) |
+| `device-status` | This computer: `{"ok":true,"cmd":"device-status","key":"5b37…","isAccountKey":true,"standing":"active","copyQuestion":false,"choosing":false,"olderKeys":0,"encryptionKey":"<hex>","hasPassphrase":false,"isLocked":false,"lockedAt":0,"offered":"","offeredAt":0,"notice":"None"}`. `standing` is `active`, `removed` or `no_room` (five others were there first), by the account's own lists; `copyQuestion` that it asks whether a copy of its profile is in use; `choosing` that it asks which of five computers is not used any more; `olderKeys` counts the encryption keys that only open what was sent to them; `hasPassphrase` that the account has one, as far as this computer knows, and `lockedAt` since when (Unix seconds); `isLocked` that the account's key is here only behind it; `offered` is `open` while this computer asks whether it was the user who set a passphrase on another one, `refused` after a no, and else empty, and `offeredAt` since when that passphrase is there; `notice` names what the window would say now (`OwnDeviceNoticeKind`) |
 | `device-add DIRECTORY` | The harness's own: writes the profile that a copy of this one becomes on another computer into a new directory, with keys of its own and this one's for opening, and puts it on the account's list, which goes to the server at once. The answer has its `key` |
 | `device-add-dated SECONDS DIRECTORY` | The harness's own: `device-add` with another day on the list (Unix seconds). That is what somebody can write who has the account's key (#442) |
 | `device-remove KEY` | Takes a device off the list, by its key or the beginning of it. This one and every other get a new encryption key |
@@ -1138,6 +1138,7 @@ with the same procedures:
 | `delete-everything` | Only on a computer that was removed, when its account has another one: deletes everything that HayChat has in the profile, without asking, and exits: `{"ok":true,"cmd":"delete-everything","path":"/home/…/haychat","left":[],"manual":[]}`. `left` says what is left there and why, and `ok` is false when that includes something of HayChat's. `manual` has the key backups and the very old config that the user has to delete |
 | `device-become [KEY]` | Makes this computer a device of its own, in the place of the device with that key if there is one. Its sessions end and sign in again |
 | `device-copy yes\|no` | Answers the question whether a copy of this profile is in use on another computer |
+| `device-offered yes\|no` | Answers the question whether it was the user who set the passphrase that came from another computer (#463). `yes` also takes back a `no`. Without a question it is refused |
 | `device-name KEY [NAME]` | Gives one of the account's devices a name, by its key or the beginning of it, or takes away the one that was given here. The account's other devices hear of it |
 | `device-told USER_ID` | What the account's other devices said of a contact on the selected server, without asking the server: `{"ok":true,"cmd":"device-told","userID":4,"pinned":true,"verified":true,"verifiedHere":false,"told":[{"device":"5b37…","vouchedAt":1766534400,"verifiedAt":1766534400,"via":[]}]}`. `verifiedHere` is the mark that was made on this computer. In `told`, `vouchedAt` is when that device's word came that this is the contact's account key (0 when this one knew it already), `verifiedAt` when it said that the numbers were compared (or 0), and `via` whom it had that from |
 | `own-messages` | Whether the account's devices have told each other everything, on all servers: `{"ok":true,"cmd":"own-messages","awaited":false,"unsent":0,"unread":0,"whole":["5b37…"]}`. `awaited`: a restored profile still waits for them on the selected server and encrypts nothing there. `unsent`: for how many devices the servers do not have everything yet (at least 1 until the client has looked, and not counting the heads of rooms' logs, which it looks through every half a minute). `unread`: messages that are not confirmed yet. `whole`: the devices that have said everything they know in this run |
@@ -1213,9 +1214,9 @@ proof builds one. alice gets three devices, bob two and later a third:
    first, from before the passphrase, becomes a device by itself. All of it holds after a restart and
    with another passphrase.
 18. kate has three computers, and the third is off while she sets a passphrase on the first and changes
-   it on the second. Each of the two gets the other one's locked key by itself, and the first says
-   that there is a new passphrase. The third has the clear key on its disk until it is started. Then
-   it has the last locked key and nothing else, says nothing of a change that it did not see, and
+   it on the second. Each of the two gets the other one's locked key by itself, asks about it
+   (`device-offered`), and has what it had until the answer. The third has the clear key on its disk
+   until it is started and has its answer. Then it has the last locked key and nothing else, and it
    removes the second computer with the last passphrase and not with the first. The removed one does
    not get a passphrase that is set after that, and nothing waits for it on the server. At the end no
    profile has the clear key, and only the removed one an older locked key. What the first computer
@@ -1248,8 +1249,13 @@ proof builds one. alice gets three devices, bob two and later a third:
 23. Somebody has a copy of the profile of vera's only computer and gives it a passphrase without
    signing in (`--offline`, `device-lock`), while hers is off. will's `dm-lines` say once that a device
    with a new key took the place of her first one, also after a restart and on his second computer,
-   which was off, and `devices` has both days. When vera's computer comes, its `notice` is `NewKey`, and
-   will reads that she added a device (#453).
+   which was off, and `devices` has both days. When vera's computer comes, its `notice` is `Offered`,
+   and will reads that she added a device (#453).
+24. vera does not answer. Her computer keeps the account's key, sends and reads, and asks again after a
+   restart. Somebody removes it from the account with the passphrase that they set: it comes back with
+   its key (`device-become`) and still asks. She says no (`device-offered no`) and removes the other
+   computer, which loses its session and cannot sign in again. After one more restart she is not
+   asked about the same passphrase (#463).
 
 No client may print a passphrase or a private key.
 
@@ -2809,8 +2815,10 @@ the account's own key removed and two left. (The other one of the two is the cop
 the read marker needed.) Under **Removed computers…** she then says that it was stolen after all. Its
 own window must say at its next start that it was removed. It reads the messages there, with bob's
 name, and deletes everything: only a file that is not HayChat's may be left. A last window starts on a copy from before the
-passphrase: it must say that another computer has taken its place, and after **It was me** that it is a
-device of its own now, and get the locked key from her other computers. Then none of her four profiles may have the account key without the passphrase.
+passphrase: it must ask whether it was her who set one (#463). She says no, sees what there is to do,
+and says on that page that it was her after all. Then it must say that it is a device of its own now,
+and have the locked key from her other computers. Then none of her four profiles may have the account
+key without the passphrase.
 Last, hana's laptop is stolen. It lets gail into two encrypted rooms, makes her a manager of one, and
 says that her numbers were compared. hana removes it in her window as stolen, names
 a day and then says that she does not know it, and sends the message to her contacts, which bob must

@@ -200,7 +200,7 @@ testComputersWithoutThePassphraseAreNamed :: proc(t: ^testing.T) {
 
 	DevicesViewTest_click(t, &test, button(.ShowDevices))
 	DevicesViewTest_settle(&test)
-	hint := "Start HayChat there once."
+	hint := "Start HayChat there, and say that it was you who set it."
 	hints := 0
 	for row in buildDeviceRows(state) {
 		hints += strings.contains(row.hint, hint) ? 1 : 0
@@ -209,7 +209,7 @@ testComputersWithoutThePassphraseAreNamed :: proc(t: ^testing.T) {
 	Config_lockedKeyDevice(&state.config, laptop.key).confirmed_at = lockedAt - 100
 	for row in buildDeviceRows(state) {
 		if row.deviceKey == laptop.key {
-			testing.expect(t, strings.contains(row.hint, "Your passphrase from before"), row.hint)
+			testing.expect(t, strings.contains(row.hint, "The passphrase from before"), row.hint)
 		}
 	}
 	// A removal says what the computer still has.
@@ -221,12 +221,14 @@ testComputersWithoutThePassphraseAreNamed :: proc(t: ^testing.T) {
 			{0, DEVICE_REMOVAL_UNSURE_WARNING},
 			{lockedAt - 100, DEVICE_REMOVAL_OLDER_WARNING},
 			{lockedAt, DEVICE_REMOVAL_LOCKED_WARNING},
+			{lockedAt + 100, DEVICE_REMOVAL_OTHER_WARNING},
 		}) {
 		Config_lockedKeyDevice(&state.config, laptop.key).confirmed_at = entry.confirmedAt
 		testing.expect_value(t, State_deviceRemovalWarning(state, laptop.key), entry.warning)
 	}
 	locked := state.config.lockedKey
 	state.config.lockedKey = {}
+	Config_lockedKeyDevice(&state.config, laptop.key).confirmed_at = 0
 	testing.expect_value(t, State_deviceRemovalWarning(state, laptop.key), DEVICE_REMOVAL_WARNING)
 	state.config.lockedKey = locked
 	Config_lockedKeyDevice(&state.config, laptop.key).confirmed_at = 0
@@ -668,7 +670,8 @@ testAFullAccountIsRefusedAPassphrase :: proc(t: ^testing.T) {
 	testing.expect(t, said, "expected the truth about this computer")
 }
 
-// A passphrase that was changed on another computer is said before the passphrase is asked for.
+// A version before #463 took a passphrase from another computer without asking, and its profile can
+// still have that to say. It is said before the passphrase is asked for.
 @(test)
 testAChangedPassphraseIsSaidFirst :: proc(t: ^testing.T) {
 	test: DevicesViewTest
@@ -679,8 +682,7 @@ testAChangedPassphraseIsSaidFirst :: proc(t: ^testing.T) {
 	lock(&test, 60)
 	Config_setDeviceGone(&state.config, laptop.key)
 	expectNotice(t, &test, .Gone)
-	locked := accountTestLock(state.config, u64(e2eeNowUnix()))
-	assert(State_receivedLockedKey(state, laptop.key, locked), "expected it taken")
+	state.config.passphrase_changed_at = LockedAccountKey_lockedAt(state.config.lockedKey)
 	expectNotice(t, &test, .Changed)
 	DevicesViewTest_settle(&test)
 	title := "Your account has a new passphrase."

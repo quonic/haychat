@@ -70,11 +70,12 @@ set -euo pipefail
 #                copy of the first becomes a device by itself. After a restart, and with another
 #                passphrase, it is the same.
 #  18. sent:     kate has three computers, and the third is off while the first gets a passphrase and
-#                the second another one. Each of the two takes the clear key away by itself, and the
-#                first says that there is a new passphrase. The third has the clear key until it is
+#                the second another one. Each of the two takes the clear key away by itself. The
+#                third has the clear key until it is
 #                started: then it has the last locked key and nothing else, and removes the second
 #                with the last passphrase, and not with the first. A passphrase that is set after
-#                that does not reach the removed one. What the first had compared and named is its
+#                that does not reach the removed one. Each asks before it takes one that was set on
+#                another (12.2, #463), and has what it had until then. What the first had compared and named is its
 #                word on the others, by the key that it has since (4.2 and 11.4).
 #  19. lost:     a thief has mona's second computer. In an encrypted room where mona is a manager it
 #                lets nora in, makes nora a manager and lets members invite people. It also says that
@@ -102,8 +103,12 @@ set -euo pipefail
 #  23. replaced: somebody has a copy of the profile of vera's only computer, sets a passphrase there,
 #                and is in the account key's place while hers is off. will's conversation with her
 #                says that a device with a new key took the place of her first one: once, also after
-#                a restart, and on his other computer, which was off. vera's computer says that
-#                another one has its place, and not first that both can go on (5.6, 12.1, #453).
+#                a restart, and on his other computer, which was off. vera's computer asks whether
+#                that was her, and does not say first that both can go on (5.6, 12.1, #453).
+#  24. asked:    vera does not answer. Her computer keeps the account key and goes on, also after a
+#                restart. Somebody removes it from the account: with the key it comes back, and has
+#                the question still. She says no, and removes the other computer, which then cannot
+#                sign in any more. The same passphrase is not asked about again (12.2, #463).
 #
 # dev/live-proof.sh --devices (and --all) runs it. Its server is its own, on a fresh database that
 # it creates and drops: it needs a role that may create databases and a free UDP port
@@ -537,6 +542,15 @@ ids() {
 }
 
 cd "$repo_dir"
+# takes_passphrase CLIENT: until it asks about a passphrase that was set on another computer of its
+# account, and then until it has that one and the account's key nowhere else (#463).
+takes_passphrase() {
+	wait_status "$1" offered open
+	expect_ok "$1" device-offered yes
+	wait_status "$1" isLocked true
+	[[ -z $(status_field "$1" offered) ]] || fail "client $1 still asks about the passphrase"
+}
+
 echo "==> [devices] building the client"
 odin build client -out:"$client_bin"
 server_bin=${HAYCHAT_SERVER_BIN:-}
@@ -1015,7 +1029,7 @@ for name in e1b e2 e3 f1; do
 	knows "$name" "$erin_id" 3 1
 done
 [[ $(status_field e3 isAccountKey) == false ]] || fail "the restored profile has e1's key"
-wait_status e2 isLocked true
+takes_passphrase e2
 say f1 dm "with the backup $run_tag" e1b e2 e3
 say e3 dm "from the backup $run_tag" e1b e2 f1
 reads e3 "before the copy $run_tag" "after the copy $run_tag" "from the copy $run_tag"
@@ -1050,7 +1064,7 @@ unset "client_pid[e2b]"
 echo "==> [devices] late: old copies start only now"
 start_device e5 "$erin" late
 wait_status e5 isAccountKey false
-wait_status e5 isLocked true
+takes_passphrase e5
 for name in e1b e3 e4 e5 f1; do
 	knows "$name" "$erin_id" 4 2
 done
@@ -1205,7 +1219,7 @@ done
 key_command g1c key-export "$work_dir/gina.hckeys" "$passphrase"
 [[ "$last_result" == '{"ok":true,'* ]] || fail "g1's export failed"
 wait_status g1c isLocked true
-wait_status g2b isLocked true
+takes_passphrase g2b
 stop_client g1c
 run_sql "DROP TABLE IF EXISTS proof_lists, proof_devices, proof_keys;
 	CREATE TABLE proof_lists AS SELECT * FROM user_device_lists WHERE user_id = $hugo_id;
@@ -1445,7 +1459,9 @@ done
 stop_client k3
 
 protect_account k1 "${passphrases[0]}"
-wait_status k2 isLocked true
+wait_status k2 offered open
+with_account_key k2
+takes_passphrase k2
 device_key[k1]=$(status_field k1 key)
 first_locked=$(locked_key k1)
 [[ $(locked_key k2) == "$first_locked" ]] || fail "k2 has another locked key than k1"
@@ -1456,8 +1472,11 @@ secret_command k2 device-passphrase "${passphrases[0]}"
 secret_command k2 device-lock "${passphrases[1]}"
 [[ "$last_result" == '{"ok":true,'* ]] || fail "k2 set no other passphrase"
 last_locked=$(locked_key k2)
-wait_status k1 lockedAt "$(status_field k2 lockedAt)"
-wait_status k1 notice Changed
+wait_status k1 offered open
+[[ $(locked_key k1) == "$first_locked" ]] || fail "k1 did not keep the first passphrase"
+takes_passphrase k1
+[[ $(status_field k1 lockedAt) == "$(status_field k2 lockedAt)" ]] ||
+	fail "k1 took another passphrase than k2 has"
 [[ $(locked_key k1) == "$last_locked" && "$last_locked" != "$first_locked" ]] ||
 	fail "k1 does not have the second passphrase"
 for name in k1 k2; do
@@ -1476,9 +1495,8 @@ with_account_key k3
 		OR position('\\x$first_locked'::bytea IN m.envelope) > 0") == 0 ]] ||
 	fail "the server can read the locked key"
 start_device k3b "$kate" k3
-wait_status k3b isLocked true
+takes_passphrase k3b
 [[ $(locked_key k3) == "$last_locked" ]] || fail "k3 has another locked key than k2"
-[[ $(status_field k3b notice) != Changed ]] || fail "k3 speaks of a passphrase that it never had"
 without_account_key k3
 ! file=$(has_bytes k3 "$first_locked") || fail "k3 has the first locked key too, in $file"
 told k3b "$leon_id" "\"device\":\"${device_key[k1]}\"" "the mark is not k1's any more on k3"
@@ -1498,7 +1516,9 @@ done
 secret_command k1 device-passphrase "${passphrases[1]}"
 secret_command k1 device-lock "${passphrases[2]}"
 [[ "$last_result" == '{"ok":true,'* ]] || fail "k1 set no third passphrase"
-wait_status k3b lockedAt "$(status_field k1 lockedAt)"
+takes_passphrase k3b
+[[ $(status_field k3b lockedAt) == "$(status_field k1 lockedAt)" ]] ||
+	fail "k3 took another passphrase than k1 has"
 for name in k1 k3b; do
 	all_said "$name"
 done
@@ -1928,6 +1948,8 @@ for name in v1 w2; do
 	stop_client "$name"
 done
 copy_profile v1 v2
+account_key=$(account_key_of v1)
+[[ ${#account_key} -eq 64 ]] || fail "vera's profile has no account key"
 # The copy signs in only when it has the place: with the account key it would be noticed as a copy.
 start_offline_client v2_off v2
 secret_command v2_off device-lock "$passphrase"
@@ -1951,12 +1973,66 @@ for name in w1b w2b; do
 done
 sleep 1.1
 start_device v1b "$vera" v1
-wait_status v1b notice NewKey
+wait_status v1b notice Offered
 [[ $(status_field v1b isAccountKey) == false ]] || fail "v1 still signs with the account key"
 knows w1b "$vera_id" 2 1
 shows w1b "$seen,\"* $vera added a device.\"" "2 devices: $known, since [0-9-]{10}"
 not_printed "$passphrase"
-for name in v1b v2 w1b w2b; do
+
+echo "==> [devices] asked: the owner of an account keeps its key, and removes somebody's computer"
+with_account_key v1
+offered_at=$(status_field v1b offeredAt)
+[[ "$offered_at" == "$(status_field v2 lockedAt)" ]] || fail "v1 asks about another passphrase"
+say w1b dm "three $run_tag" v1b v2 w2b
+say v1b dm "four $run_tag" v2 w1b w2b
+stop_client v1b
+start_device v1c "$vera" v1
+[[ $(status_field v1c offered) == open && $(status_field v1c notice) == Offered ]] ||
+	fail "v1 forgot the question"
+all_said v1c
+with_account_key v1
+
+# A device list has whole seconds.
+sleep 1.1
+secret_command v2 device-passphrase "$passphrase"
+expect_ok v2 device-remove "$(status_field v1c key)"
+wait_status v1c notice Removed
+# The copy still waits there: that is when the window offers "Add this computer again".
+[[ $(status_field v1c offered) == open ]] || fail "v1 forgot the question with its removal"
+with_account_key v1
+sleep 1.1
+expect_ok v1c device-become
+wait_status v1c standing active
+for name in v1c v2 w1b; do
+	knows "$name" "$vera_id" 2 2
+done
+wait_status v1c offered open
+say w1b dm "five $run_tag" v1c v2 w2b
+
+expect_ok v1c device-offered no
+[[ $(status_field v1c offered) == refused && $(status_field v1c notice) == NewKey ]] ||
+	fail "v1 does not say what to do with the other computer"
+with_account_key v1
+sleep 1.1
+expect_ok v1c device-remove "$(status_field v2 key)"
+expect_event v2 '^\{"event":"session_ended",.*"kind":"device_refused",' 0 \
+	"somebody's computer kept its session" >/dev/null
+stop_client v2
+for name in v1c w1b; do
+	knows "$name" "$vera_id" 1 3
+done
+say w1b dm "six $run_tag" v1c w2b
+stop_client v1c
+start_device v1d "$vera" v1
+[[ $(status_field v1d offered) == refused && $(status_field v1d notice) != Offered ]] ||
+	fail "v1 asks again about a passphrase that was refused"
+[[ $(status_field v1d offeredAt) == "$offered_at" ]] || fail "v1 has another passphrase to ask about"
+start_client v2b "$vera" v2
+refused_as_removed v2b 0
+wait "${client_pid[v2b]}" 2>/dev/null || true
+unset "client_pid[v2b]"
+not_printed "$account_key"
+for name in v1d w1b w2b; do
 	stop_client "$name"
 done
 stop_device_server

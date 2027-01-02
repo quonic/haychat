@@ -102,6 +102,10 @@ viewDevices :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		if viewTellMembers(state, ctx, &column) {
 			click.action = .Lost
 		}
+	case .NotMine:
+		if viewNotMine(state, ctx, &column) {
+			click.action = .Back
+		}
 	case .Delete:
 		if viewDeleteEverything(state, ctx, &column) {
 			click.action = .Back
@@ -147,6 +151,8 @@ viewDevices :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 			State_askPassphrase(state, .Try)
 		case .Files:
 			State_devicesShowPage(state, .OldFiles)
+		case .NotMine:
+			State_showNotMine(state)
 		}
 	}
 	ui.requestFrame(ctx)
@@ -378,6 +384,9 @@ viewDevicesName :: proc(
 // ── The notice ───────────────────────────────────────────────────
 
 @(private = "file")
+DEVICE_NOTICE_BUTTONS_MAX :: 3
+
+@(private = "file")
 DeviceNoticeButton :: struct {
 	answer: OwnDeviceAnswer,
 	text:   string,
@@ -389,16 +398,22 @@ deviceNoticeButtons :: proc(
 	notice: OwnDeviceNotice,
 	inSettings: bool,
 ) -> (
-	buttons: [dynamic; 2]DeviceNoticeButton,
+	buttons: [dynamic; DEVICE_NOTICE_BUTTONS_MAX]DeviceNoticeButton,
 ) {
 	switch notice.kind {
 	case .None:
 	case .Removed:
+		if notice.canReturn {
+			append(&buttons, DeviceNoticeButton{.AddAgain, "Add this computer again"})
+		}
 		append(&buttons, DeviceNoticeButton{.ReadKept, "Keep my messages and read them…"})
 		append(&buttons, DeviceNoticeButton{.DeleteAll, "Delete everything on this computer…"})
 	case .Returnable:
 		append(&buttons, DeviceNoticeButton{.AddAgain, "Add this computer again"})
 		append(&buttons, DeviceNoticeButton{.ReadKept, "Read my messages…"})
+	case .Offered:
+		append(&buttons, DeviceNoticeButton{.ItWasMe, "Yes, it was me"})
+		append(&buttons, DeviceNoticeButton{.No, "No, it was not me"})
 	case .WhichGoes:
 		if !inSettings {
 			append(&buttons, DeviceNoticeButton{.Choose, "Choose…"})
@@ -476,7 +491,7 @@ viewDeviceNotice :: proc(
 	inset := inSettings ? 0 : padding
 	textW := area.w - inset * 2 - padding * 2 - accentW
 	buttons := deviceNoticeButtons(notice, inSettings)
-	widths: [2]f32
+	widths: [DEVICE_NOTICE_BUTTONS_MAX]f32
 	for button, index in buttons {
 		size := ui.textSize(ui.textGet(ctx, 0, .Bold, button.text)).x
 		widths[index] = min(size + ui.dp(ctx, theme.padding * 4), textW)
@@ -501,7 +516,14 @@ viewDeviceNotice :: proc(
 	_ = ui.cutLeft(&content, accentW)
 	ui.wrappedLabel(ctx, ui.cutTop(&content, titleH), notice.title, theme.fg, .Bold)
 	ui.wrappedLabel(ctx, ui.cutTop(&content, textH), notice.text, theme.fg)
-	guard := ui.idOf("device-notice-guard", int(notice.kind), int(notice.device[0]))
+	// Of the offered key two bytes of its signature: another copy is another question.
+	guard := ui.idOf(
+		"device-notice-guard",
+		int(notice.kind),
+		int(notice.device[0]),
+		int(notice.offered[len(notice.offered) - 1]),
+		int(notice.offered[len(notice.offered) - 20]),
+	)
 	ui.beginGuard(ctx, guard)
 	defer ui.endGuard(ctx)
 	row: ui.Rect

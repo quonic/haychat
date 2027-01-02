@@ -49,6 +49,10 @@ HeadlessDeviceStatusJSON :: struct {
 	hasPassphrase: bool, // The account has one, as far as this computer knows
 	isLocked:      bool, // The account's key is here only behind it
 	lockedAt:      u64, // When it was set
+	// A passphrase that another computer has and this one has not taken: "open" while it asks
+	// whether that was the user, "refused" after they said no, else "". And when it was set.
+	offered:       string,
+	offeredAt:     u64,
 	notice:        string, // What the window would say now (OwnDeviceNoticeKind)
 }
 
@@ -94,6 +98,12 @@ HEADLESS_DEVICE_STANDING_NAMES := [OwnDeviceStanding]string {
 	.Active  = "active",
 	.Removed = "removed",
 	.NoRoom  = "no_room",
+}
+
+HEADLESS_OFFERED_KEY_NAMES := [OfferedKeyAnswer]string {
+	.None    = "",
+	.Open    = "open",
+	.Refused = "refused",
 }
 
 headlessDeviceHex :: proc(key: common.DevicePublicKeyBytes) -> string {
@@ -156,6 +166,7 @@ headlessCommandDeviceList :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 headlessCommandDeviceStatus :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
 	state := &harness.state
 	ownKey, _ := Config_deviceKey(state.config)
+	offered, answer := Config_offeredKey(state.config)
 	headlessWriteJSON(
 		harness,
 		HeadlessDeviceStatusJSON {
@@ -171,6 +182,8 @@ headlessCommandDeviceStatus :: proc(harness: ^HeadlessHarness, command: ^Headles
 			hasPassphrase = Config_hasPassphrase(state.config),
 			isLocked = Config_isLocked(state.config),
 			lockedAt = LockedAccountKey_lockedAt(state.config.lockedKey),
+			offered = HEADLESS_OFFERED_KEY_NAMES[answer],
+			offeredAt = LockedAccountKey_lockedAt(offered),
 			notice = fmt.tprint(State_ownDeviceNotice(state).kind),
 		},
 	)
@@ -198,6 +211,29 @@ headlessCommandDeviceLock :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 		return
 	}
 	headlessWriteDeviceChange(harness, command, .Done)
+}
+
+// The answer to OwnDeviceNoticeKind.Offered. After a no, yes is "It was me after all".
+headlessCommandDeviceOffered :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
+	isMine := command.args[0] == "yes"
+	if !isMine && command.args[0] != "no" {
+		headlessWriteError(harness, command.name, "usage: device-offered yes|no")
+		return
+	}
+	state := &harness.state
+	offered, answer := Config_offeredKey(state.config)
+	if answer == .None {
+		headlessWriteError(harness, command.name, "nothing is asked")
+		return
+	}
+	if !isMine {
+		change := State_answerOfferedKey(state, offered, false)
+		headlessWriteDeviceChange(harness, command, change)
+		return
+	}
+	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
+	device, _ := State_offeredKeyDevice(state, offered, State_activeDevices(state, &buffer))
+	headlessWriteDeviceChange(harness, command, State_offeredKeyWasMine(state, offered, device))
 }
 
 // What the window does once the passphrase was typed (passphrase_window.odin), on this thread: a

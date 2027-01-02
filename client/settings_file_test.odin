@@ -1166,6 +1166,8 @@ testSettingsImportKeepsTheRest :: proc(t: ^testing.T) {
 	Config_noteKeyBackup(&alice, "/home/alice/keys.hckeys", 1, 1)
 	Config_learnDeviceName(&alice, {0 = 1}, {0 = 2}, "Laptop", 1, 2)
 	append(&alice.lost_devices, strings.clone("abc"))
+	alice.offered_locked_key = strings.clone("abcd")
+	alice.offered_key_refused_at = 1_800_000_000
 	testing.expect(t, !strings.contains(testText(alice), "later"), "expected them not exported")
 	state := State_initFromConfig(alice)
 	defer State_deinit(&state)
