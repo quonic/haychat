@@ -894,8 +894,8 @@ testAnUpdateBringsNoLineAboutWhatWasKnown :: proc(t: ^testing.T) {
 	expectTranscript(t, &test, "what comes", "message 11", "message 12", "message 13", added)
 }
 
-// Another server of the user's tells it first, or a key backup has it: the place is the one that
-// the first of them noted.
+// Another server of the user's tells it first, or a key backup has it: the place is where the first
+// of them heard of it.
 @(test)
 testThePlaceOfTheLineIsTheSameOnEveryServer :: proc(t: ^testing.T) {
 	test: HeardTest
@@ -926,6 +926,55 @@ testThePlaceOfTheLineIsTheSameOnEveryServer :: proc(t: ^testing.T) {
 	testing.expect_value(t, here.replacedAt, test.now - 3 * DAY)
 	KeyPin_catchUp(&knew, backup)
 	testing.expect_value(t, knew.replacedAt, a.replacedAt)
+}
+
+// As testAnotherServerCannotDateADeviceIntoASession: the date fits on the server that tells it, and
+// not on the one of the conversation, which was there on that day. A key backup is no different.
+@(test)
+testAnotherServerCannotDateANewKeyIntoASession :: proc(t: ^testing.T) {
+	test: HeardTest
+	HeardTest_init(&test, "hc453_other_server")
+	defer HeardTest_deinit(&test)
+	defer free_all(context.temp_allocator)
+	testApplyConnectedAs(&test.state, SERVER_B, SELF, false)
+	HeardTest_answer(&test)
+	HeardTest_answer(&test, SERVER_B)
+	HeardTest_pin(&test).heardAt = test.now - 5 * DAY
+	HeardTest_packet(&test, test.now - 1)
+	HeardTest_away(&test, 14, SERVER_B)
+	dated := test.now - 4 * DAY
+	HeardTest_replace(&test, dated)
+	HeardTest_answer(&test, SERVER_B)
+	a, b := HeardTest_pin(&test), HeardTest_pin(&test, SERVER_B)
+	testing.expect_value(t, b.replacedAt, dated)
+	testing.expect(t, a.replacedAt >= test.now - 1, "expected it heard of now")
+	said := replacedLine(fmt.tprintf(", dated %s", dayOf(dated)))
+	expectTranscript(t, &test, "told", "message 11", "message 12", "message 13", said)
+	assert(State_openVerifyDialog(&test.state, SERVER_A, BOB), "expected the dialog")
+	testing.expect_value(
+		t,
+		buildVerifyDialogView(&test.state).devicesText,
+		fmt.tprintf(
+			"1 device: since 1970-01-01 (with a new key since %s, known here since %s)",
+			dayOf(dated),
+			dayOf(a.replacedAt),
+		),
+	)
+
+	// Restored over a pin that was last told everything after that day, and over one before it.
+	backup := KeyPin_clone(b^)
+	defer KeyPin_deinit(&backup)
+	for days in ([]i64{2, 9}) {
+		here := KeyPin_init(BOB, backup.known.accountKey)
+		defer KeyPin_deinit(&here)
+		here.heardAt = test.now - days * DAY
+		KeyPin_catchUp(&here, backup)
+		if days == 2 {
+			testing.expect(t, here.replacedAt >= test.now, "expected it heard of now")
+		} else {
+			testing.expect_value(t, here.replacedAt, dated)
+		}
+	}
 }
 
 // Bob's account got its passphrase long ago by its date, and this client hears of it now, although

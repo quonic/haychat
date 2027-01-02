@@ -373,16 +373,16 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 	becameDevice := state.config.device.isSet && Config_ownDeviceIndex(state.config, own) < 0
 	after, _, isReplaced := common.KnownDeviceLists_deviceAfterAccountKey(known)
 	if becameDevice && isReplaced && State_deviceIsNews(state, devices, after.deviceKey) {
-		// This computer went by the account key, and another one has its place now. It is a copy
-		// of the one on which the user set a passphrase, or somebody else did that (#453). The
-		// other one goes by the name that the user gave to this one, so the name is not said. This
-		// comes before "Both can go on using it", which would be wrong then.
+		// This computer went by the account key, and another one has its place now. Either one can
+		// be the copy of the other, and the user set a passphrase there, or somebody else did that
+		// (#453). The other one goes by the name that the user gave to this one, so the name is not
+		// said. This comes before "Both can go on using it", which would be wrong then.
 		notice.kind = .NewKey
 		notice.device = after.deviceKey
 		notice.title = "Another computer has taken this one's place in your account."
 		notice.text =
-			"That happens when this one has a copy of another computer's HayChat, and you have " +
-			"set a passphrase there. If that was not you, " +
+			"That happens when this computer and another one have copies of the same HayChat " +
+			"folder, and you have set a passphrase on the other one. If that was not you, " +
 			DEVICE_KEY_TAKEN_TEXT
 		return
 	}

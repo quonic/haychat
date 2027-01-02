@@ -265,13 +265,20 @@ contactDevicesText :: proc(
 			fmt.sbprintf(&builder, "%ssince %s", separator, day)
 			separator = ", "
 		}
-		if isReplaced && device.deviceKey == after.deviceKey {
-			fmt.sbprintf(&builder, " (with a new key since %s", messageDeviceDate(after.addedAt))
-			if _, heard := contactDeviceOtherDay(pin, after); len(heard) > 0 {
-				fmt.sbprintf(&builder, ", known here since %s", heard)
-			}
-			strings.write_byte(&builder, ')')
-		} else if _, heard := contactDeviceOtherDay(pin, device); len(heard) > 0 {
+		isAfter := isReplaced && device.deviceKey == after.deviceKey
+		newKey := isAfter ? messageDeviceDate(after.addedAt) : ""
+		_, heard := contactDeviceOtherDay(pin, isAfter ? after : device)
+		switch {
+		case len(newKey) > 0 && len(heard) > 0:
+			fmt.sbprintf(
+				&builder,
+				" (with a new key since %s, known here since %s)",
+				newKey,
+				heard,
+			)
+		case len(newKey) > 0:
+			fmt.sbprintf(&builder, " (with a new key since %s)", newKey)
+		case len(heard) > 0:
 			fmt.sbprintf(&builder, " (known here since %s)", heard)
 		}
 	}

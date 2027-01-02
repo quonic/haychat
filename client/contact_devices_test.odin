@@ -140,6 +140,28 @@ testContactsAreToldOfANewKeyInTheFirstOnesPlace :: proc(t: ^testing.T) {
 	)
 }
 
+// Any number can be signed as the day of the new key. One that is no day is left out.
+@(test)
+testADayThatIsNoneIsNotInTheDialog :: proc(t: ^testing.T) {
+	for at in ([]u64{253_402_300_800, max(u64)}) {
+		account := testDeviceAccount(BOB)
+		state := conversationState(account, 1_000)
+		defer State_deinit(&state)
+		TestDeviceAccount_add(&account, at)
+		TestDeviceAccount_remove(&account, account.first, at)
+		learn(&state, account, 1_000)
+		pin, _ := KeyStore_pin(&State_e2eeServer(&state, SERVER).store, BOB)
+		_, _, isReplaced := common.KnownDeviceLists_deviceAfterAccountKey(&pin.known)
+		assert(isReplaced, "expected the list learned")
+		assert(State_openVerifyDialog(&state, SERVER, BOB), "expected the dialog")
+		testing.expect_value(
+			t,
+			buildVerifyDialogView(&state).devicesText,
+			"1 device: since 1970-01-01",
+		)
+	}
+}
+
 // Somebody with Bob's account key from before says that it was removed earlier, in the second in
 // which their own device came. Whoever knew of the passphrase before sees that a device came, and
 // Bob's computer keeps its date.

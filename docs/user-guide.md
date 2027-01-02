@@ -1361,9 +1361,10 @@ others. A name that you give on this computer stays as it is here.
   of their own: "This computer is now a device of its own." From then on you see them all under
   Settings → Devices. Until you have started it on a computer, that computer shares its keys with
   the one it was copied from, and what is written meanwhile can be missing on it.
-- **"Another computer has taken this one's place in your account."** You read that on a copy of a
-  computer's HayChat folder after you have set a [passphrase](#the-accounts-passphrase) on that computer.
-  Then click **It was me**. If it was not you, somebody else has your account's key. Removing their
+- **"Another computer has taken this one's place in your account."** You read that when two
+  computers have copies of the same HayChat folder, and you have set a
+  [passphrase](#the-accounts-passphrase) on the other one. It does not matter which of them had the folder
+  first. Then click **It was me**. If it was not you, somebody else has your account's key. Removing their
   computer does not take it from them, and mostly you cannot even do that, because the passphrase is theirs
   now. Make a new account, ask an admin to ban this one, and tell your contacts, with a call or when you
   meet. "Desktop got a key of its own, because your account has a passphrase now" on your other computers

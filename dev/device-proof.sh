@@ -1922,6 +1922,7 @@ listed w2
 start_device w2 "$will"
 expect_ok w2 user-keys "$vera_id"
 say v1 dm "one $run_tag" w1 w2
+sleep 1.1
 expect_ok v1 device-name "$(status_field v1 key)" "Desktop"
 for name in v1 w2; do
 	stop_client "$name"

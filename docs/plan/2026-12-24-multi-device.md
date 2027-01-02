@@ -448,10 +448,10 @@ built, with step 2 first, and why):
    may be some.
 
 After step 3 the account key is no longer *a device*. It cannot sign in or write any more. It only
-signs lists, and is in memory only while it does. Contacts are not told about this change of the
-entry: for them nothing has happened. Settings → Devices shows which devices have not yet confirmed
-step 5 ("As far as this computer knows, your account's key is there without a passphrase. Start HayChat
-there once.").
+signs lists, and is in memory only while it does. Contacts read in one line that a device
+with a new key took the first one's place (#453, 12.1). Settings → Devices shows which devices have not
+yet confirmed step 5 ("As far as this computer knows, your account's key is there without a passphrase.
+Start HayChat there once.").
 
 The locked copy and the signed lists are in a file of their own next to `config.json`,
 `account.dat`, for the reason PR #279 gives for `storage.key`: an older build would drop unknown
@@ -2160,7 +2160,9 @@ computer of theirs. As long as the user's own computer was off, no contact had a
   and kept (`KeyPin.replacedAt`, `account_key_replaced_at` in key store format 16). It is the device's
   date, or the time at which it was heard of if the date does not fit, by the rule of #442, and then
   with the date: "… took the place of Bob's first one, dated 2026-03-03. That happens …". A pin that
-  hears of it from another server's pin, or from a key backup, takes the place that is noted there.
+  hears of it from another server's pin, or from a key backup, takes the time at which that one heard
+  of it. If the date fitted there, it is checked again with what this pin knows: its own server may have
+  been heard on that day, and have said nothing.
 - **An update brings no line.** A pin from before format 16 that knew of the device has no such time.
   Every contact with a passphrase would get a line at the first start, above messages that the user has
   read, or below the last one as if it had just happened. Nor could it be at the right place: these pins

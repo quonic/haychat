@@ -123,8 +123,9 @@ KeyPin_noteHeardLate :: proc(
 // After lists were taken in: where the line stands about the device that took the account key's
 // place (#453). That is decided once, when this computer hears that the account key is removed;
 // knew says whether it had heard so before. The place is the device's date, or now if that is from
-// before known, as for every other device. Another pin of the account that has told it (other) has
-// its place already.
+// before known, as for every other device. Where another pin of the account that has told it
+// (other) heard of it counts here too, as in KeyPin_noteHeardLate. That the date fitted there does
+// not: this pin's server may have been heard at that time, and have said nothing.
 //
 // A pin from before key store format 16 that knew of the device has no such time, and so there is
 // no line: the user has read on from wherever it would stand. The dialog that compares keys says
@@ -134,11 +135,14 @@ KeyPin_noteReplaced :: proc(pin: ^KeyPin, knew: bool, known: i64, other: ^KeyPin
 	if knew || !found {
 		return
 	}
-	if other != nil && other.known.successor == device.deviceKey {
-		pin.replacedAt = other.replacedAt
+	dated := contactDeviceTime(device.addedAt)
+	if other != nil &&
+	   other.known.successor == device.deviceKey &&
+	   other.replacedAt != dated {
+		pin.replacedAt = other.replacedAt // or 0, for one from before format 16
 		return
 	}
-	pin.replacedAt = contactDeviceTime(device.addedAt)
+	pin.replacedAt = dated
 	if pin.replacedAt < known {
 		pin.replacedAt = max(e2eeNowUnix(), known)
 	}
