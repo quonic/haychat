@@ -41,6 +41,31 @@ startTestRelease :: proc() {
 	}
 }
 
+@(private = "file", thread_local)
+unreplaceable: win.HANDLE
+
+// The program lets others read the file, so it can be read and not replaced.
+startTestHoldReplacing :: proc(path: string) {
+	wide := win.utf8_to_wstring(path, context.temp_allocator)
+	unreplaceable = win.CreateFileW(
+		wide,
+		win.GENERIC_READ,
+		win.FILE_SHARE_READ,
+		nil,
+		win.OPEN_EXISTING,
+		0,
+		nil,
+	)
+	assert(unreplaceable != win.INVALID_HANDLE_VALUE, "expected the file open")
+}
+
+startTestReleaseReplacing :: proc() {
+	if unreplaceable != nil {
+		win.CloseHandle(unreplaceable)
+		unreplaceable = nil
+	}
+}
+
 // Another program has locked the file's bytes and shares the file itself: it opens, and only
 // reading it fails.
 @(test)

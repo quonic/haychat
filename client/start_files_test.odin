@@ -925,3 +925,209 @@ testARestoreThatHasToWaitLeavesTheClient :: proc(t: ^testing.T) {
 	testing.expect_value(t, form.importError, "")
 	testing.expect(t, form.restored, "expected it restored")
 }
+
+// A profile in root whose key store has Carol, its backup from before that, and the client that
+// runs on it. Another computer has removed this one, so the backup can go over it.
+@(private = "file")
+UnsavedTest :: struct {
+	dir:      string,
+	path:     string, // of the key store
+	config:   Config,
+	state:    State,
+	contents: KeyBackupContents,
+}
+
+@(private = "file")
+UnsavedTest_init :: proc(test: ^UnsavedTest, root, name: string, hasCache := false) {
+	test.dir = keyBackupTestJoin(root, name)
+	test.config = keyBackupTestProfile(test.dir, "Alice", "home server")
+	keys := keyBackupTestJoin(test.dir, KEY_STORE_DIR_NAME)
+	collected, _ := keyBackupTestCollect(&test.contents, test.config, nil, keys)
+	assert(collected == .None, "expected a backup")
+	test.contents.createdAt = KEY_BACKUP_TEST_MADE_AT
+	test.state = State_initFromConfig(test.config)
+	state := &test.state
+	state.persistConfig = false
+	delete(state.keyStoreDir)
+	state.keyStoreDir = strings.clone(keys)
+	if hasCache {
+		delete(state.messageCacheDir)
+		state.messageCacheDir = strings.clone(keyBackupTestJoin(test.dir, MESSAGE_CACHE_DIR_NAME))
+		state.messageCache.unthreaded = true // The hold is this thread's.
+	}
+	keyBackupTestRemoved(state)
+	state.serverTransports[0].connection.status = .Established
+	test.path = UnsavedTest_store(test).path
+	UnsavedTest_pin(test, verified = false)
+	State_e2eeSaveStore(state, State_e2eeServer(state, state.config.servers[0].id))
+	State_waitForKeyStores(state)
+	test.path = strings.clone(test.path, context.temp_allocator)
+}
+
+@(private = "file")
+UnsavedTest_deinit :: proc(test: ^UnsavedTest) {
+	State_deinit(&test.state)
+	KeyBackupContents_deinit(&test.contents)
+	Config_deinit(&test.config)
+}
+
+@(private = "file")
+UnsavedTest_store :: proc(test: ^UnsavedTest) -> ^KeyStore {
+	e2ee, ok := State_e2eeEnsureStore(&test.state, test.state.config.servers[0].id)
+	assert(ok && e2ee.store.writable, "expected the key store")
+	return &e2ee.store
+}
+
+@(private = "file")
+UnsavedTest_pin :: proc(test: ^UnsavedTest, verified: bool) -> ^KeyPin {
+	store := UnsavedTest_store(test)
+	carol := testDeviceAccount(CAROL)
+	bundle := testBundleOf(carol, carol.first, store.serverPublicKey, 1_600)
+	return keyBackupTestPin(store, carol, {bundle}, nil, verified, KEY_BACKUP_TEST_AFTER)
+}
+
+// Carol as the profile's file has her.
+@(private = "file")
+UnsavedTest_isVerifiedOnDisk :: proc(test: ^UnsavedTest) -> bool {
+	serverKey := keyBackupTestServerKey("home server")
+	directory := keyStoreDirForProfile(test.dir, test.state.config)
+	defer delete(directory)
+	fingerprint := test.state.config.servers[0].pinned_server_fingerprint
+	store := keyStoreLoad(keyStorePath(directory, fingerprint), serverKey)
+	defer KeyStore_deinit(&store)
+	pin, found := KeyStore_pin(&store, CAROL)
+	return found && pin.verified
+}
+
+// Another program has the key store open, lets others read it and keeps it from being replaced
+// (#452). So the client's last save failed, and the file looks as if nothing was wrong. A restore
+// over the same account must not go on from it.
+@(test)
+testARestoreNeedsWhatTheLastSaveFailedToWrite :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc452_unsaved")
+	defer configTestRemovePathIfExists(root)
+	defer free_all(context.temp_allocator)
+	for hasCache in ([]bool{false, true}) {
+		test: UnsavedTest
+		UnsavedTest_init(&test, root, hasCache ? "cached" : "alice", hasCache)
+		defer UnsavedTest_deinit(&test)
+		state := &test.state
+		startTestHoldReplacing(test.path)
+		defer startTestReleaseReplacing()
+		UnsavedTest_pin(&test, verified = true)
+		State_e2eeSaveStore(state, State_e2eeServer(state, state.config.servers[0].id))
+		State_waitForKeyStores(state)
+		before, names := keyBackupTestReadFile(test.path), keyBackupTestNames(test.dir)
+		configPath := keyBackupTestJoin(test.dir, "config.json")
+		configBefore := keyBackupTestReadFile(configPath)
+		look, _ := startFileLook(test.path)
+		testing.expect_value(t, look, StartFileState.Read)
+		testing.expect(t, !UnsavedTest_isVerifiedOnDisk(&test), "expected the save to fail")
+
+		err := State_applyKeyBackup(state, &test.contents)
+		testing.expect_value(t, err, KeyBackupError.ProfileFileUnsaved)
+		testing.expect_value(
+			t,
+			state.serverTransports[0].connection.status,
+			ClientConnectionStatus.Established,
+		)
+		same := slice.equal(keyBackupTestReadFile(test.path), before)
+		testing.expect(t, same, "expected the store kept")
+		same = slice.equal(keyBackupTestReadFile(configPath), configBefore)
+		testing.expect(t, same, "expected the config kept")
+		after := keyBackupTestNames(test.dir)
+		testing.expectf(t, slice.equal(after, names), "expected %v, got %v", names, after)
+
+		// From the page, where what was typed and answered stays.
+		form := &state.keyBackup
+		State_openSettings(state, .Keys)
+		form.phase = .Confirming
+		form.confirmation.contents, test.contents = test.contents, {}
+		form.confirmation.accepted = true
+		State_keyBackupConfirm(state)
+		testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
+		testing.expect_value(t, form.importError, keyBackupErrorText(.ProfileFileUnsaved))
+		testing.expect(t, keyBackupIsAnswered(form.confirmation), "expected the answers kept")
+		startTestReleaseReplacing()
+		State_keyBackupConfirm(state)
+		testing.expect_value(t, form.importError, "")
+		testing.expect(t, form.restored, "expected it restored")
+		testing.expect(t, UnsavedTest_isVerifiedOnDisk(&test), "expected Carol still verified")
+	}
+}
+
+// The end of the sessions changes the key store once more, and only that cannot be written.
+@(test)
+testARestoreNeedsWhatTheEndOfTheSessionsSaves :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc452_sessions")
+	defer configTestRemovePathIfExists(root)
+	defer free_all(context.temp_allocator)
+	test: UnsavedTest
+	UnsavedTest_init(&test, root, "alice")
+	defer UnsavedTest_deinit(&test)
+	state := &test.state
+	pin, _ := KeyStore_pin(UnsavedTest_store(&test), CAROL)
+	pin.isCurrent = true
+	heardAt := pin.heardAt + 1_000
+	state.serverTransports[0].heardAt = heardAt
+	startTestHoldReplacing(test.path)
+	defer startTestReleaseReplacing()
+	publicKey := strings.clone(state.config.public_key, context.temp_allocator)
+	names := keyBackupTestNames(test.dir)
+	err := State_applyKeyBackup(state, &test.contents)
+	testing.expect_value(t, err, KeyBackupError.ProfileFileUnsaved)
+	testing.expect_value(t, state.config.public_key, publicKey)
+	testing.expect_value(t, len(state.config.restored_key_stores), 0)
+	after := keyBackupTestNames(test.dir)
+	testing.expectf(t, slice.equal(after, names), "expected %v, got %v", names, after)
+	pin, _ = KeyStore_pin(UnsavedTest_store(&test), CAROL)
+	testing.expect_value(t, pin.heardAt, heardAt)
+
+	startTestReleaseReplacing()
+	err = State_applyKeyBackup(state, &test.contents)
+	testing.expect_value(t, err, KeyBackupError.None)
+	pin, _ = KeyStore_pin(UnsavedTest_store(&test), CAROL)
+	testing.expect_value(t, pin.heardAt, heardAt)
+}
+
+// The same program, but the file lacks nothing: there is no reason to stop.
+@(test)
+testARestoreGoesOnFromAHeldFileThatLacksNothing :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc452_held")
+	defer configTestRemovePathIfExists(root)
+	defer free_all(context.temp_allocator)
+	test: UnsavedTest
+	UnsavedTest_init(&test, root, "alice")
+	defer UnsavedTest_deinit(&test)
+	state := &test.state
+	UnsavedTest_pin(&test, verified = true)
+	State_e2eeSaveStore(state, State_e2eeServer(state, state.config.servers[0].id))
+	startTestHoldReplacing(test.path)
+	defer startTestReleaseReplacing()
+	err := State_applyKeyBackup(state, &test.contents)
+	testing.expect_value(t, err, KeyBackupError.None)
+	testing.expect(t, UnsavedTest_isVerifiedOnDisk(&test), "expected Carol still verified")
+}
+
+// One server under two addresses: both stores have the one file, and what wrote last counts. The
+// other one does not take its place because of a restore.
+@(test)
+testTwoStoresOfOneFileAreLeftAsTheyAre :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc452_shared")
+	defer configTestRemovePathIfExists(root)
+	defer free_all(context.temp_allocator)
+	test: UnsavedTest
+	UnsavedTest_init(&test, root, "alice")
+	defer UnsavedTest_deinit(&test)
+	state := &test.state
+	other := State_e2eeServer(state, state.config.servers[1].id)
+	other.store = keyStoreLoad(
+		strings.clone(test.path),
+		keyBackupTestServerKey("home server"),
+	)
+	UnsavedTest_pin(&test, verified = true)
+	State_e2eeSaveStore(state, State_e2eeServer(state, state.config.servers[0].id))
+	err := State_applyKeyBackup(state, &test.contents)
+	testing.expect_value(t, err, KeyBackupError.None)
+	testing.expect(t, UnsavedTest_isVerifiedOnDisk(&test), "expected the last save kept")
+}
