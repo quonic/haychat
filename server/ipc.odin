@@ -455,6 +455,7 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 	     common.DatabaseDeleteRoomRequest,
 	     common.DatabaseRoomMemberActionRequest,
 	     common.DatabaseRemoveAddedByLostRequest,
+	     common.DatabaseReplaceAccountRequest,
 	     common.DatabaseAdminRoomListRequest,
 	     common.DatabaseUserDirectoryRequest,
 	     common.DatabaseMarkReadRequest,
@@ -526,6 +527,8 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 	case common.DatabaseRemoveAddedByLostResult:
 		removal := r
 		common.DatabaseRemoveAddedByLostResult_deinit(&removal)
+	case common.DatabaseReplaceAccountResult:
+		IPC__replace_account_result_deinit(r)
 	case common.DatabaseRoomListResult:
 		for room in r.rooms {
 			delete(room.name)
@@ -679,6 +682,8 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 		common.ModerationLogEntries_deinit(&entries)
 		bans := r.bans
 		common.AdminBans_deinit(&bans)
+		newAccounts := r.newAccounts
+		common.AdminNewAccounts_deinit(&newAccounts)
 	case common.DatabaseRegistrationModeResult, common.DatabaseVideoSettingsResult:
 	case common.DatabaseRoleResult:
 		for &role in r.roles {
@@ -754,6 +759,12 @@ IPC__account_changes_result_deinit :: proc(result: common.DatabaseAccountChanges
 		common.DatabaseRoomMembershipChange_deinit(&change)
 	}
 	delete(result.membershipChanges)
+}
+
+IPC__replace_account_result_deinit :: proc(result: common.DatabaseReplaceAccountResult) {
+	answer := result.answer
+	common.ServerAdminReplacedAccountPayload_deinit(&answer)
+	IPC__account_changes_result_deinit(result.changes)
 }
 
 IPC__admin_user_result_deinit :: proc(result: common.DatabaseAdminUserResult) {

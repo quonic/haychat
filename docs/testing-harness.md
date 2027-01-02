@@ -130,6 +130,8 @@ to upload, passphrases) is taken as it is, quotes included.
 | `admin-ban USER_ID [REASON...]` | Admins, and (protocol 47) holders of `ban-members` for accounts that rank below them, who must give a reason (`A ban needs a reason`; the harness sends a ban without one so that the refusal shows): bans the account and ends its sessions (`session_ended` `kind` `banned`); its next sign-in is refused with `connect_failed` `failure` `Banned` (`detail` "This account is banned from this server", plus ": REASON" when there is one). Everyone gets `user_updated` with `"isBanned":true`. Refused for yourself (`You cannot ban yourself`) and for another admin (`Remove the admin role before banning an admin`; for others `You can only ban or unban people who rank below you`), like a kick. Sign-up is open, so a banned person can still connect with a new identity key as a new account. Protocol 32: the ban also removes the account from every encrypted room it is in (members get `room_log` "the server removed …"); `admin_result` names the rooms it could not change in `failedRoomIDs`. Protocol 33: and from every encrypted room's managers ("the server removed … as a manager", in the same `room_log` as the removal); `admin_result`'s message counts them ("no longer a manager of 1 encrypted room (1 now with no manager)"). |
 | `admin-unban USER_ID [REASON...]` | Who may ban: lifts a ban; everyone gets `user_updated` with `"isBanned":false`, and the account can sign in again. The reason (protocol 47, optional) goes to the moderation log only. |
 | `admin-bans` | Protocol 47, admins and holders of `ban-members`: asks for the bans: `ok` (`serverID`), answered by one `admin_bans` for every 500 of them (protocol 51: the client asks for the next page by itself until `hasMore` is false, at most 20 pages) (or `protocol_error "You do not have permission to ban or unban people"`). |
+| `admin-new-accounts` | Protocol 62, admins: asks when the newest accounts were made: `ok` (`serverID`), answered by `admin_new_accounts` (or `protocol_error "Admin permission required"`). |
+| `admin-replace-account OLD_USER_ID NEW_USER_ID [confirm]` | Protocol 62, admins (#467): asks what would change if the new account took the old one's place, and with `confirm` does it: `ok` (`serverID`), answered by `admin_replaced_account`, never by `admin_result`. The old account's sessions then print `session_ended` `banned`, the new one's `account_updated`, `room_membership` and `room_list`. Refusals are `protocol_error`, among them `This is the account you are using right now. Sign in with your new account and do it there, or ask another admin.` Both forms count as one of the kicks and bans of a minute. |
 | `moderation-log [BEFORE_ID] [about=USER_ID] [by=USER_ID]` | Protocol 47, admins: asks for a page of the moderation log, newest first: `ok` (`serverID`), answered by `moderation_log` (or `protocol_error "Admin permission required"`; `Invalid admin request` for a bad cursor). Without BEFORE_ID it asks for the newest page; with the `id` of the oldest entry held, the page before it (BEFORE_ID must be 0 or more). `about=` (protocol 51) asks only for what was done to that account, `by=` only for what it did, and both together for what one did to the other; every command says it anew. |
 | `roles-list` | The server's roles from the cache (protocol 23): `loaded`, `roles` (`[{"id","name","permissions","builtin","position"}]`, `permissions` a list of `manage-rooms`, `manage-room-members`, `create-invites`, `approve-registrations`, `manage-roles`, `manage-registration`, `kick-members`, `ban-members`, `rename-members`, `manage-messages`; the built-in `admin` lists them all), the highest rank first: `position` is the rank, 0 for `admin`, smaller is higher. Fetched at connect by every account; asks again when it has not arrived (the answer is `role_list`). |
 | `roles-save ROLE_ID PERMISSIONS\|none NAME...` | Admins, and (protocol 47) holders of `manage-roles` for roles below their own: creates (ROLE_ID 0) or edits a role, with a comma list of permissions (`manage-rooms`, `manage-room-members`, `create-invites`, `approve-registrations`, since protocol 45 `manage-messages` and since protocol 47 `manage-roles`, `kick-members`, `ban-members`, `rename-members`; `manage-registration` is for admin only). A new role ranks lowest and an edit keeps the role's place. `ok` (`serverID`, `roleID`) means it went out; the answer is `admin_result` (`action` `role-save`, `roleID` the role, a new one's ID included) and every session gets `role_updated`. The server refuses accounts without `manage-roles` (`protocol_error "You do not have permission to manage roles"`), a taken name, renaming or reducing `admin`, admin-only permissions, and for holders of `manage-roles` a role that does not rank below them, a permission they do not hold themselves and a change to what someone of their rank or above may do (the sentences are in [protocol.md](protocol.md#role-hierarchy-and-moderation-log-protocol-47)). |
@@ -157,6 +159,7 @@ to upload, passphrases) is taken as it is, quotes included.
 | `key-import PATH PASSPHRASE` | Replaces this profile's account with the backup's, without asking, and connects to its servers. See [Key Backups](#key-backups). |
 | `key-import-gone PATH PASSPHRASE` | The same, and the computer that wrote the backup is not used any more: it is removed from the account once this one has what was sent to it. See [Devices](#devices). |
 | `key-import-lost PATH PASSPHRASE` | The same, and that computer was lost or stolen after the backup was made: it is removed at once, and called lost since then. |
+| `new-account NAME` | Gives this profile a new account with that name, on the same servers. A `new_account` event follows. See [New Account](#new-account). |
 | `key-add-messages PATH PASSPHRASE` | Adds the messages of this account's backup that the profile lacks, and changes nothing else. A `key_messages` event follows. See [Key Backups](#key-backups). |
 | `cache-stats room\|dm ID` | What the message cache's file of encrypted room ID, or of the direct conversation with account ID, holds (#85). `ok` means it was asked; the answer is a `message_cache` event with `action` `stats`, once everything cached before is on the disk. See [Message Cache](#message-cache). |
 | `sync-status` | How far this client has fetched the encrypted messages of the selected server (#85). See [Message Sync](#message-sync). |
@@ -236,7 +239,9 @@ and U+2069 around a name with a letter from right to left, as in the window.
 | `room_log_status` | `{"event":"room_log_status","serverID":1,"roomID":0,"checkedRooms":3,"damagedRooms":1,"rooms":[{"roomID":8,"storedVersion":3,"entryCount":3,"goodVersion":2,"failingVersion":3,"error":"Unsigned","damaged":true}]}` (protocol 35, the answer to `room-log-status`: `roomID` 0 lists only the damaged rooms, at most 50; one room's answer holds its status, damaged or not) |
 | `role_list` | `{"event":"role_list","serverID":1,"roles":[{"id":1,"name":"admin","permissions":["manage-rooms",...],"builtin":true,"position":0}]}` (the answer to the role list request made at connect or by `roles-list`; since protocol 47 also sent to every session when a role was moved) |
 | `admin_bans` | `{"event":"admin_bans","serverID":1,"beforeID":0,"hasMore":false,"bans":[{"userID":6,"reason":"spam","bannedAt":"2026-12-24 10:04:19.381569+00","bannedByID":4,"bannedByName":"mira"}]}` (protocol 47, the answer to `admin-bans`: at most 500 bans of accounts you may see, the highest `userID` first; since protocol 51 `beforeID` is the page's cursor, 0 for the first page, and with `hasMore` the next page follows by itself, up to the 20th; `bannedByID` 0 and `bannedByName` empty for a ban made in SQL or before the log) |
-| `moderation_log` | `{"event":"moderation_log","serverID":1,"beforeID":0,"aboutID":0,"byID":0,"hasMore":true,"entries":[{"id":39,"action":"edit-role","createdAt":"2026-12-24 10:00:00+00","actorID":3,"actorName":"mira","targetID":0,"targetName":"","roleID":2,"roleName":"mods","newName":"","nameLocked":false,"reason":"","permissionsBefore":[],"permissionsAfter":["ban-members"],"rolesAdded":"","rolesRemoved":"","placeBefore":0,"placeAfter":0,"roomsFailed":""}]}` (protocol 47: at most 50 entries, newest first; `beforeID` the cursor it answers, `aboutID` and `byID` (protocol 51) the accounts asked for or 0, `hasMore` whether older entries of them follow; `actorID` 0 for a helper in `deploy/sql`, for a code made in SQL and for the admin role claimed with `HAYCHAT_ADMIN_PUBLIC_KEY`; `roomsFailed` the encrypted rooms a ban could not change; `action` is `grant-admin`, `revoke-admin`, `rename`, `kick`, `ban`, `unban`, `restrict`, `unrestrict`, `create-role`, `edit-role`, `delete-role`, `move-role`, `set-roles`, `invite-roles`, `stop-video` or, from a newer server, `unknown`; what an action does not have is 0, empty or false) |
+| `admin_new_accounts` | `{"event":"admin_new_accounts","serverID":1,"accounts":[{"userID":9,"createdAt":"2027-01-02 10:00:00+00"}]}` (protocol 62: newest first, at most 200; accounts from before migration 40 are not in it) |
+| `admin_replaced_account` | `{"event":"admin_replaced_account","serverID":1,"oldID":4,"newID":9,"confirmed":true,"name":"bob","oldName":"bob (old)","roleIDs":[2],"becomesAdmin":false,"restricted":false,"restrictedChanged":false,"roomsAdded":2,"wasBanned":false,"inviteCodes":0,"encryptedRooms":[{"roomID":7,"name":"vault","managerIDs":[3],"membersCanAdd":false,"youCanAdd":true}],"failedRoomIDs":[]}` (protocol 62: what `admin-replace-account` did, or with `confirmed` false would do; `encryptedRooms` are those somebody has to add the new account to with `room-add`, and who can, without those that an account with `wasBanned` left when it was banned before; `inviteCodes` how many codes of the old one still work; `failedRoomIDs` the encrypted rooms that still list the old one) |
+| `moderation_log` | `{"event":"moderation_log","serverID":1,"beforeID":0,"aboutID":0,"byID":0,"hasMore":true,"entries":[{"id":39,"action":"edit-role","createdAt":"2026-12-24 10:00:00+00","actorID":3,"actorName":"mira","targetID":0,"targetName":"","roleID":2,"roleName":"mods","newName":"","nameLocked":false,"reason":"","permissionsBefore":[],"permissionsAfter":["ban-members"],"rolesAdded":"","rolesRemoved":"","placeBefore":0,"placeAfter":0,"roomsFailed":"","newID":0,"newUserName":"","roomsAdded":0}]}` (protocol 47: at most 50 entries, newest first; `beforeID` the cursor it answers, `aboutID` and `byID` (protocol 51) the accounts asked for or 0, `hasMore` whether older entries of them follow; `actorID` 0 for a helper in `deploy/sql`, for a code made in SQL and for the admin role claimed with `HAYCHAT_ADMIN_PUBLIC_KEY`; `roomsFailed` the encrypted rooms a ban could not change; `action` is `grant-admin`, `revoke-admin`, `rename`, `kick`, `ban`, `unban`, `restrict`, `unrestrict`, `create-role`, `edit-role`, `delete-role`, `move-role`, `set-roles`, `invite-roles`, `stop-video`, `replace-account` (protocol 62: `newID`, `newUserName` and `roomsAdded` are of the account that took the target's place) or, from a newer server, `unknown`; what an action does not have is 0, empty or false) |
 | `role_updated` | `{"event":"role_updated","serverID":1,"role":{"id":5,"name":"hosts","permissions":["manage-rooms"],"builtin":false,"position":1}}` (an admin created or edited a role; to every session) |
 | `room_permissions` | `{"event":"room_permissions","serverID":1,"roomID":4,"everyone":["speak"],"roles":[{"roleID":5,"permissions":["send"]}],"accessRoleIDs":[],"myPermissions":["send","speak","manage-members","edit-room"]}` (protocol 24: the answer to `room-permissions` and `room-permissions-set`; `accessRoleIDs` are a Roles room's access roles) |
 | `role_deleted` | `{"event":"role_deleted","serverID":1,"roleID":5}` (an admin deleted a role; its holders no longer hold it, and the client drops it from their `roleIds`) |
@@ -1433,6 +1438,38 @@ selected while its window has input focus; the harness has no window, so nothing
 counts deterministic for scripts: `send` selects its room, but nothing clears a badge behind
 the agent's back.
 
+### New Account
+
+`new-account NAME` (#468, `client/headless_new_account.odin`) does what **Make a new account…** in
+Settings → Devices does ([client configuration](client-configuration.md#a-new-account)): the profile
+gets a new account with that name, on the same servers. It asks nothing and makes no backup, so send
+`key-export` first if the old account is still needed. The answer is only that it has begun. It can
+take 3 seconds, and a `new_account` event says what came of it:
+
+```json
+{"event":"new_account","error":"","identityPublicKey":"<hex>","isStillListed":false}
+```
+
+`identityPublicKey` is the account that the profile has now, which after an `error` is the old one.
+`isStillListed` is true when the old account has other computers and no server has confirmed that this
+one is off their list: always when the account has a passphrase, because the command does not take one.
+The old account's sessions end as after a `key-import`: without a `disconnected` event, and the next
+`connected` has another server ID. `--name` sets the name at every start, so start the client with the
+new one afterwards.
+
+`./dev.sh live --new-account` runs `dev/new-account-proof.sh` (also part of `--all`), with a server and
+a database of its own (UDP port `HAYCHAT_NEW_ACCOUNT_PROOF_PORT`, default 12355):
+
+1. alice is an admin with two computers, and one gets a new account. The server has it under another
+   account ID, as no admin, and that computer is off alice's list. None of the old account's keys is
+   in a file of the profile. What bob writes to alice comes to her other computer alone, and what he
+   writes to the new account only to that one.
+2. A copy of the old profile is refused, and after a restart the new account is the same.
+3. carol backs up her account before the new one. On another computer the file brings her back, with
+   what bob wrote to her before, and her two accounts write to each other.
+4. The server becomes Invite only. erin's new account gets `registration_required`, is not in, and
+   the server has no such account. With a code it signs up.
+
 ## Registration
 
 Protocol 25 (#43 G2, plan D12-D19). A key without an account on a server that is not Open, or
@@ -1988,9 +2025,17 @@ makes two roles below its own, is refused a permission it does not hold, an edit
 move to the top and giving its own role away, moves one role above the other (A prints the new
 `role_list`) and gives it to D; B is refused the `moderation-log`, and A's must hold exactly these
 actions as its ten newest entries, and (protocol 51, #303) exactly the right ones of them with
-`about=` D, `by=` B and both; when A deletes the role, B's next kick is refused. Last, SQL adds
+`about=` D, `by=` B and both; when A deletes the role, B's next kick is refused. Then SQL adds
 1003 banned accounts, A's `admin-bans` must bring each of them once on three pages, and SQL
 deletes them again.
+
+Last (protocol 62, #467), O with a role, two rooms and an encrypted one gets a new account N. B, N
+and O are refused `admin-new-accounts` and `admin-replace-account`, and A on its own account. A's
+question must change nothing and say the same as the change after it. Then O is out and stays out, and
+N has O's name, role and rooms on the connection it had, writes in one and reads O's old message,
+which is still O's. A adds N to the encrypted room, and the moderation log must have one entry about
+both. At the end the only admin has lost their account: `make-admin.sql` makes a new one an admin,
+which then takes the old one's place.
 
 `./dev.sh live --access` runs `dev/room-access-proof.sh` (also part of `--all`, after the GUI
 proof) with three headless clients: admin A creates an Admin invite room and adds B, and C (not
@@ -2164,7 +2209,8 @@ It never stops the PostgreSQL that `HAYCHAT_DATABASE_*` names. It makes a second
 temporary directory on the database host, on port 5433 (`HAYCHAT_DATABASE_PROOF_PG_PORT`), through
 `COPY ... TO PROGRAM`, and deletes it again; the role must therefore be a superuser, as in the
 throwaway pod. Its servers use UDP ports 12348 to 12353 (`HAYCHAT_DATABASE_PROOF_PORT`). The device
-proof's server uses 12354 ([Devices](#devices)).
+proof's server uses 12354 ([Devices](#devices)), and that of the new account proof 12355
+([New Account](#new-account)).
 
 ### Step Timeouts
 
@@ -2671,6 +2717,12 @@ The account's passphrase (`client/view_account_passphrase.odin`) is below the li
 it gets `passphrase-choose` for a key backup; use `attach-file` instead. The key is made on a thread of
 its own, so wait for the text that follows.
 
+A new account (`client/view_new_account.odin`) begins with `devices-new-account` at the bottom of the
+list, or `not-mine-new-account` on the page after "No, it was not me". Its page has `new-account-name`,
+`new-account-backup`, `new-account-accept` (the box), `new-account-confirm`, which does nothing before
+the box is ticked, and `new-account-cancel`. The backup has the widgets of **Add a computer…** and then
+`new-account-go-on`, and the page afterwards `new-account-done`.
+
 The notice above the panes, and the same one in the tab, has `device-notice N`, by its answer: 1 yes,
 a copy is in use; 2 no; 3 add this computer again; 4 choose which one goes; 5 see your devices; 6 the
 other one no longer exists; 7 it was me; 8 remove it; 9 enter the passphrase; 10 protect this account,
@@ -2929,6 +2981,13 @@ verified.
 Step 21 (#86) opens a window of heidi's, whose account SQL renamed without the lock: Server
 settings → Profile must say "This server has you as …", and **Use "…"** below it signs in again
 with the name set in the client, which SQL must then find.
+Step 22 (#468) is heidi's new account in the same window: **Make the new account** does nothing before
+the box is ticked, the backup is written first, and after it SQL must have both of her accounts.
+Step 23 (#467) opens a window of judy's, an admin. In the row of ivan's old account she presses **Has
+a new account…**, searches for the new one and clicks it, goes back, clicks it again, reads what would
+change and presses **Replace account**. The result names ivan's encrypted room, **Add** there lets the
+new account in, and the moderation log shows the entry. ivan's two headless clients must then say
+that the old account is out, and that the new one has his name, his role and the room.
 `dev/ui-smoke.sh 127.0.0.1:12345` also runs on the host against any server.
 
 ### Pictures in the Window

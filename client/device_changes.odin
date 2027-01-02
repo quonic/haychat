@@ -409,6 +409,9 @@ OWN_DEVICE_GONE_PATIENCE_MS :: 10 * 60 * 1000
 // Makes a copy that waited for a place a device of its own once there is one, takes the account key
 // away once it is locked, and removes the computers that are gone.
 State_ownDevicesTick :: proc(state: ^State) -> (changed: bool) {
+	if State_newAccountIsBusy(state) {
+		return false // It is leaving this account
+	}
 	if state.ownDevices.choosing &&
 	   !Config_isFull(state.config) &&
 	   Config_canSignLists(state.config) {

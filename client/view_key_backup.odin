@@ -15,7 +15,8 @@ import "ui"
 // keys-done; keys-add-messages, keys-confirm-export, keys-accept (the box), keys-confirm,
 // keys-confirm-cancel, keys-writer-gone, keys-writer-in-use, keys-replace with a number;
 // settings-restore-keys (first run). Add a computer… has the export's, and
-// keys-other-words, keys-own-passphrase, keys-add-computer-done.
+// keys-other-words, keys-own-passphrase, keys-add-computer-done. The backup before a new account
+// has the same, and new-account-go-on.
 
 KEY_BACKUP_EXPORT_INTRO ::
 	"Your account is a set of keys that only your computers have. If they are lost, nobody " +
@@ -302,6 +303,7 @@ viewKeyBackupExport :: proc(
 	column: ^ui.Rect,
 	row: ^ui.Rect,
 	buttonText: string,
+	beforeNewAccount := false,
 ) -> (
 	action: KeysAction,
 ) {
@@ -312,11 +314,15 @@ viewKeyBackupExport :: proc(
 	buttonH := ui.dp(ctx, ROW_HEIGHT + 4)
 	busy := form.phase != .Idle
 	entered := false
+	heading := "Your account's passphrase"
+	if beforeNewAccount {
+		heading = "The old account's passphrase"
+	}
 	if Config_hasPassphrase(state.config) {
 		id := ui.idOf("keys-export-passphrase")
-		label :: "Your account's passphrase"
-		entered = keysPassphrase(ctx, column, id, label, &form.exportPassphrase)
-		serverSettingsWrapped(ctx, column, KEY_BACKUP_PASSPHRASE_NOTE, theme.fgMuted)
+		entered = keysPassphrase(ctx, column, id, heading, &form.exportPassphrase)
+		note := beforeNewAccount ? NEW_ACCOUNT_PASSPHRASE_NOTE : KEY_BACKUP_PASSPHRASE_NOTE
+		serverSettingsWrapped(ctx, column, note, theme.fgMuted)
 		_ = ui.cutTop(column, sectionGap)
 	} else if refusal := State_newPassphraseRefusal(state); len(refusal) > 0 {
 		// The file would give the account its passphrase, so there is nothing to type here.
@@ -333,7 +339,7 @@ viewKeyBackupExport :: proc(
 				fresh = &form.exportPassphrase,
 				repeat = &form.exportRepeat,
 				suggested = form.suggested,
-				heading = "Your account's passphrase",
+				heading = heading,
 				freshID = ui.idOf("keys-export-passphrase"),
 				repeatID = ui.idOf("keys-export-repeat"),
 				otherID = ui.idOf("keys-other-words"),
@@ -344,10 +350,15 @@ viewKeyBackupExport :: proc(
 			action = choice == .OtherWords ? .OtherWords : .OwnPassphrase
 		}
 		_ = ui.cutTop(column, labelGap)
-		serverSettingsWrapped(ctx, column, KEY_BACKUP_FIRST_PASSPHRASE_NOTE, theme.fgMuted)
+		note := beforeNewAccount ? NEW_ACCOUNT_PASSPHRASE_NOTE : KEY_BACKUP_FIRST_PASSPHRASE_NOTE
+		serverSettingsWrapped(ctx, column, note, theme.fgMuted)
+		if beforeNewAccount && State_newAccountHasOthers(state) {
+			serverSettingsWrapped(ctx, column, NEW_ACCOUNT_OTHERS_ASK_NOTE, theme.fgMuted)
+		}
 		_ = ui.cutTop(column, sectionGap)
 	}
-	if bytes := State_keyBackupMessageBytes(state); bytes > 0 {
+	// Before a new account they always go along.
+	if bytes := State_keyBackupMessageBytes(state); bytes > 0 && !beforeNewAccount {
 		label := fmt.tprintf("Include my messages (%s)", attachmentSizeText(u64(bytes)))
 		boxID := ui.idOf("keys-export-messages")
 		if adminCheckbox(ctx, column, boxID, label, !form.leaveOutMessages, !busy) {
@@ -448,8 +459,72 @@ viewAddComputer :: proc(
 	}
 	serverSettingsWrapped(ctx, column, ADD_COMPUTER_WARNING, theme.warning)
 	_ = ui.cutTop(column, sectionGap)
+	return viewExportInDevices(state, ctx, column, scrollID, area)
+}
+
+NEW_ACCOUNT_BACKUP_TEXT ::
+	"HayChat writes a file with your old account, its contacts and its messages. It is locked with " +
+	"a passphrase. With the file and the passphrase you can read the old messages later, on a " +
+	"computer that does not have the new account."
+NEW_ACCOUNT_PASSPHRASE_NOTE :: "The file opens only with this passphrase. Nobody can reset it."
+// It becomes the old account's first passphrase (offered_key.odin asks there).
+NEW_ACCOUNT_OTHERS_ASK_NOTE ::
+	"Your other computers will ask whether it was you who set a new passphrase. Say yes there."
+NEW_ACCOUNT_BACKUP_SAVED_TEXT ::
+	"Keep the file, and do not forget its passphrase. Whoever has both has the old account."
+
+// Settings → Devices → Make a new account… → Back up the old account first…. Returns whether the
+// page is done with.
+viewNewAccountBackup :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+	scrollID: ui.ID,
+	area: ui.Rect,
+) -> (
+	back: bool,
+) {
+	form := &state.keyBackup
+	theme := ctx.theme
+	sectionGap := ui.dp(ctx, SETTINGS_SECTION_GAP)
+	removalHeading(ctx, column, "Back up the old account")
+	if len(form.exportedPath) == 0 {
+		serverSettingsWrapped(ctx, column, NEW_ACCOUNT_BACKUP_TEXT, theme.fg)
+		_ = ui.cutTop(column, sectionGap)
+		return viewExportInDevices(state, ctx, column, scrollID, area, beforeNewAccount = true)
+	}
+	saved := fmt.tprintf("Saved to %s", form.exportedPath)
+	serverSettingsWrapped(ctx, column, saved, theme.success)
+	viewKeyBackupSkipped(ctx, column, form.exportedSkipped)
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+	serverSettingsWrapped(ctx, column, NEW_ACCOUNT_BACKUP_SAVED_TEXT, theme.fg)
+	_ = ui.cutTop(column, sectionGap)
+	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
+	// It comes by itself when the file is written.
+	ui.beginGuard(ctx, ui.idOf("new-account-backup-guard"))
+	defer ui.endGuard(ctx)
+	return serverSettingsButton(ctx, &row, ui.idOf("new-account-go-on"), "Go on", .Primary)
+}
+
+// The export's fields and buttons on a page of Settings → Devices, and why it did not work. Returns
+// whether the user wants to go back.
+@(private = "file")
+viewExportInDevices :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+	scrollID: ui.ID,
+	area: ui.Rect,
+	beforeNewAccount := false,
+) -> (
+	back: bool,
+) {
+	form := &state.keyBackup
+	theme := ctx.theme
+	labelGap := ui.dp(ctx, SETTINGS_LABEL_GAP)
 	row: ui.Rect
-	action := viewKeyBackupExport(state, ctx, column, &row, "Choose where to save it…")
+	button :: "Choose where to save it…"
+	action := viewKeyBackupExport(state, ctx, column, &row, button, beforeNewAccount)
 	if form.phase != .Exporting {
 		back = serverSettingsButton(ctx, &row, ui.idOf("keys-done"), "Cancel", .Plain)
 	}
@@ -471,7 +546,6 @@ viewAddComputer :: proc(
 }
 
 // Conversations that did not read, and are not in the backup.
-@(private = "file")
 viewKeyBackupSkipped :: proc(ctx: ^ui.Context, column: ^ui.Rect, count: int) {
 	if count > 0 {
 		skipped := fmt.tprintf(

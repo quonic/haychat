@@ -735,9 +735,8 @@ keyBackupTestEditConfig :: proc(dir: string) {
 	assert(os.write_entire_file(path, changed) == nil, "expected the config written")
 }
 
-// What testKeyBackupInstallEveryStep does before each step of an import's writes.
-@(private = "file")
-StepTest :: struct {
+// What keyBackupTestInstall does before each step of an import's writes.
+KeyBackupStepTest :: struct {
 	t:           ^testing.T, // for another client's start, else nil
 	profileDir:  string,
 	snapshots:   string, // where the profile is copied to, one directory per step
@@ -746,7 +745,7 @@ StepTest :: struct {
 	steps:       int,
 }
 @(private = "file", thread_local)
-stepTest: StepTest
+stepTest: KeyBackupStepTest
 
 @(private = "file")
 stepTestHook :: proc(step: FileWriteStep, path: string) -> bool {
@@ -764,6 +763,27 @@ stepTestHook :: proc(step: FileWriteStep, path: string) -> bool {
 		Config_deinit(&loaded)
 	}
 	return stepTest.failFrom >= 0 && index >= stepTest.failFrom
+}
+
+// keyBackupInstall over current's profile in dir, with what test says. Returns how many steps its
+// writes had.
+keyBackupTestInstall :: proc(
+	contents: ^KeyBackupContents,
+	current: Config,
+	dir: string,
+	test: KeyBackupStepTest,
+) -> (
+	steps: int,
+	err: KeyBackupError,
+) {
+	stepTest = test
+	stepTest.profileDir = dir
+	fileWriteTestHook = stepTestHook
+	defer fileWriteTestHook = nil
+	next: Config
+	next, err = keyBackupInstall(contents, current, dir, true)
+	Config_deinit(&next)
+	return stepTest.steps, err
 }
 
 // Whose profile dir is after the next start: true for the backup's account with its contact and
@@ -853,35 +873,19 @@ keyBackupTestEveryStep :: proc(t: ^testing.T, locked: bit_set[EveryStepLocked;u8
 	aliceLocked := contents.lockedKey
 	defer fileWriteTestHook = nil
 
-	import_ :: proc(
-		contents: ^KeyBackupContents,
-		bob: Config,
-		dir: string,
-		test: StepTest,
-	) -> KeyBackupError {
-		stepTest = test
-		stepTest.profileDir = dir
-		fileWriteTestHook = stepTestHook
-		defer fileWriteTestHook = nil
-		next, err := keyBackupInstall(contents, bob, dir, true)
-		Config_deinit(&next)
-		return err
-	}
-
 	crashDir := keyBackupTestJoin(root, "crash")
 	crashBob := bobProfile(crashDir, locked)
 	defer Config_deinit(&crashBob)
 	crashPin, _ := keyBackupTestStoredPin(t, crashDir, crashBob.servers[0])
 	snapshots := keyBackupTestJoin(root, "snapshots")
 	assert(os.make_directory(snapshots) == nil, "expected a directory")
-	err := import_(
+	steps, err := keyBackupTestInstall(
 		&contents,
 		crashBob,
 		crashDir,
 		{snapshots = snapshots, otherClient = -1, failFrom = -1},
 	)
 	testing.expect_value(t, err, KeyBackupError.None)
-	steps := stepTest.steps
 	testing.expect(t, steps > 10, "expected the steps of a store, the config and the renames")
 	committedAt := -1
 	for step in 0 ..< steps {
@@ -900,7 +904,7 @@ keyBackupTestEveryStep :: proc(t: ^testing.T, locked: bit_set[EveryStepLocked;u8
 		bob := bobProfile(dir, locked)
 		defer Config_deinit(&bob)
 		bobPin, _ := keyBackupTestStoredPin(t, dir, bob.servers[0])
-		err = import_(&contents, bob, dir, {otherClient = -1, failFrom = step})
+		_, err = keyBackupTestInstall(&contents, bob, dir, {otherClient = -1, failFrom = step})
 		what := fmt.tprintf("failure from step %d", step)
 		restored := testProfileIsRestored(t, dir, alice, aliceLocked, bob, alicePin, bobPin, what)
 		// What the import said is what the next start finds.
@@ -913,7 +917,8 @@ keyBackupTestEveryStep :: proc(t: ^testing.T, locked: bit_set[EveryStepLocked;u8
 		bob := bobProfile(dir, locked)
 		defer Config_deinit(&bob)
 		bobPin, _ := keyBackupTestStoredPin(t, dir, bob.servers[0])
-		err = import_(&contents, bob, dir, {t = t, otherClient = step, failFrom = -1})
+		test := KeyBackupStepTest{t = t, otherClient = step, failFrom = -1}
+		_, err = keyBackupTestInstall(&contents, bob, dir, test)
 		testing.expect_value(t, err, KeyBackupError.None)
 		what := fmt.tprintf("another client at step %d", step)
 		// Right away, not only after the next start.
@@ -1337,20 +1342,6 @@ testKeyBackupInstallAndTheMessageCache :: proc(t: ^testing.T) {
 		testing.expectf(t, string(storageKey) == "Bob", "%s: expected the storage key kept", what)
 		return restored
 	}
-	install :: proc(
-		contents: ^KeyBackupContents,
-		current: Config,
-		dir: string,
-		test: StepTest,
-	) -> KeyBackupError {
-		stepTest = test
-		stepTest.profileDir = dir
-		fileWriteTestHook = stepTestHook
-		defer fileWriteTestHook = nil
-		next, err := keyBackupInstall(contents, current, dir, true)
-		Config_deinit(&next)
-		return err
-	}
 
 	// A crash before each step.
 	dir := keyBackupTestJoin(root, "crash")
@@ -1359,14 +1350,13 @@ testKeyBackupInstallAndTheMessageCache :: proc(t: ^testing.T) {
 	keyBackupTestAddCache(dir, bob, "Bob")
 	snapshots := keyBackupTestJoin(root, "snapshots")
 	assert(os.make_directory(snapshots) == nil, "expected a directory")
-	err := install(
+	steps, err := keyBackupTestInstall(
 		&contents,
 		bob,
 		dir,
 		{snapshots = snapshots, otherClient = -1, failFrom = -1},
 	)
 	testing.expect_value(t, err, KeyBackupError.None)
-	steps := stepTest.steps
 	committedAt := -1
 	for step in 0 ..< steps {
 		what := fmt.tprintf("crash before step %d", step)
@@ -1383,7 +1373,8 @@ testKeyBackupInstallAndTheMessageCache :: proc(t: ^testing.T) {
 		other := keyBackupTestProfile(failedDir, "Bob", "home server")
 		defer Config_deinit(&other)
 		keyBackupTestAddCache(failedDir, other, "Bob")
-		err = install(&contents, other, failedDir, {otherClient = -1, failFrom = step})
+		test := KeyBackupStepTest{otherClient = -1, failFrom = step}
+		_, err = keyBackupTestInstall(&contents, other, failedDir, test)
 		what := fmt.tprintf("failure from step %d", step)
 		restored := expectOneAccount(t, failedDir, alice, what)
 		testing.expectf(t, restored == (err == .None), "%s: %v", what, err)
@@ -1391,7 +1382,8 @@ testKeyBackupInstallAndTheMessageCache :: proc(t: ^testing.T) {
 
 	// Alice's own backup over Alice's profile.
 	keyBackupTestAddCache(aliceDir, alice, "Alice")
-	err = install(&contents, alice, aliceDir, {otherClient = -1, failFrom = -1})
+	always := KeyBackupStepTest{otherClient = -1, failFrom = -1}
+	_, err = keyBackupTestInstall(&contents, alice, aliceDir, always)
 	testing.expect_value(t, err, KeyBackupError.None)
 	loaded := keyBackupTestLoadConfig(t, aliceDir)
 	defer Config_deinit(&loaded)

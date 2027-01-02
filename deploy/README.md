@@ -253,6 +253,20 @@ room's type (see [docs/rooms-and-accounts.md](https://git.spyingwind.com/quonic/
 A banned account cannot sign in. While sign-up is open, a banned person can connect again with
 a new identity key as a new account; close sign-up to stop that (below).
 
+### The Only Admin Lost Their Account
+
+If you are the only admin and lost the computer with your account, and have no backup of it:
+
+1. Connect with the client as a new account, under another name for now (say `quonic2`). If sign-up
+   is closed, print an invite code for yourself
+   [as below](#registration-mode-and-invite-codes).
+2. Run `make-admin.sql` for that name, as in step 2 above: `-v owner=quonic2`.
+3. In the client, Server settings → **Admin**, find your old account, press **Has a new account…**
+   and choose the new one. It gets the old one's name, roles and rooms, and the old one is locked out.
+
+`HAYCHAT_ADMIN_PUBLIC_KEY` does not do this: it lets a key sign up in every mode, but gives the admin
+role only with an account that has no key yet.
+
 ### Registration Mode and Invite Codes
 
 A new or upgraded server is **Open**: anyone who connects gets an account. An admin changes the

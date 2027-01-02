@@ -409,6 +409,9 @@ Use HayChat as you would use any chat app, and keep an eye on these:
   it, and to delete everything. Tell us if a name or a message is missing there. If you try to delete, do
   it on a computer whose HayChat you can spare, and look whether anything of yours is gone that is not
   HayChat's.
+- **A new account:** with a test account, follow [Making a new account](user-guide.md#making-a-new-account),
+  with the backup first. Was it clear what you lose and what to do afterwards? Are your servers and your
+  settings still there? Tell us about every trace of the old account that you find in the new one.
 - **Key backup:** make one in Settings → **Keys**, try a wrong passphrase, and look whether you
   would find the file and the passphrase again in a month.
 - **Your account's passphrase:** set one in Settings → **Devices** → **Protect this account…**, and

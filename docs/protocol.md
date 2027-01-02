@@ -309,6 +309,7 @@ version below therefore needs clients and servers rebuilt together.
 | 59 | [Messages between an account's own computers](#messages-between-an-accounts-own-computers-protocol-59) (#86): `ClientOwnDeviceMessage`, `ServerOwnDeviceMessageResult`, `ClientFetchOwnDeviceMessages`, `ServerOwnDeviceMessages` and `ClientConfirmOwnDeviceMessages` (278 to 282), and the envelope kind `OwnDevice` (5) in version 3. An account with one computer never sends or gets any of them. Schema migration 38 |
 | 60 | [A computer that was lost](#a-computer-that-was-lost-protocol-60) (#86): the user's signed word that a removed computer was lost or stolen goes to the account's other computers (item kind 7), and `ClientRemoveAddedByLost` (283) and `ServerRemoveAddedByLostResult` (284) let a member who is not a manager take somebody out of an encrypted room whom that computer had let in. No schema migration |
 | 61 | [The sound of a shared screen](#the-sound-of-a-shared-screen-protocol-61) (#226): `VideoStreamKind.ScreenSound` (2) and `VideoCodec.Opus` (2), and `screenSoundEnabled` and `screenSoundMaxKbps` in `VideoSettings`, with schema migration 39 (the same two in `server_settings`). No new message. HayChat clients change these settings and can send and play such sound, but nothing in the interface asks for it yet |
+| 62 | [A new account in the place of an old one](#a-new-account-in-the-place-of-an-old-one-protocol-62) (#467): `ClientAdminListNewAccounts` (285) and `ServerAdminNewAccounts` (286) say when the newest accounts were made, `ClientAdminReplaceAccount` (287) asks what would change or does it, and `ServerAdminReplacedAccount` (288) answers; `AdminAction.ReplaceAccount` 16 and `ModerationAction.ReplaceAccount` 16, and `newUserId`, `newUserName` and `roomsAdded` in `ModerationLogEntry`. Schema migration 40 |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -1199,15 +1200,17 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   drops it. A negative cursor or ID is refused with "Invalid admin request".
   `ModerationLogEntry{id, action, createdAt, actorUserId, actorName, targetUserId, targetName,
   roleId, roleName, newName, nameLocked, reason, permissionsBefore, permissionsAfter, rolesAdded,
-  rolesRemoved, placeBefore, placeAfter, roomsFailed}`: `actorUserId` is 0 for an operator's SQL
+  rolesRemoved, placeBefore, placeAfter, roomsFailed, newUserId, newUserName, roomsAdded}`:
+  `actorUserId` is 0 for an operator's SQL
   helper and for the admin role claimed with `HAYCHAT_ADMIN_PUBLIC_KEY` (GrantAdmin, with that as
   its reason), `roomsFailed` holds the names of the encrypted rooms that a ban could not change and
   that still listed the account, and a field that the action has no use for is empty.
   `ModerationAction` is pinned: GrantAdmin 1,
   RevokeAdmin 2, Rename 3, Kick 4, Ban 5, Unban 6, Restrict 7, Unrestrict 8, CreateRole 9, EditRole
-  10, DeleteRole 11, MoveRole 12, SetRoles 13, InviteRoles 14, StopVideo 15; a client shows a newer
-  value neutrally. StopVideo (protocol 58) has the target and the reason, as Kick does. InviteRoles
-  (protocol 51) is written when a new account gets roles from its invite code, at the sign-up or,
+  10, DeleteRole 11, MoveRole 12, SetRoles 13, InviteRoles 14, StopVideo 15, ReplaceAccount 16; a
+  client shows a newer value neutrally. ReplaceAccount is described
+  [below](#a-new-account-in-the-place-of-an-old-one-protocol-62).
+  StopVideo (protocol 58) has the target and the reason, as Kick does. InviteRoles (protocol 51) is written when a new account gets roles from its invite code, at the sign-up or,
   with approval, when the approved account is made: the account is the target, whoever made the code
   the actor (0 for a code made in SQL), with `rolesAdded` and the permissions before and after. The
   entry names neither the code nor who approved the request.
@@ -1223,6 +1226,49 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   then tells the user that some are missing. The banned account itself learns the reason only.
 - Wire values: `ClientAdminMoveRole` 250, `ClientAdminListModerationLog` 251,
   `ServerAdminModerationLog` 252, `ClientAdminListBans` 253, `ServerAdminBans` 254.
+
+### A new account in the place of an old one (protocol 62)
+
+For somebody who lost their account, made a new one and told an admin so (#467). The rules are in
+[rooms-and-accounts.md](rooms-and-accounts.md#a-new-account-for-an-old-one). Only admins may send
+either request ("Admin permission required").
+
+- **The newest accounts.** `ClientAdminListNewAccounts{}` (285) is answered by
+  `ServerAdminNewAccounts{accounts}` (286): `AdminNewAccount{userId, createdAt}`, newest first, at
+  most 200 (`common.ADMIN_NEW_ACCOUNTS_MAX`). Accounts from before migration 40 have no time and are
+  not in it. `UserSummary` does not say when an account was made, since everybody gets that.
+- **The question and the change** are one message, `ClientAdminReplaceAccount{oldUserId, newUserId,
+  confirmed}` (287). With `confirmed` false the server does everything in a transaction and takes it
+  back, so its answer is what the change would say; nobody else hears of it. With `confirmed` true it
+  goes by what is true at that moment, whatever an earlier question said. Both count as one of the
+  kicks, bans and video stops of a minute.
+- **The answer** to both is `ServerAdminReplacedAccount` (288), and never `ServerAdminActionResult`:
+  `{oldUserId, newUserId, confirmed, name, oldName, roleIds, becomesAdmin, isRestricted,
+  restrictedChanged, roomsAdded, wasBanned, inviteCodes, encryptedRooms, failedRoomIds}`. `name` is what the new account is
+  called from then on, `oldName` the old one; `roleIds` are the roles that the new account did not
+  have, without `admin`, which is `becomesAdmin`; `roomsAdded` counts rooms that are not encrypted.
+  `encryptedRooms` are those of the old account in which the new one is not:
+  `AdminReplacedAccountRoom{roomId, name, managerIds, membersCanAdd, youCanAdd}` names who can add it
+  there with `ClientAddRoomMember`, which for an encrypted room carries a signed entry of the member
+  log. With `wasBanned` the old account was banned before and left its encrypted rooms then, which are
+  not among them. `failedRoomIds` is as for a ban. `inviteCodes` counts the codes of the old account
+  that still work; they stay as they are.
+- **Refusals** (`ServerProtocolError`), after which nothing has changed: "Unknown user", "This is one
+  account. Choose the new account of the same person.", "This is the account you are using right
+  now. Sign in with your new account and do it there, or ask another admin.", "The new account is
+  banned. Unban it first.", "That name is already in use on this server" when no free name is left for
+  the old account, and "This account has a new one already: bob. Choose that one's row instead." for
+  a banned account that the moderation log has a ReplaceAccount entry about since its ban (without the
+  name when that account is gone).
+  `newUserId` may be the sender's own account.
+- **What the others get** is what they get when somebody changes the accounts in the database: the
+  ban and the new name of the old account, then name, roles, rooms and restriction of the new one.
+  `ServerAuthSuccess` and the other messages do not say that the two belong together, no verification
+  moves from one to the other, and the server sends no message in anybody's name.
+- **Moderation log:** one entry, ReplaceAccount 16. The target is the old account, `newName` its name
+  from then on; `newUserId` and `newUserName` (its name until then) are the new one, and
+  `permissionsBefore`, `permissionsAfter`, `rolesAdded` and `roomsAdded` what that one got. A filter
+  by `targetUserId` finds it for either of the two.
 
 ## Room permissions and role rooms (protocol 24)
 

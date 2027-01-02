@@ -2675,6 +2675,37 @@ DATABASE_SCREEN_SOUND_CHECKS ::
 	"WHERE conrelid = to_regclass('server_settings') AND contype = 'c' " +
 	"AND conname = 'server_settings_video_screen_sound_check'))"
 
+// Migration 40 (a new account in the place of an old one, protocol 62, #467):
+//
+// - users.created_at: when the account was made, so that an admin finds the new account of somebody
+//   who tells them that they just made one. NULL for every account from before, whose day nobody
+//   wrote down.
+// - moderation_log.new_user_id, new_user_name and rooms_added: of a ReplaceAccount entry, the
+//   account that took the target's place, its name until then, and how many rooms it got. The
+//   index serves the log of that account, next to moderation_log_by_target.
+//
+// Never edit it; append a migration instead.
+DATABASE_MIGRATION_40_REPLACED_ACCOUNTS_SQL ::
+	"ALTER TABLE users ADD COLUMN created_at TIMESTAMPTZ NULL; " +
+	"ALTER TABLE users ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP; " +
+	"ALTER TABLE moderation_log ADD COLUMN new_user_id BIGINT NULL, " +
+	"ADD COLUMN new_user_name TEXT NOT NULL DEFAULT '', " +
+	"ADD COLUMN rooms_added INTEGER NOT NULL DEFAULT 0; " +
+	"CREATE INDEX moderation_log_by_new_user ON moderation_log (new_user_id, id) " +
+	"WHERE new_user_id IS NOT NULL;"
+
+// What migration 40 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_REPLACED_ACCOUNTS_CHECKS ::
+	"('users created_at', EXISTS (SELECT 1 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'users' " +
+	"AND column_name = 'created_at' AND is_nullable = 'YES' " +
+	"AND column_default = 'CURRENT_TIMESTAMP')), " +
+	"('moderation_log new account', (SELECT count(*) = 3 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'moderation_log' " +
+	"AND column_name IN ('new_user_id', 'new_user_name', 'rooms_added'))), " +
+	"('moderation_log new account index', " +
+	"to_regclass('moderation_log_by_new_user') IS NOT NULL)"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -2906,6 +2937,12 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		sql = DATABASE_MIGRATION_39_SCREEN_SOUND_SQL,
 		checks = DATABASE_SCREEN_SOUND_CHECKS,
 	},
+	{
+		version = 40,
+		name = "replaced accounts",
+		sql = DATABASE_MIGRATION_40_REPLACED_ACCOUNTS_SQL,
+		checks = DATABASE_REPLACED_ACCOUNTS_CHECKS,
+	},
 }
 
 DATABASE_SCHEMA_VALIDATION_PREFIX :: "WITH checks(name, valid) AS (VALUES "
@@ -3082,6 +3119,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_OWN_DEVICE_MESSAGES_CHECKS +
 	", " +
 	DATABASE_SCREEN_SOUND_CHECKS +
+	", " +
+	DATABASE_REPLACED_ACCOUNTS_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's

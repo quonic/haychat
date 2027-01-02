@@ -482,6 +482,49 @@ passphrase: an account that has none yet gets the one its first backup is made w
   be deleted by hand while no client runs. A copy of your own under any other name, such as
   `keys.old` or `keys.import-from-laptop`, is never touched.
 
+## A New Account
+
+**Settings → Devices → Make a new account…** (#468, `client/new_account.odin`;
+[user guide](user-guide.md#making-a-new-account)) is a restore of an account that nobody has used yet.
+It takes the steps of [a restored key backup](#key-backups) in the same order, with the same names,
+so a crash, a full disk or a second client has the same outcome: the profile has the old account or
+the new one, and nothing between. The new account has no key stores, no `account.dat` and no
+messages, so none of the old account's are left. The backup that the page offers always has the
+messages that this computer keeps, and the page says how many conversations could not be read.
+
+| Of the old account's profile | In the new one |
+| --- | --- |
+| `voice_*`, `video_*`, `register_url_handler`, `remove_photo_details`, `picture_auto_load`, `picture_play_animations` | Stay: they are about this computer |
+| `servers[]`: `name`, `short_name`, `host`, `port` and the two `pinned_server_*` | Stay, so another server cannot pose as one of them |
+| `servers[].user_voice[]`, `servers[].video_screen_restore_token` | Stay, as after a restore, for a server that is pinned: how loud somebody is here, and what the desktop lets HayChat share |
+| `private_key`, `public_key`, the `encryption_*` keys, `device_lists[]`, `own_devices[]` | New ones. This is the only computer in the lists |
+| `display_name`, `servers[].display_name` | Another name. The old account keeps its own on each server, which lets nobody else have it. The page suggests the old name and a number, which also goes behind a server's own name |
+| `servers[].id` | A new number, as after a restore |
+| `device_private_key`, `older_encryption_keys[]`, `account_key_successor`, `told_device_names[]`, `lost_devices[]`, `key_backups[]`, `account_key_locked`, `locked_key_devices[]`, `offered_locked_key`, `offered_key_refused_at`, every `passphrase_*` | Gone: they are about the old account and its computers |
+| `servers[].use_invite_code`, `copy_question_after`, `own_devices_awaited`, `picture_rooms[]`, `picture_people[]`, `picture_server_key` | Gone: what the old account was asked, and the rooms and people that it chose |
+| [Entries this version does not know](#entries-this-version-does-not-know) | Gone: they may be about the old account |
+| `account.dat`, `keys/`, `cache/` | Gone, deleted once the new account is on the disk. An `account.dat.kept-` that HayChat [put aside](#accountdat) stays, as after a restore |
+| `storage.key` | Stays. It opens only this computer's message cache |
+| A call, messages that wait to be sent, text in the composer, files that are being sent or fetched | Gone. Every session ends before the new account is on the disk, and the new one starts as after a start of HayChat |
+
+`testEveryEntryOfTheConfigIsDecided` fails for an entry of `config.json` that is in no row of this
+table. HayChat 0.1.0-rc9 can read the profile: nothing in it is new.
+
+- **The old account's list.** If the account has other computers, this one takes itself off their
+  [list](#keys) first, so that it does not stay there as one that is in use. It signs the list with the
+  account's key: the one in `config.json`, or the locked one if the passphrase was just typed for
+  **Back up the old account first…**. That signed list is only in memory. `config.json` gets the list
+  before a server does, so a full disk stops everything while nothing is different yet.
+- **Nobody waits for that.** Every server that is connected has 3 seconds to take the list, which it
+  answers by ending the session. Without an answer, or without the key, the new account is made all the
+  same, and the last page says that this computer has to be removed on the other ones.
+- **A client that ends in between** has the old account and may be off its list. It says at the next
+  start that this computer was removed, and Settings → Devices has the new account there too. While
+  HayChat runs, after a new account that could not be saved, it says that this computer has no new
+  account yet. Nothing in `config.json` keeps that.
+- **The only computer of an account** cannot be taken off its list. Its key is deleted here, so nobody
+  signs in with it from this computer. Whoever else has the key can, until an admin bans the account.
+
 ## Deleting Everything
 
 **Delete everything on this computer** (#86) is offered only on a computer that was removed from its

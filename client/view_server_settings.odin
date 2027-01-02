@@ -27,7 +27,8 @@ import "ui"
 //
 // Roles (protocol 23, roles.odin; ManageRoles): admin-member-roles (the member's Roles… button,
 // server and user ID), admin-member-role-toggle (server, user and role ID),
-// admin-member-roles-close (server, user ID); admin-role-new (server ID), and per role
+// admin-member-roles-close (server, user ID); a new account for an old one (protocol 62): see
+// view_replace_account.odin; admin-role-new (server ID), and per role
 // admin-role-select (its name: picks it for the keyboard), admin-role-up, admin-role-down and
 // admin-role-edit (server, role ID); admin-role-list (server ID) has the keyboard once a role
 // was picked. In the open role form admin-role-name, admin-role-permission (server, role ID,
@@ -594,6 +595,7 @@ viewServerSettings :: proc(
 			view.admin.registration,
 		)
 	}
+	runReplaceAccountAction(state, serverID, adminAction.newAccount)
 	switch adminAction.kind {
 	case .None:
 	case .Unrestrict:
@@ -714,6 +716,7 @@ AdminSectionActionKind :: enum u8 {
 AdminSectionAction :: struct {
 	registration: RegistrationAdminAction,
 	reports:      MessageReportsAction,
+	newAccount:   ReplaceAccountAction,
 	kind:        AdminSectionActionKind,
 	confirmKind: AdminConfirmKind,
 	userID:      int,
@@ -838,6 +841,10 @@ viewAdminSection :: proc(
 		{
 			line := ui.cutTop(column, rowH)
 			dotSize := ui.dp(ctx, 8)
+			if clicked := viewReplaceAccountButton(ctx, &line, member, serverID);
+			   clicked.kind != .None {
+				action = {newAccount = clicked}
+			}
 			dot := ui.Rect{line.x, line.y + (line.h - dotSize) / 2, dotSize, dotSize}
 			dotColor := member.isOnline ? ctx.theme.success : ctx.theme.border
 			ui.fillRoundedRect(ctx, dot, dotSize / 2, dotColor)
@@ -960,6 +967,24 @@ viewAdminSection :: proc(
 					rowTop,
 					column.y,
 					&form.adminConfirm.scrollTo,
+				)
+			}
+		}
+		if member.newAccountOpen {
+			_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+			if clicked := viewReplaceAccountPanel(state, ctx, column, member, serverID);
+			   clicked.kind != .None {
+				action = {newAccount = clicked}
+			}
+			if form.newAccount.scrollTo {
+				adminScrollIntoView(
+					ctx,
+					form.contentH,
+					scrollID,
+					area,
+					rowTop,
+					column.y,
+					&form.newAccount.scrollTo,
 				)
 			}
 		}

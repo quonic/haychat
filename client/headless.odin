@@ -349,6 +349,10 @@ HeadlessEventKind :: enum {
 	// moderation log, and ServerAdminBans.
 	ModerationLog,
 	AdminBans,
+	// Protocol 62 (#467, headless_moderation.odin): ServerAdminNewAccounts and
+	// ServerAdminReplacedAccount.
+	AdminNewAccounts,
+	AdminReplacedAccount,
 	// Protocol 30 (#76, headless_message_edits.odin): an edit, a tombstone and an edit list,
 	// printed after State checked them.
 	MessageEdited,
@@ -379,6 +383,8 @@ HeadlessEventKind :: enum {
 	MessageReportChanged,
 	// Protocol 49 (seal_refused.odin): ServerSealRefused.
 	SealRefused,
+	// #468 (headless_new_account.odin): this profile has a new account, or why not.
+	NewAccount,
 }
 
 HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
@@ -446,6 +452,8 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.PictureShown   = "picture_shown",
 	.ModerationLog = "moderation_log",
 	.AdminBans      = "admin_bans",
+	.AdminNewAccounts = "admin_new_accounts",
+	.AdminReplacedAccount = "admin_replaced_account",
 	.MessageEdited  = "message_edited",
 	.MessageDeleted = "message_deleted",
 	.MessageEdits   = "message_edits",
@@ -467,6 +475,7 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.MessageReportChecked = "message_report_checked",
 	.MessageReportChanged = "message_report_changed",
 	.SealRefused    = "seal_refused",
+	.NewAccount     = "new_account",
 }
 
 headlessEventKindFromName :: proc(name: string) -> (HeadlessEventKind, bool) {
@@ -693,6 +702,8 @@ HEADLESS_ADMIN_ACTION_NAMES := [common.AdminAction]string {
 	.SetVideoSettings = "video-settings",
 	.MoveRole = "role-move",
 	.StopVideo = "stop-video",
+	// Answered by admin_replaced_account, never by admin_result.
+	.ReplaceAccount = "replace-account",
 }
 
 // The words room-create and room-edit take for a room type, and what room_created,
@@ -1471,7 +1482,10 @@ headlessRenderRuntimeEvent :: proc(
 		return headlessRenderRoomPermissionsEvent(event, allocator)
 	case .AttachmentRemoved, .AttachmentUsageReceived, .AttachmentRemovalsReceived:
 		return headlessRenderAttachmentModerationEvent(event, allocator)
-	case .ModerationLogReceived, .AdminBansReceived:
+	case .ModerationLogReceived,
+	     .AdminBansReceived,
+	     .NewAccountsReceived,
+	     .ReplacedAccount:
 		return headlessRenderModerationEvent(event, allocator)
 	case .RoomLogStatusReceived:
 		return headlessRenderRoomLogStatusEvent(event, allocator)
@@ -2259,6 +2273,14 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"ban-members: the bans with their reasons, the highest account ID first; answered by " +
 		"one admin_bans for every 500 of them (hasMore: another one follows)",
 		headlessCommandAdminBans},
+	{"admin-new-accounts", 0, 0, .None, "admin-new-accounts",
+		"admins: when the newest accounts were made, newest first; answered by admin_new_accounts",
+		headlessCommandAdminNewAccounts},
+	{"admin-replace-account", 2, 1, .None,
+		"admin-replace-account OLD_USER_ID NEW_USER_ID [confirm]",
+		"admins: puts somebody's new account in the place of their old one, which is banned; " +
+		"without confirm only says what would change; answered by admin_replaced_account",
+		headlessCommandAdminReplaceAccount},
 	{"moderation-log", 0, 3, .None, "moderation-log [BEFORE_ID] [about=USER_ID] [by=USER_ID]",
 		"admins: a page of the moderation log, newest first (BEFORE_ID: the oldest id held, " +
 		"for the next page), or of what was done to one account or by one; answered by " +
@@ -2350,6 +2372,10 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"key-add-messages", 1, 0, .Required, "key-add-messages PATH PASSPHRASE",
 		"adds the messages of this account's key backup that this profile lacks, and changes " +
 		"nothing else; a key_messages event says when it is done", headlessCommandKeyAddMessages},
+	{"new-account", 0, 0, .Required, "new-account NAME",
+		"gives this profile a new account with the rest of the line as its name, on the same " +
+		"servers; the old one is gone without a backup; asks for no confirmation; a new_account " +
+		"event says when it is done", headlessCommandNewAccount},
 	{"device-list", 0, 1, .None, "device-list [USER_ID]",
 		"the devices of this account, or of another one, that this profile knows",
 		headlessCommandDeviceList},
@@ -3289,6 +3315,7 @@ headlessDrainEvents :: proc(harness: ^HeadlessHarness) {
 	State_messageSyncTick(&harness.state)
 	headlessWriteMessageCacheNotes(harness)
 	headlessPollKeyBackup(harness)
+	headlessPollNewAccount(harness)
 	// #267: lists of reports that waited for a pause.
 	State_messageReportsTick(&harness.state)
 	// #78: chain retries whose back-off passed, and what they changed. #79: forwards, key stores.

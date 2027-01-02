@@ -337,6 +337,9 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			if playWait >= 0 {
 				waitMS = min(waitMS, u64(time.duration_milliseconds(playWait)) + 1)
 			}
+			if State_newAccountIsBusy(&state) {
+				waitMS = min(waitMS, NEW_ACCOUNT_POLL_MS)
+			}
 			if len(state.keySeals) > 0 {
 				waitMS = min(waitMS, KEY_SEAL_POLL_MS)
 			}
@@ -446,6 +449,9 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		}
 		// The account's passphrase (#86): the same.
 		if State_pollAccountPassphrase(&state) {
+			redraw = true
+		}
+		if State_pollNewAccount(&state) {
 			redraw = true
 		}
 		if State_pollDeleteEverything(&state) {

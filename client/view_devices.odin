@@ -11,7 +11,7 @@ import "ui"
 // number, devices-name, devices-name-save, devices-name-cancel, devices-choose with the row's
 // number, devices-choose-confirm, devices-lost, devices-past; the notice's buttons are
 // device-notice with a number (OwnDeviceAnswer). Those of the pages about a removal are in
-// view_removal.odin.
+// view_removal.odin, and those of a new account in view_new_account.odin.
 
 DEVICES_INTRO ::
 	"You can use your account on up to five computers. Each one has keys of its own. The names are " +
@@ -36,6 +36,8 @@ DevicesAction :: enum u8 {
 	Passphrase, // PassphraseListAction
 	Lost,
 	Removed,
+	AskNewAccount,
+	NewAccount, // Back to its page
 }
 
 @(private = "file")
@@ -106,6 +108,18 @@ viewDevices :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		if viewNotMine(state, ctx, &column) {
 			click.action = .Back
 		}
+	case .NewAccount:
+		if viewNewAccount(state, ctx, &column) {
+			click.action = .Back
+		}
+	case .NewAccountBackup:
+		if viewNewAccountBackup(state, ctx, &column, scrollID, area) {
+			click.action = .NewAccount
+		}
+	case .NewAccountDone:
+		if viewNewAccountDone(state, ctx, &column) {
+			click.action = .Back
+		}
 	case .Delete:
 		if viewDeleteEverything(state, ctx, &column) {
 			click.action = .Back
@@ -140,6 +154,10 @@ viewDevices :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		State_devicesShowPage(state, .Lost)
 	case .Removed:
 		State_devicesShowPage(state, .Removed)
+	case .AskNewAccount:
+		State_askNewAccount(state)
+	case .NewAccount:
+		State_devicesShowPage(state, .NewAccount)
 	case .Notice:
 		State_answerDeviceNotice(state, notice, click.answer)
 	case .Passphrase:
@@ -212,6 +230,10 @@ viewDevicesList :: proc(
 		_ = ui.cutTop(column, labelGap * 2)
 	}
 	if isRemoved {
+		_ = ui.cutTop(column, labelGap)
+		if viewNewAccountSection(ctx, column) {
+			click.action = .AskNewAccount
+		}
 		return
 	}
 	_ = ui.cutTop(column, labelGap)
@@ -243,6 +265,11 @@ viewDevicesList :: proc(
 			action = .Passphrase,
 			about  = about,
 		}
+	}
+	// The last thing on the page: nobody needs it every day.
+	_ = ui.cutTop(column, sectionGap)
+	if viewNewAccountSection(ctx, column) {
+		click.action = .AskNewAccount
 	}
 	return
 }
@@ -403,7 +430,9 @@ deviceNoticeButtons :: proc(
 	switch notice.kind {
 	case .None:
 	case .Removed:
-		if notice.canReturn {
+		if notice.needsNew {
+			append(&buttons, DeviceNoticeButton{.NewAccount, "Make a new account…"})
+		} else if notice.canReturn {
 			append(&buttons, DeviceNoticeButton{.AddAgain, "Add this computer again"})
 		}
 		append(&buttons, DeviceNoticeButton{.ReadKept, "Keep my messages and read them…"})

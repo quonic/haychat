@@ -1581,6 +1581,8 @@ databaseExecuteRequest :: proc(
 		return databaseExecuteOwnDevices(conn, r)
 	case common.DatabaseRemoveAddedByLostRequest:
 		return databaseExecuteRemoveAddedByLost(conn, r)
+	case common.DatabaseReplaceAccountRequest:
+		return databaseExecuteReplaceAccount(conn, r)
 	case common.DatabaseUserIdentityRequest:
 		return databaseExecuteUserIdentity(conn, r)
 	case common.DatabaseRoomListRequest:
