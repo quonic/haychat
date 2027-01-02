@@ -972,11 +972,17 @@ VideoRelay__handleSound :: proc(
 		relay.stats.soundCopies += 1
 		return
 	}
+	// Not the payload alone as for a picture: a flood of tiny frames would pass, and each costs
+	// every listener a whole datagram's headers.
 	if !VideoTokenBucket_take(
 		&stream.bucket,
 		now,
 		f64(stream.maxBytesPerSecond),
-		f64(len(fragment.payload)),
+		f64(
+			common.VIDEO_DATAGRAM_OVERHEAD +
+			common.SERVER_VIDEO_FRAGMENT_HEADER_SIZE +
+			len(fragment.payload),
+		),
 	) {
 		VideoRelay__drop(relay, .StreamRateLimited, stream = stream)
 		return

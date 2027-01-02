@@ -38,7 +38,7 @@ import "core:encoding/endian"
 // stream of its own, and its fragments are stricter:
 // - A frame is one Opus packet of 20 ms, at most VIDEO_SOUND_PACKET_MAX_BYTES, or the same sealed,
 //   and always one fragment (index 0 of 1).
-// - layer is 0. KEYFRAME, LAYER_SYNC and DISCARDABLE are refused.
+// - layer is 0, and every flag but SEALED and RESENT is refused, those without a name too.
 // - frameNumber is one more for each frame that is sent, so a silence makes no gap in it. The gap
 //   is in timestamp, which is that of the frame's first sample.
 // - The sender sends each frame twice (S19): the same bytes again, without a mark. The relay
@@ -48,7 +48,8 @@ import "core:encoding/endian"
 // authenticates. The header is in clear to the server (V17), so the relay can select layers and
 // gate on keyframes; in encrypted rooms the frame seal's AAD binds it end to end.
 
-// Flag bits. Readers test single bits and ignore unknown ones; decoders keep the byte as sent.
+// Flag bits. Readers test single bits and ignore unknown ones; decoders keep the byte as sent. Of
+// ScreenSound they refuse unknown ones.
 VIDEO_FRAGMENT_FLAG_KEYFRAME :: u8(1 << 0) // on every fragment of a keyframe
 // A frame that depends only on the base layer, where a viewer may move up a temporal layer.
 VIDEO_FRAGMENT_FLAG_LAYER_SYNC :: u8(1 << 1)
@@ -199,7 +200,7 @@ VideoFragmentDecodeResult :: enum u8 {
 	BadFragmentIndex,
 	UnknownKind, // not a VideoStreamKind
 	UnknownCodec, // a codec that streams of this kind do not have
-	BadSoundHeader, // ScreenSound with a layer, or with a flag that only pictures have
+	BadSoundHeader, // ScreenSound with a layer, or with a flag other than SEALED and RESENT
 }
 
 // The checks every fragment passes, in the order decode reports them after the length.
@@ -244,10 +245,7 @@ videoSoundFragmentCheck :: proc(
 	flags: u8,
 	layer: u8,
 ) -> VideoFragmentDecodeResult {
-	PICTURE_FLAGS ::
-		VIDEO_FRAGMENT_FLAG_KEYFRAME |
-		VIDEO_FRAGMENT_FLAG_LAYER_SYNC |
-		VIDEO_FRAGMENT_FLAG_DISCARDABLE
+	SOUND_FLAGS :: VIDEO_FRAGMENT_FLAG_SEALED | VIDEO_FRAGMENT_FLAG_RESENT
 	longest := VIDEO_SOUND_PACKET_MAX_BYTES
 	if flags & VIDEO_FRAGMENT_FLAG_SEALED != 0 {
 		longest += VIDEO_E2EE_OVERHEAD
@@ -257,7 +255,7 @@ videoSoundFragmentCheck :: proc(
 		return .BadFragmentIndex
 	case payloadLength > longest:
 		return .PayloadTooLarge
-	case layer != 0 || flags & PICTURE_FLAGS != 0:
+	case layer != 0 || flags &~ SOUND_FLAGS != 0:
 		return .BadSoundHeader
 	}
 	return .Ok

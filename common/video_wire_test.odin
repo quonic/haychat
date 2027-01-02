@@ -264,6 +264,10 @@ testVideoSoundFragmentLayoutAndRules :: proc(t: ^testing.T) {
 	expect(with(sound, flags = VIDEO_FRAGMENT_FLAG_KEYFRAME), .BadSoundHeader, "a keyframe")
 	expect(with(sound, flags = VIDEO_FRAGMENT_FLAG_LAYER_SYNC), .BadSoundHeader, "a layer sync")
 	expect(with(sound, flags = VIDEO_FRAGMENT_FLAG_DISCARDABLE), .BadSoundHeader, "a discardable")
+	for flag in ([]u8{0x20, 0x40, 0x80}) {
+		expect(with(sound, flags = flag), .BadSoundHeader, "a flag without a name")
+		expect(with(sound, flags = flag | SEALED), .BadSoundHeader, "one on a sealed packet")
+	}
 	expect(with(sound, layer = makeVideoLayer(1, 0)), .BadSoundHeader, "a temporal layer")
 	expect(with(sound, layer = makeVideoLayer(0, 1)), .BadSoundHeader, "a spatial layer")
 	expect(with(sound, count = 2), .BadFragmentIndex, "the first of two")

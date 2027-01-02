@@ -138,8 +138,8 @@ testVideoRelaySoundForwardsAFrameOnce :: proc(t: ^testing.T) {
 	videoNackTestInit(&setup)
 	defer videoNackTestDeinit(&setup)
 	relay, sink := &setup.relay, &setup.sink
-	// Room for ten frames and not for eleven.
-	soundTestRoute(relay, {{peerId = 2}, {peerId = 3}}, maxBytesPerSecond = 3300)
+	// Room for ten frames of 320 bytes and 49 of headers, and not for eleven.
+	soundTestRoute(relay, {{peerId = 2}, {peerId = 3}}, maxBytesPerSecond = 3700)
 	for frame in u32(0) ..< 10 {
 		soundTestSend(&setup, frame)
 		if frame > 0 { // as the sender does, one frame later
@@ -285,6 +285,115 @@ testVideoRelaySoundHasRoomForRepairs :: proc(t: ^testing.T) {
 	}
 }
 
+// The stream's bucket pays for what goes out to one listener, headers too. What an honest sender
+// sends still fits at every bitrate, sealed or not: 50 frames a second, a whole second of them at
+// once after a pause of one, and then bunches of 10 that come 200 ms late.
+@(test)
+testVideoRelaySoundFitsItsBucket :: proc(t: ^testing.T) {
+	for kbps in ([]int{common.VIDEO_SETTINGS_SOUND_KBPS_MIN, 128, 256}) {
+		for encrypted in ([2]bool{false, true}) {
+			setup: VideoNackTestSetup
+			videoNackTestInit(&setup)
+			defer videoNackTestDeinit(&setup)
+			relay, sink := &setup.relay, &setup.sink
+			rate := kbps * 1000 / 8 * 3 / 2 // as videoStreamMaxBytesPerSecond
+			soundTestRoute(
+				relay,
+				{{peerId = 2}},
+				maxBytesPerSecond = rate,
+				encrypted = encrypted,
+			)
+			spec := VideoRelayTestFrame {
+				kind   = SOUND,
+				length = kbps * 1000 / 8 / common.VIDEO_SOUND_FRAMES_PER_SECOND,
+			}
+			if encrypted {
+				spec.flags = VRT_SEALED
+				spec.first = u8(common.VIDEO_E2EE_VERSION)
+				spec.length += common.VIDEO_E2EE_OVERHEAD
+			}
+			// count frames that were made since the last ones, all at once.
+			bunch :: proc(setup: ^VideoNackTestSetup, spec: ^VideoRelayTestFrame, count: int) {
+				setup.sink.nowNanos += i64(count) * i64(20 * time.Millisecond)
+				for _ in 0 ..< count {
+					videoRelayTestSend1(&setup.relay, &setup.a, spec^)
+					spec.frame += 1
+				}
+			}
+			for _ in 0 ..< 500 {
+				bunch(&setup, &spec, 1)
+			}
+			bunch(&setup, &spec, 50)
+			for _ in 0 ..< 50 {
+				bunch(&setup, &spec, 10)
+			}
+			testing.expectf(
+				t,
+				relay.stats.drops == {} && len(sink.sent) == int(spec.frame),
+				"%d kbps, encrypted %v: %d of %d frames went out, drops %v",
+				kbps,
+				encrypted,
+				len(sink.sent),
+				spec.frame,
+				relay.stats.drops,
+			)
+		}
+	}
+}
+
+// Many tiny frames cost a listener mostly headers. They get through up to the stream's rate, 1.5
+// times the sound, which at 128 kbps is a quarter more than the budget planned with its headers.
+@(test)
+testVideoRelaySoundFloodStaysNearThePlan :: proc(t: ^testing.T) {
+	setup: VideoNackTestSetup
+	videoNackTestInit(&setup)
+	defer videoNackTestDeinit(&setup)
+	relay, sink := &setup.relay, &setup.sink
+	RATE :: 24_000
+	PLANNED :: (128 + common.VIDEO_SOUND_HEADERS_KBPS) * 1000 / 8
+	soundTestRoute(relay, {{peerId = 2}}, maxBytesPerSecond = RATE)
+	sentBytes :: proc(sink: ^VideoRelayTestSink) -> (bytes: int) {
+		for entry in sink.sent {
+			bytes += entry.length
+		}
+		clear(&sink.sent)
+		return bytes
+	}
+	frame := u32(0)
+	for _ in 0 ..< 3000 {
+		soundTestSend(&setup, frame, length = 8)
+		frame += 1
+	}
+	atOnce := sentBytes(sink)
+	testing.expectf(
+		t,
+		atOnce > RATE - 100 && atOnce <= RATE,
+		"expected one second's worth at once, %d bytes, got %d",
+		RATE,
+		atOnce,
+	)
+	// And it goes on: 2500 a second for five seconds.
+	for second in 1 ..= 5 {
+		for _ in 0 ..< 50 {
+			sink.nowNanos += i64(20 * time.Millisecond)
+			for _ in 0 ..< 50 {
+				soundTestSend(&setup, frame, length = 8)
+				frame += 1
+			}
+		}
+		bytes := sentBytes(sink)
+		testing.expectf(
+			t,
+			bytes <= PLANNED * 5 / 4,
+			"second %d: a listener got %d bytes, %d were planned",
+			second,
+			bytes,
+			PLANNED,
+		)
+	}
+	testing.expect(t, relay.stats.drops[.StreamRateLimited] > 0, "expected refused frames")
+}
+
 // A keyframe empties the list of what was sent again to whom. Sound has none, so those who no
 // longer listen are taken out of it with the next route.
 @(test)
@@ -346,9 +455,17 @@ testVideoRelaySoundRefusesPictureHeaders :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(sink.sent), 1)
 	// Every byte of the header changed alone: none of these reaches the listener as sound with a
 	// keyframe, a layer, a second fragment or another codec.
+	// Each has a frame number of its own, or it would end as a copy whatever its header says.
+	FRAME_NUMBER_AT :: 8
+	frameNumber := u32(0)
 	for index in 0 ..< n - 3 {
-		for value in ([]u8{1, 2, 3, 255}) {
+		if index >= FRAME_NUMBER_AT && index < FRAME_NUMBER_AT + 4 {
+			continue // any number is a good one
+		}
+		for value in ([]u8{1, 2, 3, 0x20, 0x40, 0x80, 255}) {
+			frameNumber += 1
 			changed := good
+			changed[FRAME_NUMBER_AT] = u8(frameNumber)
 			changed[index] = value
 			send(&setup, changed[:n])
 		}
@@ -365,6 +482,7 @@ testVideoRelaySoundRefusesPictureHeaders :: proc(t: ^testing.T) {
 			frame,
 		)
 	}
+	testing.expect_value(t, relay.stats.soundCopies, 0)
 	testing.expect(
 		t,
 		relay.stats.drops[.MalformedFragment] > 0 && relay.stats.drops[.UnknownCodec] > 0,

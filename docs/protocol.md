@@ -2786,7 +2786,7 @@ camera and one screen stream.
 
   Flags: `KEYFRAME` 1, `LAYER_SYNC` 2, `DISCARDABLE` 4, `SEALED` 8 (every fragment in an
   encrypted room, never in others), and since protocol 44 `RESENT` 16, set only by the relay on a
-  fragment it repeats for a `VideoNack`; readers ignore unknown bits. `RESENT` is not part of the
+  fragment it repeats for a `VideoNack`; readers ignore unknown bits, except that sound with one does not decode. `RESENT` is not part of the
   frame: the relay clears it on what a sender sends, and a viewer before it opens the frame. `frameNumber` counts one stream
   run's frames from 0 and never wraps; `fragmentCount` is 1..874 (a frame is at most 1 MiB),
   `fragmentIndex` is below it, and every fragment of a frame repeats the header but its index.
@@ -2833,7 +2833,8 @@ camera and one screen stream.
   server"), lower caps reach running senders as a new `ServerVideoBitrate` (and a stream listed
   larger than the new caps is listed again at the clamped size), and lower stream limits refuse
   only new starts. Since protocol 61 there are two more settings, for the sound of a shared screen.
-- **Starting a stream.** `ClientVideoStart` must name a room, a known kind, VP9, 1..8192 pixels
+- **Starting a stream.** `ClientVideoStart` must name a room, a known kind with its codec
+  (VP9 for a picture; [sound](#the-sound-of-a-shared-screen-protocol-61) has other rules), 1..8192 pixels
   each way, 1..240 fps and 1..3 temporal layers (else "Invalid video stream"). The checks, in
   order, each refused with `ServerVideoStartRejected{reason}` to the sender only: the session is
   in that room's voice ("Join this room's voice to share video"); the room allows voice ("Voice is
@@ -2953,7 +2954,7 @@ camera and one screen stream.
   the sender's voice room and an active stream of the sender with its codec; `SEALED` on every
   fragment in an encrypted room, with a first fragment (index 0) starting with the sealed version
   byte, and never in a plaintext room; the stream's byte bucket of 1.5 × the target the sender was
-  last told (payload bytes, one second's burst); then each viewer's keyframe gate and layer
+  last told (payload bytes, for sound the headers too; one second's burst); then each viewer's keyframe gate and layer
   filter, decided once per frame at its first fragment so a frame is forwarded whole or not at
   all (fragments of a frame whose first fragment arrives after a newer frame's go to nobody).
   The server announces the two per-session caps in `ServerAuthSuccess.videoSession`
@@ -3063,7 +3064,8 @@ frames of 20 ms. It belongs to its sender's screen share, and only who asks for 
   and `ClientVideoKeyframeRequest` for it is a protocol error.
 - **What the relay does.** It keeps the last 64 frame numbers of each stream of sound. A frame that it
   has seen goes no further: that is not a drop, `ServerVideoDrops` does not name it, and the stream's
-  byte bucket does not pay for it (the session's two buckets have). One that is new goes to every
+  byte bucket does not pay for it (the session's two buckets have). For a new one that bucket pays
+  what goes out to one viewer, the payload and 49 bytes of headers. One that is new goes to every
   viewer at Full, also when a newer one went before it, and into the cache for repairs. A frame counts
   as lost when its number leaves those 64 without having come. A `VideoNack` gets any frame that the
   cache has.
