@@ -91,6 +91,8 @@ AdminUserControls :: struct {
 	restriction:  AdminControl,
 	// Protocol 23, and 47 for ManageRoles: "Roles…".
 	roles:        AdminControl,
+	// Protocol 62 (replace_account.odin): "Has a new account…", for admins.
+	newAccount:   AdminControl,
 }
 
 ADMIN_REASON_SELF_REVOKE :: "You cannot remove your own admin role."
@@ -158,11 +160,15 @@ adminUserControls :: proc(
 	controls.roles = AdminActor_control(actor, "Roles…", .ManageRoles, ADMIN_REASON_SELF_ROLES)
 	controls.role = {label = controls.grant ? "Make admin" : "Remove admin", hidden = true}
 	controls.restriction = {label = "Lift restriction", hidden = true}
+	controls.newAccount = {label = "Has a new account…", hidden = true}
 	if !actor.isAdmin {
 		return
 	}
 
 	// An admin: everything but what the guards between admins and for oneself refuse.
+	if !controls.isSelf {
+		controls.newAccount = {label = "Has a new account…", enabled = true}
+	}
 	if user.isRestricted {
 		controls.restriction = {label = "Lift restriction", enabled = true}
 	}
@@ -429,6 +435,9 @@ AdminMemberRow :: struct {
 	roleRows:       []AdminMemberRoleRow,
 	// Protocol 47: when a banned account was banned, by whom and why (moderation.odin), or "".
 	banNote:        string,
+	// Protocol 62: the panel that is open under this row.
+	newAccountOpen: bool,
+	newAccountView: ReplaceAccountView,
 }
 
 ADMIN_ROLES_NONE_REASON :: "Create a role under Roles first."
@@ -593,6 +602,12 @@ buildAdminSectionView :: proc(
 				row.rolesOpen = true
 				row.roleRows = buildAdminMemberRoleRows(state, serverID, user.id, allocator)
 			}
+			row.newAccountView, row.newAccountOpen = buildReplaceAccountView(
+				state,
+				serverID,
+				user.id,
+				allocator,
+			)
 			if user.isBanned {
 				row.banNote = adminBanNote(state, serverID, user.id, allocator)
 			}
@@ -667,7 +682,8 @@ buildAdminSectionView :: proc(
 	}
 
 	request := &state.adminRequest
-	if request.serverID == serverID {
+	// What became of the open panel's request is shown there.
+	if request.serverID == serverID && !State_replaceAccountShowsRequest(state) {
 		view.statusUserID = request.userID
 		#partial switch request.action {
 		case .SaveRole, .DeleteRole, .MoveRole:

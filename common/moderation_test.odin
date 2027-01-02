@@ -27,6 +27,7 @@ testModerationActionsArePinned :: proc(t: ^testing.T) {
 		.SetRoles    = 13,
 		.InviteRoles = 14,
 		.StopVideo   = 15,
+		.ReplaceAccount = 16,
 	}
 	for value, action in pinned {
 		assert(

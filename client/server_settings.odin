@@ -61,6 +61,9 @@ ServerSettingsForm :: struct {
 	// Where the picked role was last drawn: the view follows it when the keyboard moves it.
 	selectedRoleIndex: int,
 	memberRolesUserID: int,
+	// Protocol 62 (replace_account.odin): the panel that puts somebody's new account in the place
+	// of an old one.
+	newAccount:       ReplaceAccountForm,
 	// Protocol 35 (#196, room_log_repair.odin): the damaged room whose Truncate log to version
 	// N… confirmation is open (0 for none), and N.
 	roomLogConfirmRoomID:  int,
@@ -84,6 +87,7 @@ ServerSettingsForm_deinit :: proc(form: ^ServerSettingsForm) {
 	AdminMemberFilter_deinit(&form.memberFilter)
 	delete(form.moderationSearch)
 	RoleEditorForm_deinit(&form.roleEditor)
+	ReplaceAccountForm_deinit(&form.newAccount)
 	form^ = {}
 }
 
@@ -149,6 +153,7 @@ State_openServerSettings :: proc(state: ^State, serverID: int) -> bool {
 	clear(&state.serverSettings.moderationSearch)
 	State_closeRoleEditor(state)
 	State_closeMemberRoles(state)
+	State_closeReplaceAccount(state)
 	form.selectedRoleID = 0
 	State_clearAdminRequestStatus(state)
 	// How much Remove server would delete with it (#85).
@@ -190,6 +195,7 @@ State_closeServerSettings :: proc(state: ^State) {
 	clear(&state.serverSettings.moderationSearch)
 	State_closeRoleEditor(state)
 	State_closeMemberRoles(state)
+	State_closeReplaceAccount(state)
 	State_registrationSettingsClosed(state)
 }
 

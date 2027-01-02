@@ -349,6 +349,10 @@ HeadlessEventKind :: enum {
 	// moderation log, and ServerAdminBans.
 	ModerationLog,
 	AdminBans,
+	// Protocol 62 (#467, headless_moderation.odin): ServerAdminNewAccounts and
+	// ServerAdminReplacedAccount.
+	AdminNewAccounts,
+	AdminReplacedAccount,
 	// Protocol 30 (#76, headless_message_edits.odin): an edit, a tombstone and an edit list,
 	// printed after State checked them.
 	MessageEdited,
@@ -448,6 +452,8 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.PictureShown   = "picture_shown",
 	.ModerationLog = "moderation_log",
 	.AdminBans      = "admin_bans",
+	.AdminNewAccounts = "admin_new_accounts",
+	.AdminReplacedAccount = "admin_replaced_account",
 	.MessageEdited  = "message_edited",
 	.MessageDeleted = "message_deleted",
 	.MessageEdits   = "message_edits",
@@ -696,6 +702,8 @@ HEADLESS_ADMIN_ACTION_NAMES := [common.AdminAction]string {
 	.SetVideoSettings = "video-settings",
 	.MoveRole = "role-move",
 	.StopVideo = "stop-video",
+	// Answered by admin_replaced_account, never by admin_result.
+	.ReplaceAccount = "replace-account",
 }
 
 // The words room-create and room-edit take for a room type, and what room_created,
@@ -1474,7 +1482,10 @@ headlessRenderRuntimeEvent :: proc(
 		return headlessRenderRoomPermissionsEvent(event, allocator)
 	case .AttachmentRemoved, .AttachmentUsageReceived, .AttachmentRemovalsReceived:
 		return headlessRenderAttachmentModerationEvent(event, allocator)
-	case .ModerationLogReceived, .AdminBansReceived:
+	case .ModerationLogReceived,
+	     .AdminBansReceived,
+	     .NewAccountsReceived,
+	     .ReplacedAccount:
 		return headlessRenderModerationEvent(event, allocator)
 	case .RoomLogStatusReceived:
 		return headlessRenderRoomLogStatusEvent(event, allocator)
@@ -2262,6 +2273,14 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"ban-members: the bans with their reasons, the highest account ID first; answered by " +
 		"one admin_bans for every 500 of them (hasMore: another one follows)",
 		headlessCommandAdminBans},
+	{"admin-new-accounts", 0, 0, .None, "admin-new-accounts",
+		"admins: when the newest accounts were made, newest first; answered by admin_new_accounts",
+		headlessCommandAdminNewAccounts},
+	{"admin-replace-account", 2, 1, .None,
+		"admin-replace-account OLD_USER_ID NEW_USER_ID [confirm]",
+		"admins: puts somebody's new account in the place of their old one, which is banned; " +
+		"without confirm only says what would change; answered by admin_replaced_account",
+		headlessCommandAdminReplaceAccount},
 	{"moderation-log", 0, 3, .None, "moderation-log [BEFORE_ID] [about=USER_ID] [by=USER_ID]",
 		"admins: a page of the moderation log, newest first (BEFORE_ID: the oldest id held, " +
 		"for the next page), or of what was done to one account or by one; answered by " +

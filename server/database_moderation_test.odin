@@ -30,6 +30,7 @@ testModerationActionLiteralsMatchTheEnum :: proc(t: ^testing.T) {
 		.SetRoles    = DATABASE_MODERATION_SET_ROLES_SQL,
 		.InviteRoles = DATABASE_MODERATION_INVITE_ROLES_SQL,
 		.StopVideo   = DATABASE_MODERATION_STOP_VIDEO_SQL,
+		.ReplaceAccount = DATABASE_MODERATION_REPLACE_ACCOUNT_SQL,
 	}
 	for literal, action in literals {
 		assert(

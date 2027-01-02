@@ -270,6 +270,7 @@ OwnDeviceNotice :: struct {
 	offered: LockedAccountKey,
 	stays:  bool, // Protect: it cannot be put off
 	canReturn: bool, // Removed: it has the account key, and can add itself (State_canReturnWithKey)
+	needsNew: bool, // Removed: for a new account, which is missing (State_newAccountIsMissing)
 	title:  string,
 	text:   string,
 }
@@ -314,12 +315,13 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 			return
 		}
 		notice.kind = .Removed
-		notice.canReturn = State_canReturnWithKey(state)
 		if State_newAccountIsMissing(state) {
+			notice.needsNew = true
 			notice.title = NEW_ACCOUNT_MISSING_TITLE
 			notice.text = NEW_ACCOUNT_MISSING_TEXT
 			return
 		}
+		notice.canReturn = State_canReturnWithKey(state)
 		if notice.canReturn {
 			notice.text =
 				"It can no longer sign in. Did you not remove it yourself? Then somebody else can " +
@@ -534,6 +536,7 @@ OwnDeviceAnswer :: enum u8 {
 	ShowLost,
 	DeleteAll, // Delete everything on this computer
 	ReadKept, // Keep the messages and read them
+	NewAccount,
 }
 
 // Does what a button of the notice says.
@@ -603,6 +606,10 @@ State_answerDeviceNotice :: proc(
 		State_askPassphrase(state, .Try)
 	case .Choose:
 		State_openDevices(state)
+	case .NewAccount:
+		State_openDevices(state)
+		State_askNewAccount(state)
+		return
 	case .ShowDevices, .OtherIsGone:
 		if notice.kind == .BecameDevice && !State_nameDevice(state, own, "") {
 			change = .NotSaved

@@ -162,6 +162,7 @@ DATABASE_MIGRATION_SQL_SHA256 := [?]string {
 	"69b0054ceac0f2db5b5b64fce0722506b85d9705f89b217e9f7c500baa83a6db",
 	"a1711e13d8194d7468dfc8b9e370edec2bf6e6bf5a22af1b06f1a8050e81fadc",
 	"1e41ffd9347207490d940ca7eacc4668512864ff9c682bfdedf296e0f54605c7",
+	"4882a59e469593ac9d7d6343862cdcd9c3e4ac4e62d4d757ec943abffb461c6f",
 }
 
 @(test)
@@ -3467,4 +3468,61 @@ testAttachmentScaleMigrationUpgradesAFilledDatabaseAgainstPostgreSQL :: proc(t: 
 			fmt.tprintf("expected the entry of 400 days ago deleted once, got %v", pruned.deleted),
 		)
 	}
+}
+
+// The position of the replaced accounts migration in DATABASE_MIGRATIONS, and the version its test
+// upgrades to.
+@(private = "file")
+REPLACED_ACCOUNTS_VERSION :: 40
+
+// The replaced accounts migration (#467) upgrades a database with accounts and a log: nobody knows
+// when the accounts there were made, and the old entries are about one account as before. An
+// account made from then on has its time.
+@(test)
+testReplacedAccountsMigrationUpgradesAFilledDatabaseAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, _ := databaseMigrationTestOpen(t, "replaced_accounts_before")
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:REPLACED_ACCOUNTS_VERSION - 1])
+	databaseDefaultRoomTestExec(
+		conn,
+		"fill the version before",
+		DATABASE_MIGRATION_TEST_SIGNED_ROWS_SQL +
+		"; INSERT INTO moderation_log (action, actor_user_id, actor_name, target_user_id, " +
+		"target_name, reason) VALUES (5, 1, 'alice', 2, 'bob', 'spam')",
+	)
+	LOG_SQL ::
+		"SELECT string_agg((to_jsonb(l) - '{new_user_id,new_user_name,rooms_added}'::text[])" +
+		"::text, ',' ORDER BY id) FROM moderation_log l"
+	kept := databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL)
+	log := databaseMigrationTestValue(conn, LOG_SQL)
+
+	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:REPLACED_ACCOUNTS_VERSION])
+	assert(
+		outcome ==
+		DatabaseMigrationOutcome {
+				previousVersion = REPLACED_ACCOUNTS_VERSION - 1,
+				version = REPLACED_ACCOUNTS_VERSION,
+			},
+		fmt.tprintf("expected only the replaced accounts migration to run, got %v", outcome),
+	)
+	databaseMigrationTestValidationPassesFor(conn, DATABASE_MIGRATIONS[:REPLACED_ACCOUNTS_VERSION])
+	assert(
+		databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL) == kept &&
+		databaseMigrationTestValue(conn, LOG_SQL) == log,
+		"expected every account, message and entry intact",
+	)
+	old := databaseMigrationTestValue(
+		conn,
+		"SELECT (SELECT count(created_at) FROM users) || '|' || (SELECT concat_ws(',', " +
+		"COALESCE(new_user_id::text, 'none'), new_user_name, rooms_added) FROM moderation_log)",
+	)
+	assert(old == "0|none,,0", fmt.tprintf("expected nothing made up, got %q", old))
+	made := databaseMigrationTestValue(
+		conn,
+		"INSERT INTO users (nickname) VALUES ('carol') " +
+		"RETURNING (created_at = CURRENT_TIMESTAMP)::text",
+	)
+	assert(made == "true", fmt.tprintf("expected a new account's time, got %q", made))
 }

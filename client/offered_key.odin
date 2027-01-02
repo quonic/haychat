@@ -53,7 +53,8 @@ NOT_MINE_STEPS := [?]string {
 	"or see that it is you. Do not only write: somebody else can write in your name. If you are on " +
 	"several servers, talk to the admin of each.",
 	"3.  Make a new account, and use only that one from now on.",
-	"4.  The admin bans the old account, and gives the new one its roles and rooms.",
+	"4.  Tell the admin the name of the new account: with \"Has a new account…\" they ban the old one " +
+	"and give the new one its roles and rooms.",
 	"5.  Tell your friends, by voice or camera too.",
 }
 

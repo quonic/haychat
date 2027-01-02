@@ -430,7 +430,9 @@ deviceNoticeButtons :: proc(
 	switch notice.kind {
 	case .None:
 	case .Removed:
-		if notice.canReturn {
+		if notice.needsNew {
+			append(&buttons, DeviceNoticeButton{.NewAccount, "Make a new account…"})
+		} else if notice.canReturn {
 			append(&buttons, DeviceNoticeButton{.AddAgain, "Add this computer again"})
 		}
 		append(&buttons, DeviceNoticeButton{.ReadKept, "Keep my messages and read them…"})

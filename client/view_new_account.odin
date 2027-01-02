@@ -56,9 +56,11 @@ NEW_ACCOUNT_CALL_TEXT ::
 	"Now call the person who runs your server (an admin), so that they hear or see that it is you, " +
 	"and can give this account the roles and rooms of the old one."
 NEW_ACCOUNT_TELL_NAME_TEXT :: "Tell them the name of your new account: %s."
-NEW_ACCOUNT_BAN_TEXT ::
-	"If somebody else can use the old account, ask the admin to ban it, and tell your friends, by " +
-	"voice or camera too."
+// Not that the admin should ban it: with "Has a new account…" they do that too, and an account that
+// was banned before has lost its encrypted rooms (#467).
+NEW_ACCOUNT_STRANGER_TEXT ::
+	"If somebody else can use the old account, tell the admin that as well, and tell your friends, " +
+	"by voice or camera too."
 NEW_ACCOUNT_STILL_LISTED_TEXT ::
 	"Your other computers still have this one on their list. Remove it there, under Settings → " +
 	"Devices."
@@ -69,8 +71,8 @@ NEW_ACCOUNT_OLD_FILE_TEXT ::
 // The notice while there is none (State_newAccountIsMissing).
 NEW_ACCOUNT_MISSING_TITLE :: "This computer has no new account yet."
 NEW_ACCOUNT_MISSING_TEXT ::
-	"It has left your old account, and cannot sign in. Go to Settings → Devices → Make a new " +
-	"account… and try again. The messages that are on it stay here until then."
+	"It has left your old account, and cannot sign in. Try again to make the new one. The messages " +
+	"that are on it stay here until then."
 
 // The part of the list. Returns whether the button was clicked.
 viewNewAccountSection :: proc(ctx: ^ui.Context, column: ^ui.Rect) -> bool {
@@ -205,7 +207,7 @@ viewNewAccountDone :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) ->
 	_ = ui.cutTop(column, sectionGap)
 	serverSettingsWrapped(ctx, column, newAccountNamesText(state.config), theme.fg)
 	_ = ui.cutTop(column, sectionGap)
-	serverSettingsWrapped(ctx, column, NEW_ACCOUNT_BAN_TEXT, theme.fg)
+	serverSettingsWrapped(ctx, column, NEW_ACCOUNT_STRANGER_TEXT, theme.fg)
 	_ = ui.cutTop(column, sectionGap)
 	if made.isStillListed {
 		serverSettingsWrapped(ctx, column, NEW_ACCOUNT_STILL_LISTED_TEXT, theme.warning)
