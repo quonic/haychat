@@ -2598,7 +2598,7 @@ account long enough to make another one and tell their contacts. No text promise
    | --- | --- |
    | A key backup is restored, or the key is taken from one | No. The user has just typed its passphrase. A copy that waits and counts for more than the file's still waits after it. |
    | Messages are added from a backup | It brings no key |
-   | `account.dat` is lost | No. There is nothing to keep, and without the key this computer could do nothing. But while a copy waits or was refused, neither that one is taken nor one that counts for more: a later one is asked about, as with a key. An earlier one is taken, so that the user's own comes back. |
+   | `account.dat` is lost | No. There is nothing to keep, and without the key this computer could do nothing. But while a copy waits or was refused, neither that one is taken nor one that counts for more: a later one is asked about, as with a key. One with an earlier time is taken, so that the user's own comes back; a stranger who knows of this can choose such a time (below). |
    | The user types a passphrase here while a copy waits | No. Theirs gets a later time than the one that waits, so it counts for more everywhere, and the question ends with it (`Config_nextLockedAt`). The notice about the other computer stays. |
    | Two copies of one second | Of two that wait the one that counts more is asked about. After a yes to one from the second of the passphrase that was here, the others are asked for everything, because what is noted of them goes by the time alone. |
    | The user has said "It was me" to the computer that took the account key's place, before the locked key came | Yes. What the user knows of a computer, or its name, says nothing of a passphrase, and the time in a copy is the word of whoever made it. Mostly both come within seconds, and then there is one question. |
@@ -2651,8 +2651,11 @@ What it does not help against:
   computer, which goes on with the key that it has. When the user changes the passphrase on the other
   computer, this one asks again (`testANoAlsoSilencesAnEarlierPassphrase`). That is why Settings →
   Devices says of a computer only that it has a passphrase that does not work on this one.
-- **A computer that has lost its `account.dat` remembers one refused copy.** After a no to two of them,
-  the earlier one is taken there if it comes again, because it looks like the user's own.
+- **A computer that has lost its `account.dat`** remembers one copy, and as long as it does, it takes
+  every copy with an earlier time without asking, also one that the user never saw: it looks like the
+  user's own, and the time is the word of whoever made it. Nobody has an earlier copy from a stranger by
+  chance; one made for this has to come before the user's other computers answer. The user's own
+  passphrase then does not come back by itself. A key backup or a changed passphrase brings it.
 - **A folder that was put back from before the passphrase** has forgotten the answer and asks again. So
   does a copy that was dated years ahead and refused, if another one took its place in the meantime.
 - **A computer on which the user never answers** keeps the clear key for as long as that is so.

@@ -28,7 +28,7 @@ OFFERED_KEY_TITLE :: "Was it you who set a new passphrase for your account?"
 OFFERED_KEY_REFUSED_TITLE :: "A computer on your account may not be yours."
 OFFERED_KEY_REFUSED_NOTICE_TEXT ::
 	"You said that it was not you who set the new passphrase. If that computer is not yours, remove " +
-	"it. Settings → Devices says what else to do."
+	"it. For the rest, click \"What you have to do…\" in Settings → Devices."
 // Instead of ACCOUNT_PASSPHRASE_WRONG_TEXT: the user may have typed the one of the other computer.
 OFFERED_KEY_WRONG_TEXT ::
 	"This is not the passphrase of this computer. A new one was set on another computer. It works " +
@@ -49,7 +49,8 @@ NOT_MINE_MISSING_TEXT ::
 NOT_MINE_NO_OTHER_TEXT :: "No other computer is on your account now. Look here again later."
 NOT_MINE_STEPS := [?]string {
 	"2.  Talk to the person who runs your server (an admin), by voice or camera, so that they hear " +
-	"or see that it is you. Do not only write: somebody else can write in your name.",
+	"or see that it is you. Do not only write: somebody else can write in your name. If you are on " +
+	"several servers, talk to the admin of each.",
 	"3.  Make a new account, and use only that one from now on.",
 	"4.  The admin bans the old account, and gives the new one its roles and rooms.",
 	"5.  Tell your friends, by voice or camera too.",
