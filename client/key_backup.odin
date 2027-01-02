@@ -360,6 +360,8 @@ KeyBackupContents :: struct {
 	devices:                [dynamic]KeyBackupDevice,
 	// Of an opened backup (key_backup_messages.odin).
 	messages:               KeyBackupMessages,
+	// Of no backup: an account that nobody has used yet, for this computer (newAccountContents).
+	isNew:                  bool,
 }
 
 KeyBackupContents_deinit :: proc(contents: ^KeyBackupContents) {

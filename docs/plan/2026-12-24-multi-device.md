@@ -2660,6 +2660,10 @@ What it does not help against:
   does a copy that was dated years ahead and refused, if another one took its place in the meantime.
 - **A computer on which the user never answers** keeps the clear key for as long as that is so.
 
+**The way out of a stolen account** is a new one. Since #468 HayChat makes it on the computer that has
+the old one, and takes that computer off the old account's list first if it can
+([client-configuration.md](../client-configuration.md#a-new-account)).
+
 Tests: `client/offered_key_test.odin`, and steps 13, 14, 16, 18, 23 and 24 of `./dev.sh live --devices`.
 
 **What is in which file**

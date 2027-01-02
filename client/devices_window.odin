@@ -28,6 +28,9 @@ DevicesPage :: enum u8 {
 	Delete, // Everything on this computer, which was removed (view_delete_everything.odin)
 	Kept, // Its messages, for reading (view_kept_messages.odin)
 	NotMine, // What to do after somebody else set a passphrase (view_offered_key.odin)
+	NewAccount, // What is asked before this computer gets another one (view_new_account.odin)
+	NewAccountBackup, // The old one is saved first
+	NewAccountDone, // And what there is to do then
 }
 
 DevicesForm :: struct {
@@ -294,6 +297,9 @@ State_placeIsFree :: proc(state: ^State) -> bool {
 
 // Texts are temporary or static.
 State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
+	if State_newAccountIsBusy(state) {
+		return // Nothing of this account matters any more
+	}
 	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
 	devices := State_activeDevices(state, &buffer)
 	// Not a computer that somebody removed (State_wasRemoved).
@@ -308,8 +314,13 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 			return
 		}
 		notice.kind = .Removed
-		if State_canReturnWithKey(state) {
-			notice.canReturn = true
+		notice.canReturn = State_canReturnWithKey(state)
+		if State_newAccountIsMissing(state) {
+			notice.title = NEW_ACCOUNT_MISSING_TITLE
+			notice.text = NEW_ACCOUNT_MISSING_TEXT
+			return
+		}
+		if notice.canReturn {
 			notice.text =
 				"It can no longer sign in. Did you not remove it yourself? Then somebody else can " +
 				"use your account: add this computer again, and then remove every computer that " +

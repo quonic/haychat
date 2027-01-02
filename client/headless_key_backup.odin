@@ -261,14 +261,18 @@ headlessKeyImport :: proc(
 		headlessWriteError(harness, command.name, keyBackupErrorText(err))
 		return
 	}
-	// What the old account's sessions left for `wait` and for later lines is not the new one's.
-	harness.pendingEvents = {}
-	clear(&harness.connectAttempts)
-	clear(&harness.owedDirectMessages)
-	clear(&harness.owedRoomMessages)
+	headlessForgetAccount(harness)
 	headlessWriteKeyBackup(harness, command, &contents, messages)
 	if state.networkWorker == nil {
 		State_startNetwork(state) // --offline ends here
 	}
 	fmt.eprintln("[Info] The profile now holds the backup's account")
+}
+
+// What the old account's sessions left for `wait` and for later lines is not the new one's.
+headlessForgetAccount :: proc(harness: ^HeadlessHarness) {
+	harness.pendingEvents = {}
+	clear(&harness.connectAttempts)
+	clear(&harness.owedDirectMessages)
+	clear(&harness.owedRoomMessages)
 }

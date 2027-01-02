@@ -9,7 +9,7 @@ import "ui"
 // set it. What they say and do is in offered_key.odin.
 //
 // Widget IDs, for the UI script: passphrase-not-mine in the list; not-mine-remove with the row's
-// number, not-mine-it-was-me and not-mine-back on the page.
+// number, not-mine-new-account, not-mine-it-was-me and not-mine-back on the page.
 
 // Whether the user wants to see what there is to do.
 viewOfferedKeyNote :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) -> (show: bool) {
@@ -83,9 +83,20 @@ viewNotMine :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) -> (back:
 	if !hasOthers {
 		serverSettingsWrapped(ctx, column, NOT_MINE_NO_OTHER_TEXT, theme.fgMuted)
 	}
-	for text in NOT_MINE_STEPS {
+	for text, index in NOT_MINE_STEPS {
 		_ = ui.cutTop(column, sectionGap)
 		serverSettingsWrapped(ctx, column, text, theme.fg)
+		if index != NOT_MINE_NEW_ACCOUNT_STEP {
+			continue
+		}
+		_ = ui.cutTop(column, labelGap)
+		buttons := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
+		id := ui.idOf("not-mine-new-account")
+		if serverSettingsButton(ctx, &buttons, id, NEW_ACCOUNT_BUTTON, .Plain) {
+			State_askNewAccount(state)
+			ui.requestFrame(ctx)
+			return false
+		}
 	}
 	_ = ui.cutTop(column, sectionGap)
 	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
