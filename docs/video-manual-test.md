@@ -180,10 +180,11 @@ to check that the desktop does not ask again. The client itself keeps the token 
 - `dev/screencast-pipewire-check.sh` (manual, not in CI: it installs PipeWire in a dev
   container): a private PipeWire and WirePlumber, a stand-in screen cast node
   (`dev/tools/screencast-producer.c`) and a fake portal (`dev/tools/screencast-fake-portal`)
-  whose remote is that PipeWire. `client --screen-check` negotiates BGRx, RGBx and NV12 in
-  shared memory and reads the right colours, follows a size change, ends with a reason when
-  the stream stops or the portal closes the session, and is refused a DMA-BUF-only stream.
-  Run it after changing `client/screencast` or its native wrapper.
+  whose remote is that PipeWire. `client --screen-check` negotiates BGRx, RGBx, NV12 and the
+  four formats with 10 bits per colour (`xRGB_210LE` and the like, #429) in shared memory and
+  reads the right colours, takes 8 bits when both are offered, follows a size change, ends with
+  a reason when the stream stops or the portal closes the session, and is refused a DMA-BUF-only
+  stream. Run it after changing `client/screencast` or its native wrapper.
 
 None of these touch the host's PipeWire, the host's portal or a real screen. What follows
 needs a real desktop.
@@ -196,7 +197,10 @@ Check on each, with the desktop's portal backend installed (`xdg-desktop-portal-
 1. **Monitor.** `--screen-check screen:portal --persist`: the desktop's picker opens; choose a
    monitor. The summary's `sourceType` is `Monitor`, the size is the monitor's (scaled
    monitors: the size the compositor sends, which may be the physical pixels), `format` is
-   `BGRX` or `RGBX` (or `BGRA`), and the BMP shows the monitor. The cursor is in the picture
+   `BGRX` or `RGBX` (or `BGRA`), and the BMP shows the monitor. On Sway (`render_bit_depth 10`)
+   and Hyprland (`bitdepth, 10`) do it also with the monitor at 10 bits per colour: `format` is
+   still `BGRX` or `RGBX`, because HayChat brings the picture down to 8 bits. HayChat does not
+   look for HDR: a stream in PQ or HLG would look flat. The cursor is in the picture
    (`cursor: true` where the portal offers an embedded cursor; wlroots may not).
 2. **Window.** Run it again and choose a window (GNOME and KDE offer windows; xdg-desktop-
    portal-wlr offers outputs only). `sourceType` is `Window`; the BMP shows only that window.

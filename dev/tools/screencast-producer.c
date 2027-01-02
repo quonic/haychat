@@ -2,13 +2,15 @@
  * A stand-in for a compositor's screen cast stream (#210), for
  * dev/screencast-pipewire-check.sh only: a PipeWire Video/Source node that sends a known
  * picture (left half red, right half blue, a white 16x16 square at the top left) in BGRx,
- * RGBx or NV12, in shared memory or (to prove the consumer refuses it) only as DMA-BUF. It
- * can change its size after some frames (as a resized window or a monitor's mode change does)
+ * RGBx, NV12 or a format with 10 bits per colour (#429), in shared memory or (to prove the
+ * consumer refuses it) only as DMA-BUF. With --also it offers a second format, after the first,
+ * and sends the one that was negotiated. It can change its size after some frames (as a resized window or a monitor's mode change does)
  * and stop after some frames (as a compositor does when the user stops sharing).
  *
- * Usage: screencast-producer [--size WxH] [--format BGRx|RGBx|NV12] [--fps N]
+ * Usage: screencast-producer [--size WxH] [--format FORMAT] [--also FORMAT] [--fps N]
  *                            [--resize-after N --resize WxH] [--stop-after N]
  *                            [--dmabuf-only] [--name NODE_NAME]
+ * FORMAT: BGRx, RGBx, NV12, xRGB_210LE, xBGR_210LE, ARGB_210LE or ABGR_210LE.
  * Prints "node_id=N" on stdout once the node exists, and its states on stderr.
  */
 #define _GNU_SOURCE
@@ -23,13 +25,47 @@
 #include <spa/pod/builder.h>
 #include <spa/utils/result.h>
 
+static const struct {
+	const char *name;
+	uint32_t format;
+} FORMATS[] = {
+	{"BGRx", SPA_VIDEO_FORMAT_BGRx},
+	{"RGBx", SPA_VIDEO_FORMAT_RGBx},
+	{"NV12", SPA_VIDEO_FORMAT_NV12},
+	{"xRGB_210LE", SPA_VIDEO_FORMAT_xRGB_210LE},
+	{"xBGR_210LE", SPA_VIDEO_FORMAT_xBGR_210LE},
+	{"ARGB_210LE", SPA_VIDEO_FORMAT_ARGB_210LE},
+	{"ABGR_210LE", SPA_VIDEO_FORMAT_ABGR_210LE},
+};
+
+static uint32_t format_by_name(const char *name) {
+	for (size_t index = 0; index < SPA_N_ELEMENTS(FORMATS); index++) {
+		if (strcmp(FORMATS[index].name, name) == 0) {
+			return FORMATS[index].format;
+		}
+	}
+	return SPA_VIDEO_FORMAT_UNKNOWN;
+}
+
+static const char *format_name(uint32_t format) {
+	for (size_t index = 0; index < SPA_N_ELEMENTS(FORMATS); index++) {
+		if (FORMATS[index].format == format) {
+			return FORMATS[index].name;
+		}
+	}
+	return "unknown";
+}
+
 struct producer {
 	struct pw_main_loop *loop;
 	struct pw_stream *stream;
 	struct spa_hook listener;
 	struct spa_source *timer;
 	struct spa_video_info_raw format;
+	/* The format of the pictures: the offered one, then the negotiated one. */
 	uint32_t spa_format;
+	/* Offered after it (--also), or SPA_VIDEO_FORMAT_UNKNOWN. */
+	uint32_t also_format;
 	uint32_t width, height, fps;
 	uint32_t resize_width, resize_height;
 	uint64_t resize_after, stop_after, frames;
@@ -38,15 +74,31 @@ struct producer {
 };
 
 static const struct spa_pod *build_format(struct spa_pod_builder *b, struct producer *p,
-	uint32_t width, uint32_t height) {
+	uint32_t format, uint32_t width, uint32_t height) {
 	struct spa_rectangle size = SPA_RECTANGLE(width, height);
 	struct spa_fraction rate = SPA_FRACTION(p->fps, 1);
 	return spa_pod_builder_add_object(b, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
 		SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video),
 		SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
-		SPA_FORMAT_VIDEO_format, SPA_POD_Id(p->spa_format),
+		SPA_FORMAT_VIDEO_format, SPA_POD_Id(format),
 		SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(&size),
 		SPA_FORMAT_VIDEO_framerate, SPA_POD_Fraction(&rate));
+}
+
+/* One pixel of a packed format, full or no light per colour. */
+static uint32_t packed_pixel(uint32_t format, int r, int g, int b) {
+	switch (format) {
+	case SPA_VIDEO_FORMAT_xRGB_210LE:
+	case SPA_VIDEO_FORMAT_ARGB_210LE:
+		return 3u << 30 | (r ? 1023u << 20 : 0) | (g ? 1023u << 10 : 0) | (b ? 1023u : 0);
+	case SPA_VIDEO_FORMAT_xBGR_210LE:
+	case SPA_VIDEO_FORMAT_ABGR_210LE:
+		return 3u << 30 | (b ? 1023u << 20 : 0) | (g ? 1023u << 10 : 0) | (r ? 1023u : 0);
+	case SPA_VIDEO_FORMAT_RGBx:
+		return 255u << 24 | (b ? 255u << 16 : 0) | (g ? 255u << 8 : 0) | (r ? 255u : 0);
+	default:
+		return 255u << 24 | (r ? 255u << 16 : 0) | (g ? 255u << 8 : 0) | (b ? 255u : 0);
+	}
 }
 
 static void fill(struct producer *p, uint8_t *data) {
@@ -62,23 +114,13 @@ static void fill(struct producer *p, uint8_t *data) {
 		memset(data + (size_t)p->stride * height, 128, (size_t)p->stride * ((height + 1) / 2));
 		return;
 	}
-	int rgb = p->spa_format == SPA_VIDEO_FORMAT_RGBx;
+	uint32_t white = packed_pixel(p->spa_format, 1, 1, 1);
+	uint32_t red = packed_pixel(p->spa_format, 1, 0, 0);
+	uint32_t blue = packed_pixel(p->spa_format, 0, 0, 1);
 	for (uint32_t y = 0; y < height; y++) {
-		uint8_t *row = data + (size_t)y * (size_t)p->stride;
+		uint32_t *row = (uint32_t *)(data + (size_t)y * (size_t)p->stride);
 		for (uint32_t x = 0; x < width; x++) {
-			uint8_t r = 0, g = 0, b = 0;
-			if (x < 16 && y < 16) {
-				r = g = b = 255;
-			} else if (x < width / 2) {
-				r = 255;
-			} else {
-				b = 255;
-			}
-			uint8_t *pixel = row + x * 4;
-			pixel[0] = rgb ? r : b;
-			pixel[1] = g;
-			pixel[2] = rgb ? b : r;
-			pixel[3] = 255;
+			row[x] = (x < 16 && y < 16) ? white : (x < width / 2 ? red : blue);
 		}
 	}
 }
@@ -108,7 +150,7 @@ static void on_process(void *data) {
 		uint8_t pod[1024];
 		struct spa_pod_builder b = SPA_POD_BUILDER_INIT(pod, sizeof(pod));
 		const struct spa_pod *params[1] = {
-			build_format(&b, p, p->resize_width, p->resize_height),
+			build_format(&b, p, p->spa_format, p->resize_width, p->resize_height),
 		};
 		fprintf(stderr, "producer: resizing to %ux%u\n", p->resize_width, p->resize_height);
 		pw_stream_update_params(p->stream, params, 1);
@@ -158,6 +200,7 @@ static void on_param_changed(void *data, uint32_t id, const struct spa_pod *para
 		return;
 	}
 	spa_format_video_raw_parse(param, &p->format);
+	p->spa_format = p->format.format;
 	uint32_t width = p->format.size.width;
 	p->stride = p->spa_format == SPA_VIDEO_FORMAT_NV12 ? (int32_t)SPA_ROUND_UP_N(width, 4)
 		: (int32_t)(width * 4);
@@ -165,8 +208,8 @@ static void on_param_changed(void *data, uint32_t id, const struct spa_pod *para
 	if (p->spa_format == SPA_VIDEO_FORMAT_NV12) {
 		size += (uint32_t)p->stride * ((p->format.size.height + 1) / 2);
 	}
-	fprintf(stderr, "producer: format %ux%u stride %d\n", width, p->format.size.height,
-		p->stride);
+	fprintf(stderr, "producer: format %s %ux%u stride %d\n", format_name(p->spa_format),
+		width, p->format.size.height, p->stride);
 	uint8_t pod[1024];
 	struct spa_pod_builder b = SPA_POD_BUILDER_INIT(pod, sizeof(pod));
 	int types = p->dmabuf_only ? (1 << SPA_DATA_DmaBuf)
@@ -202,6 +245,7 @@ static void on_signal(void *data, int signal_number) {
 int main(int argc, char **argv) {
 	struct producer p = {
 		.spa_format = SPA_VIDEO_FORMAT_BGRx,
+		.also_format = SPA_VIDEO_FORMAT_UNKNOWN,
 		.width = 640,
 		.height = 360,
 		.fps = 30,
@@ -216,15 +260,11 @@ int main(int argc, char **argv) {
 		} else if (strcmp(arg, "--resize") == 0) {
 			ok = parse_size(value, &p.resize_width, &p.resize_height);
 		} else if (strcmp(arg, "--format") == 0) {
-			if (strcmp(value, "BGRx") == 0) {
-				p.spa_format = SPA_VIDEO_FORMAT_BGRx;
-			} else if (strcmp(value, "RGBx") == 0) {
-				p.spa_format = SPA_VIDEO_FORMAT_RGBx;
-			} else if (strcmp(value, "NV12") == 0) {
-				p.spa_format = SPA_VIDEO_FORMAT_NV12;
-			} else {
-				ok = 0;
-			}
+			p.spa_format = format_by_name(value);
+			ok = p.spa_format != SPA_VIDEO_FORMAT_UNKNOWN;
+		} else if (strcmp(arg, "--also") == 0) {
+			p.also_format = format_by_name(value);
+			ok = p.also_format != SPA_VIDEO_FORMAT_UNKNOWN;
 		} else if (strcmp(arg, "--fps") == 0) {
 			p.fps = (uint32_t)atoi(value);
 			ok = p.fps >= 1 && p.fps <= 120;
@@ -261,9 +301,13 @@ int main(int argc, char **argv) {
 		&stream_events, &p);
 	uint8_t pod[1024];
 	struct spa_pod_builder b = SPA_POD_BUILDER_INIT(pod, sizeof(pod));
-	const struct spa_pod *params[1] = {build_format(&b, &p, p.width, p.height)};
+	const struct spa_pod *params[2] = {build_format(&b, &p, p.spa_format, p.width, p.height)};
+	uint32_t param_count = 1;
+	if (p.also_format != SPA_VIDEO_FORMAT_UNKNOWN) {
+		params[param_count++] = build_format(&b, &p, p.also_format, p.width, p.height);
+	}
 	int result = pw_stream_connect(p.stream, PW_DIRECTION_OUTPUT, PW_ID_ANY,
-		PW_STREAM_FLAG_DRIVER | PW_STREAM_FLAG_MAP_BUFFERS, params, 1);
+		PW_STREAM_FLAG_DRIVER | PW_STREAM_FLAG_MAP_BUFFERS, params, param_count);
 	if (result < 0) {
 		fprintf(stderr, "screencast-producer: cannot connect: %s\n", spa_strerror(result));
 		return 1;

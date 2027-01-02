@@ -15,7 +15,7 @@ import "core:strings"
 import "core:sync"
 
 // HCS_ABI_VERSION in native/haychat_screencast.h.
-PIPEWIRE_ABI_VERSION :: 1
+PIPEWIRE_ABI_VERSION :: 2
 PIPEWIRE_LIBRARY_PATH_ENV :: "HAYCHAT_SCREENCAST_LIBRARY"
 PIPEWIRE_LIBRARY_NAME :: "libhaychat-screencast.so"
 
@@ -97,6 +97,16 @@ PipeWireSymbols :: struct {
 	) -> i32,
 	stream_state:      proc "c" (stream: ^PipeWireStream, error: [^]u8, errorSize: i32) -> i32,
 	stream_stats:      proc "c" (stream: ^PipeWireStream, stats: ^PipeWireStats),
+	// What the stream's copy does with 10 bits per colour, for the tests.
+	convert_10_bit:    proc "c" (
+		spaFormat: u32,
+		destination: [^]u8,
+		destinationStride: i32,
+		source: [^]u8,
+		sourceStride: i32,
+		width: i32,
+		height: i32,
+	) -> PixelFormat,
 	stream_close:      proc "c" (stream: ^PipeWireStream),
 	__handle:          dynlib.Library,
 }

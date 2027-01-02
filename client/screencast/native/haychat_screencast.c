@@ -58,6 +58,8 @@ struct HcsStream {
 	int32_t max_height;
 
 	/* Only the PipeWire thread touches these. */
+	uint32_t spa_format;
+	/* What the copied pictures have (HCS_FORMAT_*). */
 	int32_t format;
 	int32_t width;
 	int32_t height;
@@ -105,11 +107,22 @@ static void end_stream(HcsStream *s, int32_t state, const char *reason) {
 	pthread_mutex_unlock(&s->lock);
 }
 
+static int is_10_bit(uint32_t format) {
+	return format == SPA_VIDEO_FORMAT_xRGB_210LE || format == SPA_VIDEO_FORMAT_xBGR_210LE ||
+		format == SPA_VIDEO_FORMAT_ARGB_210LE || format == SPA_VIDEO_FORMAT_ABGR_210LE;
+}
+
+/* The format of the copied picture; 0 for one that is not supported. */
 static int32_t hcs_format_from_spa(uint32_t format) {
 	switch (format) {
 	case SPA_VIDEO_FORMAT_BGRx:
+	/* SPA names these from the highest bit: B has the lowest, so it is first in memory. */
+	case SPA_VIDEO_FORMAT_xRGB_210LE:
+	case SPA_VIDEO_FORMAT_ARGB_210LE:
 		return HCS_FORMAT_BGRX;
 	case SPA_VIDEO_FORMAT_RGBx:
+	case SPA_VIDEO_FORMAT_xBGR_210LE:
+	case SPA_VIDEO_FORMAT_ABGR_210LE:
 		return HCS_FORMAT_RGBX;
 	case SPA_VIDEO_FORMAT_BGRA:
 		return HCS_FORMAT_BGRA;
@@ -124,7 +137,12 @@ static int32_t hcs_format_from_spa(uint32_t format) {
 
 /* ── Format negotiation ─────────────────────────────────────────── */
 
-static const struct spa_pod *build_enum_format(struct spa_pod_builder *b, const HcsStream *s) {
+#define HCS_ENUM_FORMATS 2
+
+/* One EnumFormat with the 8-bit formats, and one with the 10-bit formats after it: PipeWire
+ * takes the first that the producer can match, whatever order the producer offers. */
+static const struct spa_pod *build_enum_format(struct spa_pod_builder *b, const HcsStream *s,
+	int ten_bit) {
 	struct spa_rectangle default_size = SPA_RECTANGLE(
 		(uint32_t)SPA_MIN(1920, s->max_width), (uint32_t)SPA_MIN(1080, s->max_height));
 	struct spa_rectangle min_size = SPA_RECTANGLE(1, 1);
@@ -135,18 +153,29 @@ static const struct spa_pod *build_enum_format(struct spa_pod_builder *b, const 
 	 * the capture thread paces the frames itself. */
 	struct spa_fraction min_rate = SPA_FRACTION(0, 1);
 	struct spa_fraction max_rate = SPA_FRACTION(360, 1);
+	struct spa_pod_frame frame;
+	spa_pod_builder_push_object(b, &frame, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat);
+	spa_pod_builder_add(b, SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video),
+		SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), 0);
+	if (ten_bit) {
+		spa_pod_builder_add(b, SPA_FORMAT_VIDEO_format,
+			SPA_POD_CHOICE_ENUM_Id(5, SPA_VIDEO_FORMAT_xRGB_210LE, SPA_VIDEO_FORMAT_xRGB_210LE,
+				SPA_VIDEO_FORMAT_xBGR_210LE, SPA_VIDEO_FORMAT_ARGB_210LE,
+				SPA_VIDEO_FORMAT_ABGR_210LE),
+			0);
+	} else {
+		spa_pod_builder_add(b, SPA_FORMAT_VIDEO_format,
+			SPA_POD_CHOICE_ENUM_Id(6, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRx,
+				SPA_VIDEO_FORMAT_RGBx, SPA_VIDEO_FORMAT_BGRA, SPA_VIDEO_FORMAT_RGBA,
+				SPA_VIDEO_FORMAT_NV12),
+			0);
+	}
 	/* No SPA_FORMAT_VIDEO_modifier: without one the producer must use shared memory. */
-	return spa_pod_builder_add_object(b, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
-		SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video),
-		SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
-		SPA_FORMAT_VIDEO_format,
-		SPA_POD_CHOICE_ENUM_Id(6, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRx,
-			SPA_VIDEO_FORMAT_RGBx, SPA_VIDEO_FORMAT_BGRA, SPA_VIDEO_FORMAT_RGBA,
-			SPA_VIDEO_FORMAT_NV12),
-		SPA_FORMAT_VIDEO_size,
+	spa_pod_builder_add(b, SPA_FORMAT_VIDEO_size,
 		SPA_POD_CHOICE_RANGE_Rectangle(&default_size, &min_size, &max_size),
 		SPA_FORMAT_VIDEO_framerate,
-		SPA_POD_CHOICE_RANGE_Fraction(&default_rate, &min_rate, &max_rate));
+		SPA_POD_CHOICE_RANGE_Fraction(&default_rate, &min_rate, &max_rate), 0);
+	return spa_pod_builder_pop(b, &frame);
 }
 
 static void on_param_changed(void *data, uint32_t id, const struct spa_pod *param) {
@@ -176,6 +205,7 @@ static void on_param_changed(void *data, uint32_t id, const struct spa_pod *para
 		end_stream(s, HCS_STATE_ERROR, "the screen stream's size is out of range");
 		return;
 	}
+	s->spa_format = info.format;
 	s->format = format;
 	s->width = (int32_t)info.size.width;
 	s->height = (int32_t)info.size.height;
@@ -239,6 +269,24 @@ static void copy_rows(uint8_t *destination, size_t destination_stride, const uin
 	for (int32_t row = 0; row < rows; row++) {
 		memcpy(destination + (size_t)row * destination_stride,
 			source + (size_t)row * source_stride, row_bytes);
+	}
+}
+
+/* copy_rows for pixels with 10 bits per colour: each keeps its highest 8, which gives back
+ * exactly an 8-bit colour that was widened to 10. The fourth byte is 255: nothing reads the
+ * alpha of a screen. Kept free of branches so that the compiler uses vector instructions. */
+static void copy_rows_10_bit(uint8_t *restrict destination, size_t destination_stride,
+	const uint8_t *restrict source, size_t source_stride, int32_t width, int32_t rows) {
+	for (int32_t row = 0; row < rows; row++) {
+		uint8_t *restrict to = destination + (size_t)row * destination_stride;
+		const uint8_t *restrict from = source + (size_t)row * source_stride;
+		for (size_t x = 0; x < (size_t)width; x++) {
+			uint32_t pixel;
+			memcpy(&pixel, from + x * 4, 4);
+			pixel = 0xff000000u | (pixel >> 6 & 0xff0000u) | (pixel >> 4 & 0xff00u) |
+				(pixel >> 2 & 0xffu);
+			memcpy(to + x * 4, &pixel, 4);
+		}
 	}
 }
 
@@ -325,8 +373,12 @@ static int copy_buffer(HcsStream *s, struct spa_buffer *buffer) {
 		end_stream(s, HCS_STATE_ERROR, "out of memory");
 		return 0;
 	}
-	copy_rows(slot->data, row_bytes, (const uint8_t *)d->data + start, (size_t)stride,
-		row_bytes, height);
+	const uint8_t *pixels = (const uint8_t *)d->data + start;
+	if (is_10_bit(s->spa_format)) {
+		copy_rows_10_bit(slot->data, row_bytes, pixels, (size_t)stride, width, height);
+	} else {
+		copy_rows(slot->data, row_bytes, pixels, (size_t)stride, row_bytes, height);
+	}
 	slot->plane1 = 0;
 	slot->strides[1] = 0;
 	if (nv12) {
@@ -542,11 +594,14 @@ HCS_EXPORT HcsStream *hcs_stream_open(const HcsStreamConfig *config, char *error
 	pw_stream_add_listener(s->stream, &s->stream_listener, &stream_events, s);
 	uint8_t buffer[1024];
 	struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
-	const struct spa_pod *params[1] = {build_enum_format(&b, s)};
+	const struct spa_pod *params[HCS_ENUM_FORMATS];
+	params[0] = build_enum_format(&b, s, 0);
+	params[1] = build_enum_format(&b, s, 1);
 	/* The portal's node ID as the target (what portal clients do; the remote only shows the
 	 * shared node). */
 	int result = pw_stream_connect(s->stream, PW_DIRECTION_INPUT, config->node_id,
-		PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS, params, 1);
+		PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS, params,
+		HCS_ENUM_FORMATS);
 	pw_thread_loop_unlock(s->loop);
 	if (result < 0) {
 		snprintf(error, (size_t)SPA_MAX(error_size, 0),
@@ -632,6 +687,17 @@ HCS_EXPORT void hcs_stream_stats(HcsStream *s, HcsStats *stats) {
 	pthread_mutex_lock(&s->lock);
 	*stats = s->stats;
 	pthread_mutex_unlock(&s->lock);
+}
+
+HCS_EXPORT int32_t hcs_convert_10_bit(uint32_t spa_format, uint8_t *destination,
+	int32_t destination_stride, const uint8_t *source, int32_t source_stride, int32_t width,
+	int32_t height) {
+	if (!is_10_bit(spa_format)) {
+		return 0;
+	}
+	copy_rows_10_bit(destination, (size_t)destination_stride, source, (size_t)source_stride,
+		width, height);
+	return hcs_format_from_spa(spa_format);
 }
 
 HCS_EXPORT void hcs_stream_close(HcsStream *s) {
