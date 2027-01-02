@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Live proof of the admin actions and room types (protocol 14) with two headless clients, and
-# two more for the moderators (step 9)
+# Live proof of the admin actions and room types (protocol 14) with two headless clients, two
+# more for the moderators (step 9) and three for the new accounts (step 10)
 # (docs/testing-harness.md) against a running server:
 #
 #   1. role:    A is made an admin with deploy/sql/make-admin.sql while connected: its harness
@@ -45,6 +45,13 @@ set -euo pipefail
 #               moderation log; A reads all of it, newest first, and (protocol 51, #303) what
 #               was done to D, what B did, and what B did to D. Then SQL makes more banned
 #               accounts than two pages hold, and A's admin-bans brings every one of them.
+#  10. new account: (protocol 61, #467) O has a role, two rooms and an encrypted one, and has
+#               written something. Its owner makes a new account, N. Nobody but A may ask; A's
+#               question changes nothing. A's change ends O's session with the reason, O cannot
+#               sign in again, and N, online all the time, has O's name, role and rooms at once.
+#               A is told that it manages the encrypted room, lets N in, and N reads there. The
+#               log has one entry about both. Then A's own account is lost: make-admin.sql makes
+#               the new one, M, an admin, which takes A's place itself.
 #
 # dev/live-proof.sh --admin (and --all) runs it against its throwaway server. It needs bash,
 # coreutils, psql (for make-admin.sql through the HAYCHAT_DATABASE_* variables), and libopus
@@ -652,6 +659,182 @@ admin_sql "DELETE FROM users WHERE nickname LIKE 'adm-many-$run_tag-%'"
 echo "    a< $many_bans bans on $ban_pages pages"
 echo "==> [admin] moderators passed"
 
+echo "==> [admin] new account: N takes the place of O"
+nickname_o="adm-o-$run_tag"
+nickname_n="adm-n-$run_tag"
+start_client o "$nickname_o"
+expect_connected o
+expect_event a "^\\{\"event\":\"presence\",.*\"nickname\":\"$nickname_o\",\"isOnline\":true\\}$" \
+	0 "client a never saw $nickname_o come online"
+user_id "$nickname_o"
+user_o=${BASH_REMATCH[1]}
+save_role a kick-members "adm-keepers-$run_tag"
+keepers=$role_id
+start_o=$(lines o)
+expect_ok a roles-assign "$user_o" "$keepers"
+expect_event o '^\{"event":"account_updated",.*"permissions":\["kick-members"\],' "$start_o" \
+	"client o did not get its role"
+
+# new_room OPTIONS NAME: A creates a room and adds O; its ID is in new_room_id.
+new_room() {
+	local start_a start_o line
+	start_a=$(lines a)
+	expect_ok a room-create "$1" "$2"
+	line=$(wait_for_match a "^\\{\"event\":\"room_created\",.*\"name\":\"$2\"," "$start_a") ||
+		fail "client a did not receive room_created for $2"
+	[[ "$line" =~ \"roomID\":([0-9]+), ]] || fail "room_created for $2 has no roomID"
+	new_room_id=${BASH_REMATCH[1]}
+	if [[ "$1" == *encrypted* ]]; then
+		wait_for_match a "^\\{\"event\":\"room_log\",.*\"roomID\":$new_room_id,.*\"logVersion\":1," \
+			"$start_a" >/dev/null || fail "client a did not create the log of $2"
+	fi
+	start_o=$(lines o)
+	expect_ok a room-add "$new_room_id" "$user_o"
+	wait_for_match o "^\\{\"event\":\"room_membership\",.*\"roomID\":$new_room_id,\"joined\":true," \
+		"$start_o" >/dev/null || fail "client o was not added to $2"
+}
+new_room "text,admin-invite,full" "adm-first-$run_tag"
+first_room=$new_room_id
+new_room "text,member-invite" "adm-second-$run_tag"
+second_room=$new_room_id
+new_room "text,admin-invite,encrypted,managers=none" "adm-vault-$run_tag"
+vault=$new_room_id
+start_a=$(lines a)
+expect_ok o send "$first_room" "from the old account"
+expect_event a "^\\{\"event\":\"room_chat\",.*\"roomID\":$first_room,.*\"from the old account\"" \
+	"$start_a" "client a did not get o's message"
+
+start_client n "$nickname_n"
+expect_connected n
+expect_ok n wait room_list 5000
+expect_event a "^\\{\"event\":\"presence\",.*\"nickname\":\"$nickname_n\",\"isOnline\":true\\}$" \
+	0 "client a never saw $nickname_n come online"
+user_id "$nickname_n"
+user_n=${BASH_REMATCH[1]}
+start_a=$(lines a)
+expect_ok a admin-new-accounts
+expect_event a "^\\{\"event\":\"admin_new_accounts\",.*\"accounts\":\\[\\{\"userID\":$user_n,\"createdAt\":\"20" \
+	"$start_a" "n is not the newest account"
+refused b "Admin permission required" admin-new-accounts
+refused b "Admin permission required" admin-replace-account "$user_o" "$user_n"
+refused b "Admin permission required" admin-replace-account "$user_o" "$user_n" confirm
+refused n "Admin permission required" admin-replace-account "$user_o" "$user_n" confirm
+refused a "This is the account you are using right now. Sign in with your new account and do it there, or ask another admin." \
+	admin-replace-account "$user_a" "$user_n" confirm
+
+# What A is told: the same for the question and the change.
+told="\"name\":\"$nickname_o\",\"oldName\":\"$nickname_o \\(old\\)\",\"roleIDs\":\\[$keepers\\],"
+told+="\"becomesAdmin\":false,\"restricted\":false,\"restrictedChanged\":false,\"roomsAdded\":2,"
+told+="\"encryptedRooms\":\\[\\{\"roomID\":$vault,\"name\":\"adm-vault-$run_tag\","
+told+="\"managerIDs\":\\[$user_a\\],\"membersCanAdd\":false,\"youCanAdd\":true\\}\\],"
+told+="\"failedRoomIDs\":\\[\\]\\}$"
+told_prefix="^\\{\"event\":\"admin_replaced_account\",\"serverID\":1,\"oldID\":$user_o,\"newID\":$user_n,"
+start_a=$(lines a)
+start_o=$(lines o)
+start_n=$(lines n)
+expect_ok a admin-replace-account "$user_o" "$user_n"
+expect_event a "$told_prefix\"confirmed\":false,$told" "$start_a" "client a got no answer"
+# Their next answers would come after it.
+refused n "Admin permission required" admin-new-accounts
+refused o "Admin permission required" admin-new-accounts
+if tail -n "+$((start_o + 1))" "$work_dir/o.out" | grep -E 'session_ended|account_updated' ||
+	tail -n "+$((start_n + 1))" "$work_dir/n.out" | grep -E 'room_membership|account_updated'; then
+	fail "the question changed something"
+fi
+
+start_a=$(lines a)
+start_o=$(lines o)
+start_n=$(lines n)
+expect_ok a admin-replace-account "$user_o" "$user_n" confirm
+expect_event a "$told_prefix\"confirmed\":true,$told" "$start_a" "client a was not told of the change"
+replaced_reason="You have a new account on this server"
+expect_event o "^\\{\"event\":\"session_ended\",.*\"kind\":\"banned\",.*\"reason\":\"$replaced_reason\"," \
+	"$start_o" "client o's session did not end"
+got_role="^\\{\"event\":\"account_updated\",.*\"nickname\":\"$nickname_o\",.*"
+got_role+="\"permissions\":\\[\"kick-members\"\\],"
+expect_event n "$got_role" "$start_n" "client n did not get o's name and role"
+for room in "$first_room" "$second_room"; do
+	expect_event n "^\\{\"event\":\"room_membership\",.*\"roomID\":$room,\"joined\":true," \
+		"$start_n" "client n did not join o's room $room"
+done
+expect_event n "^\\{\"event\":\"room_list\",.*\"name\":\"adm-first-$run_tag\".*\"name\":\"adm-second-$run_tag\"" \
+	"$start_n" "client n's room list does not have o's rooms"
+[[ $(grep -cF '{"event":"connected",' "$work_dir/n.out") == 1 ]] ||
+	fail "client n reconnected to have them"
+start_a=$(lines a)
+expect_ok n send "$second_room" "from the new account"
+expect_event a "^\\{\"event\":\"room_chat\",.*\"roomID\":$second_room,.*\"from the new account\"" \
+	"$start_a" "client a did not get n's message in o's room"
+# It came by itself with the room: its signature waited for the old account's key.
+expect_ok n history "$first_room"
+expect_event n "^\\{\"event\":\"(room_history|room_opened)\",.*\"senderID\":$user_o,.*\"from the old account\"" \
+	0 "the old message is not the old account's"
+
+# The old account is out, and stays out.
+last_result=$(client_command o send "$first_room" "still here") || fail "no result for client o"
+[[ "$last_result" == '{"ok":false,'* ]] || fail "client o could still write: $last_result"
+start_o=$(lines o)
+expect_ok o reconnect
+refused_pattern="^\\{\"event\":\"connect_failed\",.*"
+refused_pattern+="\"detail\":\"This account is banned from this server: $replaced_reason\","
+refused_pattern+="\"failure\":\"Banned\",\"retryable\":false,"
+expect_event o "$refused_pattern" "$start_o" "client o could sign in again"
+
+# The encrypted room: O is out of its log, and A lets N in as it lets in anybody.
+start_n=$(lines n)
+expect_ok a room-add "$vault" "$user_n"
+in_vault="^\\{\"event\":\"room_log\",.*\"roomID\":$vault,.*\"status\":\"verified\",.*"
+in_vault+="\"members\":\\[$user_a,$user_n\\],\"managers\":\\[$user_a\\],"
+expect_event n "$in_vault" "$start_n" "client n is not in the encrypted room in o's place"
+start_n=$(lines n)
+expect_ok a send "$vault" "welcome back"
+expect_event n "^\\{\"event\":\"room_(chat|opened)\",.*\"roomID\":$vault,.*\"welcome back\"" \
+	"$start_n" "client n cannot read in the encrypted room"
+
+# replaced_entry CLIENT ACTOR OLD NEW NEW_NAME ROLES ROOMS: the one entry of the log about OLD.
+replaced_entry() {
+	local start line
+	start=$(lines "$1")
+	expect_ok "$1" moderation-log "about=$4"
+	line=$(wait_for_match "$1" "^\\{\"event\":\"moderation_log\",.*\"aboutID\":$4," "$start") ||
+		fail "client $1 got no moderation log of account $4"
+	[[ "$line" =~ \"action\":\"replace-account\",[^}]*\"actorID\":$2,[^}]*\"targetID\":$3,[^}]*\"rolesAdded\":\"$6\",[^}]*\"newID\":$4,\"newUserName\":\"$5\",\"roomsAdded\":$7\} ]] ||
+		fail "the log does not say who took whose place: $line"
+	echo "    $1< ${BASH_REMATCH[0]}"
+	[[ $(grep -o '"action":"' <<<"$line" | wc -l) == 1 ]] ||
+		fail "the log has more than one entry about the new account: $line"
+}
+replaced_entry a "$user_a" "$user_o" "$user_n" "$nickname_n" "adm-keepers-$run_tag" 2
+expect_ok a roles-delete "$keepers"
+
+echo "==> [admin] new account: the only admin lost theirs"
+nickname_m="adm-m-$run_tag"
+start_client m "$nickname_m"
+expect_connected m
+start_m=$(lines m)
+make_admin "$nickname_m"
+expect_event m "^\\{\"event\":\"account_updated\",.*\"isAdmin\":true," "$start_m" \
+	"client m did not become an admin"
+expect_ok m status
+[[ "$last_result" =~ \"userID\":([0-9]+), ]] || fail "client m's status has no userID"
+user_m=${BASH_REMATCH[1]}
+start_a=$(lines a)
+start_m=$(lines m)
+expect_ok m admin-replace-account "$user_a" "$user_m" confirm
+expect_event m "^\\{\"event\":\"admin_replaced_account\",.*\"confirmed\":true,\"name\":\"$nickname_a\"," \
+	"$start_m" "client m did not take a's place"
+expect_event a "^\\{\"event\":\"session_ended\",.*\"reason\":\"$replaced_reason\"," "$start_a" \
+	"client a's session did not end"
+expect_event m "^\\{\"event\":\"account_updated\",.*\"isAdmin\":true,.*\"nickname\":\"$nickname_a\"" \
+	"$start_m" "client m does not have a's name"
+admin_sql "DO \$\$ BEGIN IF (SELECT string_agg(h.user_id::text, ',') FROM user_server_roles h
+	JOIN server_roles r ON r.id = h.role_id WHERE r.builtin AND h.user_id IN ($user_a, $user_m))
+	<> '$user_m' THEN RAISE EXCEPTION 'the old account is still an admin'; END IF; END \$\$"
+echo "==> [admin] new account passed"
+
+stop_client m
+stop_client n
+stop_client o
 stop_client d
 stop_client c
 stop_client b

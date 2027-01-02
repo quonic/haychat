@@ -17,7 +17,8 @@ The window opens at once; connecting happens in the background.
   a code: the server then shows its sign-up screen even if anyone may sign up there (see
   [Signing up](#signing-up)). If you already have an account, on another computer or in a backup
   of its keys, click **Restore from a key backup…** instead (see
-  [Your computers](#your-computers)).
+  [Your computers](#your-computers)). If you lost the computer and have neither, read
+  [I lost my computer](#i-lost-my-computer): it is quick.
 - **Settings.** The gear button at the bottom of the server rail opens the same screen later, to
   change the global display name, add servers (with the same **I have an invite code**
   choice), and open a server's own settings from the server list. Changing the global name
@@ -243,6 +244,25 @@ the question appears, so that a double click in the browser does not answer it, 
 the HayChat window gets the keyboard. The same goes for other questions that appear by themselves,
 such as the one about a server's changed key, and what the page asks before it restores a key
 backup.
+
+### I Lost My Computer
+
+Your only computer is gone or broken, and you have no other one with HayChat and no backup?
+
+1. **Make a new account.** Install HayChat, and connect to the same server as the first time. Your old
+   name may be taken; take another one for now. If the server wants an invite code, ask an admin.
+2. **Call an admin,** the person who runs the server, so that they hear or see that it is you. The
+   phone is fine, and so is a voice call in HayChat. Tell them the name of your new account.
+
+That is all. The admin puts your new account in the place of the old one: you get your name, your
+roles and your rooms back, and nobody can use the old account any more. To some rooms somebody has to
+add you again; the admin sees which. The messages on the server stay, but encrypted ones from before,
+also your direct messages, cannot be read with the new account.
+
+### When Somebody Else Has a New Account
+
+You may see two accounts of a friend, "bob" and "bob (old)". Write to "bob". If you want to be sure
+that it is them, call them, as the admin did.
 
 ## Rooms, Direct Messages and Unread Counts
 
@@ -1679,6 +1699,7 @@ the server, you included, with an online dot, **Admin** and **Banned** badges, a
 - A ban also takes the person out of every encrypted room, also rooms you are not in. **Unban**
   does not bring them back: somebody has to add them to each room again.
 - **Make admin**, **Remove admin** and **Unban** act at once.
+- **Has a new account…** is for somebody who [lost their account](#a-friend-lost-their-account).
 - Under a banned account stands when it was banned, by whom, and why. HayChat loads at most
   10,000 bans, those of the newest accounts. A line above the list says when the server has more;
   an admin finds the others in the [Moderation Log](#moderation-log) by searching for the person.
@@ -1697,13 +1718,37 @@ buttons for these (others are not shown at all); and the [roles](#roles) with **
 and the [reports](#reports) of its rooms with **Manage messages**. A line at the top names its
 highest role: a button is greyed out for everyone, and every role, that does not rank below it.
 
+### A Friend Lost Their Account
+
+Somebody lost their computer, made a new account and calls you. Only do this if you have seen or
+heard that it is them: whoever has the new account gets everything the old one had on the server.
+
+1. Server settings → **Admin**. Find their **old** account and press **Has a new account…**.
+2. Click their **new** account. The newest come first, with the day they were made and who is online;
+   the box searches by name.
+3. Read what will change, and press **Replace account**.
+
+The new account now has the old one's name, roles and rooms, and the old one is banned and called
+"bob (old)". If the old account was an admin, the new one is an admin now; HayChat says so before.
+
+Encrypted rooms are left to do. The list names each with the people who can add your friend there;
+where you can, press **Add**. Ask the others, or tell your friend to ask them.
+
+Was it the wrong account? **Unban** the old one, and take the roles and rooms from the new one by
+hand. The old one keeps its roles meanwhile, but you have to give it its name, **Make admin** and its
+encrypted rooms again.
+
+You cannot do this to the account you are using. If you lost your own, sign in with the new one and
+ask another admin. If there is none, whoever runs the server makes your new account an admin first
+([how](../deploy/README.md#the-only-admin-lost-their-account)).
+
 ### Moderation Log
 
 Admins (only admins) find **Moderation log** in Server settings after **Removed files**. It lists
 everything done to accounts and roles, newest first, by admins and by holders of roles: who made
 or removed an admin, renamed, kicked, banned, unbanned or restricted somebody or stopped their
-video, gave or took roles, and who made, changed, moved or deleted a role, with the time, the
-reason, and what was different before. Names are those of that time, with today's behind them when
+video, gave or took roles, put somebody's new account in the place of the old one, and who made,
+changed, moved or deleted a role, with the time, the reason, and what was different before. Names are those of that time, with today's behind them when
 it changed. Under a ban stand the encrypted rooms that could not be changed and still listed the
 person, also when a moderator made the ban: ban them again to retry. Roles that somebody got from an
 invite code are there too, as given by whoever made the code. **Load more** goes back further;

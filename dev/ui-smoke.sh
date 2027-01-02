@@ -197,6 +197,11 @@ set -euo pipefail
 #  21. a name that somebody else set (#86): SQL renames heidi's account without the lock. Her
 #      window keeps that name through its sign-in, Server settings → Profile says which one the
 #      server has, and the button there gets her own back, which SQL must find.
+#  22. a new account for an old one (#467): judy, an admin, has ivan's old account with a role and
+#      in an encrypted room, and his new one without either. In her window she presses Has a new
+#      account… in the old one's row, chooses the new one, goes back, chooses it again, reads what
+#      would change, and presses Replace account. The result names the encrypted room, and Add
+#      there lets the new account in: its client must get the role, the name and the room.
 #
 # Under --all the server holds every earlier proof's accounts, so the Admin section is several
 # screens long: the script reaches each control with `scroll-until`, never by a fixed scroll.
@@ -1480,6 +1485,22 @@ screenshot $screenshot_dir/99-own-name.bmp
 quit
 EOF
 
+# Step 22's window; what it clicks is known only when ivan's accounts are there, so it is written
+# then, and its pictures are named here.
+nickname_judy="ui-judy-$run_tag"
+nickname_ivan="ui-ivan-$run_tag"
+nickname_new_ivan="ui-new-ivan-$run_tag"
+ivans_role="ui-helpers-$run_tag"
+ivans_room="ui-ivans-$run_tag"
+replace_script="$work_dir/replace.ui"
+replace_shots=(
+	"$screenshot_dir/100-new-account-choose.bmp"
+	"$screenshot_dir/101-new-account-check.bmp"
+	"$screenshot_dir/102-new-account-done.bmp"
+	"$screenshot_dir/103-new-account-added.bmp"
+	"$screenshot_dir/104-new-account-log.bmp"
+)
+
 # Step 17's second window: a new profile on its first-run screen.
 restore_script="$work_dir/restore.ui"
 cat >"$restore_script" <<EOF
@@ -1967,6 +1988,7 @@ while IFS= read -r line; do
 done < <(cat -- "$script" "$small_script" "$restore_script" "$devices_script" "$removed_script" \
 	"$late_script" "$stolen_script" "$lost_script" "$carol_script" "$rename_script")
 [[ ${#expected_shots[@]} -gt 0 ]] || fail "the GUI script takes no screenshots"
+expected_shots+=("${replace_shots[@]}")
 rm -f -- "${expected_shots[@]}"
 
 # Anything bob printed before the window opens cannot be about alice's new room.
@@ -2790,6 +2812,95 @@ if [[ $rename_status -ne 0 ]] ||
 fi
 [[ $(run_sql "SELECT count(*) FROM users WHERE nickname = '$nickname_heidi'") == 1 ]] ||
 	fail "[name] the server does not have heidi's own name"
+
+echo "==> [ui] judy puts ivan's new account in the place of his old one (#467)"
+start_client judy "$nickname_judy" judy
+expect_connected judy
+make_admin "$nickname_judy"
+wait_for_match judy '^\{"event":"account_updated",.*"isAdmin":true,' >/dev/null ||
+	fail "[new account] judy is no admin"
+start_client ivan "$nickname_ivan"
+expect_connected ivan
+start_client new-ivan "$nickname_new_ivan"
+expect_connected new-ivan
+user_ivan=$(run_sql "SELECT id FROM users WHERE nickname = '$nickname_ivan'")
+user_new_ivan=$(run_sql "SELECT id FROM users WHERE nickname = '$nickname_new_ivan'")
+role_ivan=$(run_sql "INSERT INTO server_roles (name, permissions) VALUES ('$ivans_role', 0)
+	RETURNING id")
+run_sql "INSERT INTO user_server_roles (user_id, role_id) VALUES ($user_ivan, $role_ivan)" >/dev/null
+expect_ok judy room-create text,admin-invite,encrypted,managers=none "$ivans_room"
+room_line=$(wait_for_match judy \
+	"^\\{\"event\":\"room_log\",.*\"logVersion\":1,.*\"access\":3,") ||
+	fail "[new account] judy's encrypted room has no member list"
+[[ "$room_line" =~ \"roomID\":([0-9]+), ]] || fail "[new account] no room ID in $room_line"
+room_ivan=${BASH_REMATCH[1]}
+expect_ok judy room-add "$room_ivan" "$user_ivan"
+ivan_joined="^\\{\"event\":\"room_membership\",.*\"roomID\":$room_ivan,\"joined\":true,"
+wait_for_match ivan "$ivan_joined" >/dev/null || fail "[new account] ivan is not in $ivans_room"
+stop_client judy
+cat >"$replace_script" <<EOF
+wait-text "# general" 15000
+click-id server-settings 1
+wait-text "Display name on this server" 5000
+scroll-until "Only banned" 760 400 2 30000
+click-id admin-members-search 1
+type "$nickname_ivan"
+scroll-until "Has a new account…" 760 400 1 10000
+click-id admin-member-new-account 1 $user_ivan
+wait-id 10000 admin-new-account-choice 1 $user_ivan $user_new_ivan
+click-id admin-new-account-search 1 $user_ivan
+type "NEW-IVAN-$run_tag"
+wait 300
+screenshot ${replace_shots[0]}
+click-id admin-new-account-choice 1 $user_ivan $user_new_ivan
+scroll-until "Replace account" 760 400 1 10000
+click-id admin-new-account-back 1 $user_ivan
+wait-id 5000 admin-new-account-choice 1 $user_ivan $user_new_ivan
+click-id admin-new-account-choice 1 $user_ivan $user_new_ivan
+scroll-until "Replace account" 760 400 1 10000
+wait-text "Only do this if you have seen or heard that it is them, for example in a call." 5000
+wait 700
+screenshot ${replace_shots[1]}
+click-id admin-new-account-confirm 1 $user_ivan
+wait-id 10000 admin-new-account-add 1 $user_ivan $room_ivan
+wait 300
+screenshot ${replace_shots[2]}
+click-id admin-new-account-add 1 $user_ivan $room_ivan
+wait-gone "Add" 10000
+wait 300
+screenshot ${replace_shots[3]}
+click-id admin-new-account-close 1 $user_ivan
+scroll-until "Moderation log" 760 400 4 30000
+scroll-until "$nickname_ivan" 760 400 2 10000
+wait 300
+screenshot ${replace_shots[4]}
+quit
+EOF
+new_ivan_start=$(wc -l <"$work_dir/new-ivan.out")
+ivan_start=$(wc -l <"$work_dir/ivan.out")
+replace_status=0
+SDL_VIDEO_DRIVER=${SDL_VIDEO_DRIVER:-offscreen} SDL_AUDIO_DRIVER=${SDL_AUDIO_DRIVER:-dummy} \
+	SDL_CAMERA_DRIVER=dummy timeout 120 "$client_bin" --ui-script "$replace_script" \
+	--config-dir "$work_dir/profile-judy" --window 1280x800 \
+	>"$work_dir/judy-window.out" 2>"$work_dir/judy-window.err" || replace_status=$?
+sed 's/^/    judy< /' "$work_dir/judy-window.out"
+if [[ $replace_status -ne 0 ]] ||
+	! grep -Fqx '{"event":"ui_script_done","failed":0,"skipped":0}' \
+		"$work_dir/judy-window.out"; then
+	cat "$work_dir/judy-window.err" >&2
+	fail "[new account] judy's window exited with status $replace_status"
+fi
+wait_for_match ivan '^\{"event":"session_ended",.*"kind":"banned",' "$ivan_start" >/dev/null ||
+	fail "[new account] ivan's old account is still there"
+wait_for_match new-ivan "^\\{\"event\":\"account_updated\",.*\"nickname\":\"$nickname_ivan\"," \
+	"$new_ivan_start" >/dev/null || fail "[new account] ivan's new account has not his name"
+wait_for_match new-ivan "$ivan_joined" "$new_ivan_start" >/dev/null ||
+	fail "[new account] ivan's new account is not in $ivans_room"
+[[ $(run_sql "SELECT count(*) FROM user_server_roles
+	WHERE user_id = $user_new_ivan AND role_id = $role_ivan") == 1 ]] ||
+	fail "[new account] ivan's new account has not his role"
+stop_client ivan
+stop_client new-ivan
 
 echo "==> [ui] carol, no admin, deletes bob's message with a role's Manage messages (#154)"
 moderation_start=$(wc -l <"$work_dir/bob.out")
