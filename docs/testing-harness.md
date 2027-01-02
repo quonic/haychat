@@ -157,6 +157,7 @@ to upload, passphrases) is taken as it is, quotes included.
 | `key-import PATH PASSPHRASE` | Replaces this profile's account with the backup's, without asking, and connects to its servers. See [Key Backups](#key-backups). |
 | `key-import-gone PATH PASSPHRASE` | The same, and the computer that wrote the backup is not used any more: it is removed from the account once this one has what was sent to it. See [Devices](#devices). |
 | `key-import-lost PATH PASSPHRASE` | The same, and that computer was lost or stolen after the backup was made: it is removed at once, and called lost since then. |
+| `new-account NAME` | Gives this profile a new account with that name, on the same servers. A `new_account` event follows. See [New Account](#new-account). |
 | `key-add-messages PATH PASSPHRASE` | Adds the messages of this account's backup that the profile lacks, and changes nothing else. A `key_messages` event follows. See [Key Backups](#key-backups). |
 | `cache-stats room\|dm ID` | What the message cache's file of encrypted room ID, or of the direct conversation with account ID, holds (#85). `ok` means it was asked; the answer is a `message_cache` event with `action` `stats`, once everything cached before is on the disk. See [Message Cache](#message-cache). |
 | `sync-status` | How far this client has fetched the encrypted messages of the selected server (#85). See [Message Sync](#message-sync). |
@@ -1374,6 +1375,38 @@ selected while its window has input focus; the harness has no window, so nothing
 counts deterministic for scripts: `send` selects its room, but nothing clears a badge behind
 the agent's back.
 
+### New Account
+
+`new-account NAME` (#468, `client/headless_new_account.odin`) does what **Make a new account…** in
+Settings → Devices does ([client configuration](client-configuration.md#a-new-account)): the profile
+gets a new account with that name, on the same servers. It asks nothing and makes no backup, so send
+`key-export` first if the old account is still needed. The answer is only that it has begun. It can
+take 3 seconds, and a `new_account` event says what came of it:
+
+```json
+{"event":"new_account","error":"","identityPublicKey":"<hex>","isStillListed":false}
+```
+
+`identityPublicKey` is the account that the profile has now, which after an `error` is the old one.
+`isStillListed` is true when the old account has other computers and no server has confirmed that this
+one is off their list: always when the account has a passphrase, because the command does not take one.
+The old account's sessions end as after a `key-import`: without a `disconnected` event, and the next
+`connected` has another server ID. `--name` sets the name at every start, so start the client with the
+new one afterwards.
+
+`./dev.sh live --new-account` runs `dev/new-account-proof.sh` (also part of `--all`), with a server and
+a database of its own (UDP port `HAYCHAT_NEW_ACCOUNT_PROOF_PORT`, default 12355):
+
+1. alice is an admin with two computers, and one gets a new account. The server has it under another
+   account ID, as no admin, and that computer is off alice's list. None of the old account's keys is
+   in a file of the profile. What bob writes to alice comes to her other computer alone, and what he
+   writes to the new account only to that one.
+2. A copy of the old profile is refused, and after a restart the new account is the same.
+3. carol backs up her account before the new one. On another computer the file brings her back, with
+   what bob wrote to her before, and her two accounts write to each other.
+4. The server becomes Invite only. erin's new account gets `registration_required`, is not in, and
+   the server has no such account. With a code it signs up.
+
 ## Registration
 
 Protocol 25 (#43 G2, plan D12-D19). A key without an account on a server that is not Open, or
@@ -2105,7 +2138,8 @@ It never stops the PostgreSQL that `HAYCHAT_DATABASE_*` names. It makes a second
 temporary directory on the database host, on port 5433 (`HAYCHAT_DATABASE_PROOF_PG_PORT`), through
 `COPY ... TO PROGRAM`, and deletes it again; the role must therefore be a superuser, as in the
 throwaway pod. Its servers use UDP ports 12348 to 12353 (`HAYCHAT_DATABASE_PROOF_PORT`). The device
-proof's server uses 12354 ([Devices](#devices)).
+proof's server uses 12354 ([Devices](#devices)), and that of the new account proof 12355
+([New Account](#new-account)).
 
 ### Step Timeouts
 
@@ -2612,6 +2646,12 @@ The account's passphrase (`client/view_account_passphrase.odin`) is below the li
 it gets `passphrase-choose` for a key backup; use `attach-file` instead. The key is made on a thread of
 its own, so wait for the text that follows.
 
+A new account (`client/view_new_account.odin`) begins with `devices-new-account` at the bottom of the
+list, or `not-mine-new-account` on the page after "No, it was not me". Its page has `new-account-name`,
+`new-account-backup`, `new-account-accept` (the box), `new-account-confirm`, which does nothing before
+the box is ticked, and `new-account-cancel`. The backup has the widgets of **Add a computer…** and then
+`new-account-go-on`, and the page afterwards `new-account-done`.
+
 The notice above the panes, and the same one in the tab, has `device-notice N`, by its answer: 1 yes,
 a copy is in use; 2 no; 3 add this computer again; 4 choose which one goes; 5 see your devices; 6 the
 other one no longer exists; 7 it was me; 8 remove it; 9 enter the passphrase; 10 protect this account,
@@ -2870,6 +2910,8 @@ verified.
 Step 21 (#86) opens a window of heidi's, whose account SQL renamed without the lock: Server
 settings → Profile must say "This server has you as …", and **Use "…"** below it signs in again
 with the name set in the client, which SQL must then find.
+Step 22 (#468) is heidi's new account in the same window: **Make the new account** does nothing before
+the box is ticked, the backup is written first, and after it SQL must have both of her accounts.
 `dev/ui-smoke.sh 127.0.0.1:12345` also runs on the host against any server.
 
 ### Pictures in the Window

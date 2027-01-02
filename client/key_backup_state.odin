@@ -63,6 +63,10 @@ KeyBackupJob :: struct {
 	parameters: KeyBackupParameters, // Export
 	account:    ^AccountKeyJob, // Lock, owned
 	noMessages: bool, // Lock: for the Export that follows
+	// Export before this computer gets a new account: what takes it off this one's list
+	// (newAccountSignRemoval). Owned.
+	leaves:     bool,
+	removal:    string,
 	// owned: what Export writes, what Open read and Stage goes on with; Add needs its messages
 	contents:   KeyBackupContents,
 	devices:    KeyBackupDevices, // Stage
@@ -290,6 +294,9 @@ keyBackupJobWork :: proc(job: ^KeyBackupJob) {
 			&job.export if job.worker != nil else nil,
 			&job.progress,
 		)
+		if job.leaves && job.err == .None {
+			job.removal = newAccountSignRemoval(job.contents)
+		}
 		KeyBackupContents_deinit(&job.contents)
 	case .Open:
 		job.err = keyBackupReadFile(job.path, job.passphrase, &job.contents)
@@ -406,6 +413,7 @@ keyBackupJobFree :: proc(job: ^KeyBackupJob) {
 	delete(job.path)
 	delete(job.directory)
 	delete(job.importID)
+	delete(job.removal)
 	MessageCacheImport_deinit(&job.add)
 	KeyBackupContents_deinit(&job.contents)
 	free(job)
@@ -443,17 +451,17 @@ State_keyBackupPercent :: proc(state: ^State) -> int {
 // ── Settings → Keys ──────────────────────────────────────────────
 
 // Whether the section is on screen: Settings' Keys tab, or the first run's restore, which is
-// the same tab without the others. Add a computer… (Settings → Devices) is its export with other
-// words around it.
+// the same tab without the others. Add a computer… (Settings → Devices), and the backup before this
+// computer gets a new account, are its export with other words around it.
 State_keyBackupShown :: proc(state: ^State) -> bool {
-	return state.settingsOpen && (state.settings.tab == .Keys || State_addingComputer(state))
+	return state.settingsOpen && (state.settings.tab == .Keys || State_exportsInDevices(state))
 }
 
-State_addingComputer :: proc(state: ^State) -> bool {
+State_exportsInDevices :: proc(state: ^State) -> bool {
 	return(
 		state.settingsOpen &&
 		state.settings.tab == .Devices &&
-		state.devices.page == .Add \
+		(state.devices.page == .Add || state.devices.page == .NewAccountBackup) \
 	)
 }
 
@@ -575,6 +583,9 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 			// One that does not open the account key is not the account's.
 			setResult(form, &form.exportError, State_accountKeyErrorText(state, job.err, false))
 			return true
+		}
+		if job.leaves && state.devices.page == .NewAccountBackup {
+			State_newAccountBackedUp(state, job.path, &job.removal)
 		}
 		setResult(form, &form.exportedPath, job.path)
 		form.exportedSkipped = job.export.skipped
@@ -857,6 +868,7 @@ State_keyBackupExportTo :: proc(state: ^State, path: string) {
 @(private = "file")
 State_keyBackupExport :: proc(state: ^State, job: ^KeyBackupJob) {
 	job.kind = .Export
+	job.leaves = state.devices.page == .NewAccountBackup
 	if _, message := State_collectKeyBackup(state, &job.contents); len(message) > 0 {
 		setResult(&state.keyBackup, &state.keyBackup.exportError, message)
 		keyBackupJobFree(job)

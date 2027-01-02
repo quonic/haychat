@@ -1408,12 +1408,12 @@ others. A name that you give on this computer stays as it is here.
    - *Two went at once?* The page after the restore lists the computers that are still on your account, with
      **Remove…** beside each. The file may not know all of them. The others come when HayChat has signed in,
      so wait for that.
-   - Without a backup nobody can lock it out for you. Ask an admin to ban your account, make a new one, and
-     tell your contacts another way.
+   - Without a backup nobody can lock it out for you. Ask an admin to ban your account,
+     [make a new one](#making-a-new-account), and tell your contacts another way.
 3. **Read the orange text on the next page.** It says how your account's key was kept on that computer.
    - *Without a passphrase:* whoever has the computer has your account, and can add the computer again.
-     If it is in somebody else's hands, make a new account, ask an admin to ban the old one, and tell
-     your contacts. The same goes for a passphrase that was short or that you use elsewhere.
+     If it is in somebody else's hands, [make a new account](#making-a-new-account), ask an admin to ban the
+     old one, and tell your contacts. The same goes for a passphrase that was short or that you use elsewhere.
    - *Locked with your passphrase:* whoever has it can try passphrases for as long as they like. Five
      random words hold. Another passphrase now does not help, because the key on that computer still
      opens with the old one.
@@ -1556,7 +1556,7 @@ connected since you set the passphrase.
 - **You do not know it any more?** Settings → Devices → **Change it…** → **I do not know it any
   more**. A key backup that you made with another passphrase still opens your account with that one,
   and then you can set a new passphrase. Without such a file nobody can help. To add computers again
-  you then need a new account, so use the old one as long as you can to tell people.
+  you then need [a new account](#making-a-new-account), so use the old one as long as you can to tell people.
 - **"The key that is still on this computer without one is deleted as soon as HayChat has signed in to
   a server."** The computer has just got a key of its own, and a server has to know that before
   the account's key can go. Connect to one of your servers.
@@ -1566,7 +1566,7 @@ connected since you set the passphrase.
   without asking. If it was not you, do [these steps](#was-it-you-who-set-a-new-passphrase).
 - **"No passphrase can be set on this computer."** Your account has had 64 computers, counting the
   ones that you removed, and that is as many as it can have. Setting the passphrase would need one
-  place more. Make a new account and tell your contacts.
+  place more. [Make a new account](#making-a-new-account) and tell your contacts.
 - **"Your account needs its passphrase once."** Computers were added or removed on several of your
   computers before those had heard of each other. HayChat brings that together with the passphrase.
   Until you have typed it, this computer receives messages but cannot send any.
@@ -1598,12 +1598,45 @@ After a **No**, HayChat shows you these steps:
    and nobody can change that for this account.
 2. **Talk to your admin,** by voice or camera, so that they hear or see that it is you. Somebody else can
    write in your name. If you are on several servers, talk to the admin of each.
-3. **Make a new account,** and use only that one from now on.
+3. **Make a new account,** and use only that one from now on. The button for it is there, and
+   [below](#making-a-new-account) is what it does.
 4. **The admin bans the old account,** and gives the new one its roles and rooms.
 5. **Tell your friends,** by voice or camera too.
 
 You find the steps again in Settings → Devices → **What you have to do…**. If you clicked **No** by mistake,
 **It was me after all** is there too.
+
+### Making a New Account
+
+You need one if somebody else can use yours, or if nobody knows its passphrase any more. Settings →
+Devices → **Make a new account…**, at the bottom of the page. Then you are somebody new on this computer.
+
+| What stays | What goes |
+| --- | --- |
+| Your servers. HayChat connects to them with the new account at once | Your old account, with its passphrase and the check marks of your contacts |
+| Your settings | The encrypted messages of the old account: the new one cannot read them |
+| | Your roles and rooms, until an admin gives them to the new account |
+| | A call that is running, and everything that is not sent yet |
+
+1. **Are you an admin?** The page says on which servers. The new account is none there. If nobody else
+   is one, make somebody an admin first who can give it back to you.
+2. **Pick a name.** Your old account keeps its name on the servers, so the new one needs another. HayChat
+   suggests yours with a number behind it. An admin can give you the old name back later.
+3. **Back up the old account first…** saves the old account with its messages in a file, which is an
+   ordinary [key backup](#backing-up-your-keys). Without it nobody can give you them back.
+4. Tick **I accept that the old account is gone from this computer**, and click **Make the new account**.
+5. **Call the person who runs your server** (an admin), so that they hear or see that it is you and can give
+   the new account the roles and rooms of the old one. If somebody else can use the old account, ask them to ban it, and
+   tell your friends, by voice or camera too.
+
+A server that needs an invite code asks for one again. Its admin can give you one.
+
+- **Your other computers** keep the old account, and this one is taken off their list. If HayChat cannot
+  do that, the last page says so: remove this computer there, under Settings → Devices. To use the new
+  account on one of them too, choose [**Add a computer…**](#your-computers) here and restore that file
+  there. It takes the place of the old account on that computer.
+- **Reading the old messages later:** restore the backup on a computer that does not have the new account.
+  Over the new one it would take its place.
 
 ## Administration
 

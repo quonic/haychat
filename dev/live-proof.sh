@@ -13,7 +13,7 @@ set -euo pipefail
 # Usage: dev/live-proof.sh [--all | --harness | --admin | --access | --e2ee | --key-backup |
 #                          --message-cache | --message-sync | --registration | --sign-in |
 #                          --attachments | --pictures | --edits | --reports | --devices |
-#                          --database | --voice | --video | --ui | --sql | --measure |
+#                          --new-account | --database | --voice | --video | --ui | --sql | --measure |
 #                          --e2ee-measure | test_name...]
 #   (no arguments)  the startup auth proof
 #   --all           also the two-client room chat, direct message and voice proofs, the headless
@@ -21,6 +21,7 @@ set -euo pipefail
 #                   key proof, the key backup proof, the message cache and message sync
 #                   proofs, the registration proof, the sign-in proof, the attachment and picture
 #                   proofs, the message edit proof, the message report proof, the device proof,
+#                   the new account proof,
 #                   the database connection proof, the two-process voice proof, the GUI automation
 #                   smoke test, the server SQL proofs, and the startup failure exit check (what CI
 #                   and `./dev.sh ci` run)
@@ -99,6 +100,10 @@ set -euo pipefail
 #                   new devices that come from a copied profile or a key backup, what an account's
 #                   devices tell each other, and the passphrase that locks the account's key on all
 #                   of them
+#   --new-account   only the new account proof (dev/new-account-proof.sh, #468), on a server of its
+#                   own: a computer whose new account is somebody new on the same server, off the
+#                   old account's list, with the old one back from its key backup on another
+#                   computer, and a server with invites that asks the new one for a code
 #   --database      only the database connection proof (dev/database-proof.sh, #74, #276, #291),
 #                   with servers and a second PostgreSQL cluster of its own: a second server on the
 #                   same database is refused, or waits for one that stops; the server's sessions
@@ -392,6 +397,7 @@ run_pictures=false
 run_edits=false
 run_reports=false
 run_devices=false
+run_new_account=false
 run_database=false
 run_voice=false
 run_video=false
@@ -418,6 +424,7 @@ if [[ $# -gt 0 ]]; then
 			run_edits=true
 			run_reports=true
 			run_devices=true
+			run_new_account=true
 			run_database=true
 			run_voice=true
 			run_video=true
@@ -480,6 +487,10 @@ if [[ $# -gt 0 ]]; then
 		--devices)
 			tests=()
 			run_devices=true
+			;;
+		--new-account)
+			tests=()
+			run_new_account=true
 			;;
 		--database)
 			tests=()
@@ -770,6 +781,13 @@ if [[ "$run_devices" == true ]]; then
 	echo "==> [live] running dev/device-proof.sh"
 	run_step 600 "dev/device-proof.sh" env HAYCHAT_SERVER_BIN="$plain_server_bin" \
 		dev/device-proof.sh
+fi
+
+# The same on UDP port 12355.
+if [[ "$run_new_account" == true ]]; then
+	echo "==> [live] running dev/new-account-proof.sh"
+	run_step 300 "dev/new-account-proof.sh" env HAYCHAT_SERVER_BIN="$plain_server_bin" \
+		dev/new-account-proof.sh
 fi
 
 # It leaves the running server and its database alone: its own servers (UDP ports 12348 to 12353)

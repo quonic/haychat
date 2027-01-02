@@ -15,7 +15,8 @@ import "ui"
 // keys-done; keys-add-messages, keys-confirm-export, keys-accept (the box), keys-confirm,
 // keys-confirm-cancel, keys-writer-gone, keys-writer-in-use, keys-replace with a number;
 // settings-restore-keys (first run). Add a computer… has the export's, and
-// keys-other-words, keys-own-passphrase, keys-add-computer-done.
+// keys-other-words, keys-own-passphrase, keys-add-computer-done. The backup before a new account
+// has the same, and new-account-go-on.
 
 KEY_BACKUP_EXPORT_INTRO ::
 	"Your account is a set of keys that only your computers have. If they are lost, nobody " +
@@ -448,6 +449,64 @@ viewAddComputer :: proc(
 	}
 	serverSettingsWrapped(ctx, column, ADD_COMPUTER_WARNING, theme.warning)
 	_ = ui.cutTop(column, sectionGap)
+	return viewExportInDevices(state, ctx, column, scrollID, area)
+}
+
+NEW_ACCOUNT_BACKUP_TEXT ::
+	"HayChat writes a file with your old account, its contacts and its messages. It is locked with " +
+	"a passphrase. With the file and the passphrase you can read the old messages later, on a " +
+	"computer that does not have the new account."
+NEW_ACCOUNT_BACKUP_SAVED_TEXT ::
+	"Keep the file, and do not forget its passphrase. Whoever has both has the old account."
+
+// Settings → Devices → Make a new account… → Back up the old account first…. Returns whether the
+// page is done with.
+viewNewAccountBackup :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+	scrollID: ui.ID,
+	area: ui.Rect,
+) -> (
+	back: bool,
+) {
+	form := &state.keyBackup
+	theme := ctx.theme
+	sectionGap := ui.dp(ctx, SETTINGS_SECTION_GAP)
+	removalHeading(ctx, column, "Back up the old account")
+	if len(form.exportedPath) == 0 {
+		serverSettingsWrapped(ctx, column, NEW_ACCOUNT_BACKUP_TEXT, theme.fg)
+		_ = ui.cutTop(column, sectionGap)
+		return viewExportInDevices(state, ctx, column, scrollID, area)
+	}
+	saved := fmt.tprintf("Saved to %s", form.exportedPath)
+	serverSettingsWrapped(ctx, column, saved, theme.success)
+	viewKeyBackupSkipped(ctx, column, form.exportedSkipped)
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+	serverSettingsWrapped(ctx, column, NEW_ACCOUNT_BACKUP_SAVED_TEXT, theme.fg)
+	_ = ui.cutTop(column, sectionGap)
+	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
+	// It comes by itself when the file is written.
+	ui.beginGuard(ctx, ui.idOf("new-account-backup-guard"))
+	defer ui.endGuard(ctx)
+	return serverSettingsButton(ctx, &row, ui.idOf("new-account-go-on"), "Go on", .Primary)
+}
+
+// The export's fields and buttons on a page of Settings → Devices, and why it did not work. Returns
+// whether the user wants to go back.
+@(private = "file")
+viewExportInDevices :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+	scrollID: ui.ID,
+	area: ui.Rect,
+) -> (
+	back: bool,
+) {
+	form := &state.keyBackup
+	theme := ctx.theme
+	labelGap := ui.dp(ctx, SETTINGS_LABEL_GAP)
 	row: ui.Rect
 	action := viewKeyBackupExport(state, ctx, column, &row, "Choose where to save it…")
 	if form.phase != .Exporting {
