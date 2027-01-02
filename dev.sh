@@ -83,6 +83,8 @@ Checks (each run uses fresh containers and a throwaway database):
                         in ci),
                         --ui drives the real window offscreen (screenshots: see below)
   ci                    check, then live: exactly what Forgejo CI runs
+  crash-report          after a failed run: what crashed in the last two hours, and the stack
+                        traces when it was the dev image's compiler (CI runs this itself)
 
 Dev environment (pod "$POD": PostgreSQL + server, state kept in volumes):
   up                    build the server from the working tree and start the pod
@@ -438,6 +440,47 @@ run_ci() {
 		'./check.sh && dev/live-proof.sh --all'
 }
 
+# The kernel hands a crash inside a container to the host's systemd-coredump, which knows the process
+# but not its program: that file exists only in the image. So `coredumpctl info` has addresses and no
+# names, and gdb reads the dump in a container of the same image instead. gdb is installed there when
+# it is needed, which takes seconds; in the image it would cost every CI run its download.
+# CI calls this after a failed step on a machine that is deleted afterwards (#403).
+cmd_crash_report() {
+	# A crashed process ends only when its dump is stored (kernel.core_pipe_limit), so a step that
+	# failed because of it ends after that.
+	local dump_dir=/var/lib/systemd/coredump dumps=()
+	if [[ -d "$dump_dir" ]]; then
+		mapfile -t dumps < <(find "$dump_dir" -maxdepth 1 -name 'core.*' -mmin -120 \
+			-printf '%T@ %p\n' | sort -rn | cut -d' ' -f2-)
+	fi
+	if [[ ${#dumps[@]} -eq 0 ]]; then
+		log_step "No program left a core dump in $dump_dir in the last two hours"
+		return 0
+	fi
+	log_step "Core dumps of the last two hours (program.user.boot.process.time), newest first"
+	printf '%s\n' "${dumps[@]##*/}"
+
+	if ! podman image exists "$(image_ref)"; then
+		log_step "The dev image is not built, so there are no stack traces"
+		return 0
+	fi
+	# Only the compiler's program file is in the image; the rest was mostly built in the container
+	# that is gone. What ran there under another user (PostgreSQL) cannot be read from here.
+	local dump traced=0
+	for dump in "${dumps[@]}"; do
+		[[ "${dump##*/}" == core.odin.*.zst && -r "$dump" && $traced -lt 3 ]] || continue
+		traced=$((traced + 1))
+		log_step "Stack traces of ${dump##*/}"
+		# shellcheck disable=SC2016  # the container's shell expands it
+		podman run --rm -i --init "$(image_ref)" bash -c '
+			zstd -dcq >/var/tmp/core
+			dnf -y -q install gdb >/var/tmp/dnf.log 2>&1 || { cat /var/tmp/dnf.log; exit 1; }
+			gdb -batch -nx -iex "set debuginfod enabled off" -ex "print \$_siginfo._sifields._sigfault" \
+				-ex "info registers" -ex "x/12i \$pc-32" -ex "thread apply all backtrace 40" \
+				"$ODIN_ROOT/odin" /var/tmp/core 2>&1 | grep -v "^\[New LWP"' <"$dump"
+	done
+}
+
 cmd_up() {
 	ensure_image
 	if pod_exists "$POD"; then
@@ -685,6 +728,7 @@ main() {
 		check) cmd_check "$@" ;;
 		live) cmd_live "$@" ;;
 		ci) cmd_ci "$@" ;;
+		crash-report) cmd_crash_report "$@" ;;
 		up) cmd_up "$@" ;;
 		restart) cmd_restart "$@" ;;
 		down) cmd_down "$@" ;;

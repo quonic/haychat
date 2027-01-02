@@ -285,6 +285,10 @@ job runs as a user without root rights, so anything it needs beyond git, curl, j
 rootless podman must come from a container image. Nothing is cached between runs, so each job
 builds the dev image first.
 
+When a step fails, the job ends with `./dev.sh crash-report`: it lists the programs that left a core
+dump, and prints the compiler's stack traces when it was `odin` itself that crashed. The machine and
+the dump are gone afterwards, so the job's log is the only place where they can be read.
+
 Issue forms (bug report, feature request, documentation) live in `.github/ISSUE_TEMPLATE/`,
 which both Forgejo and GitHub read; Forgejo lists every template directory it finds, so a copy
 under `.forgejo/ISSUE_TEMPLATE/` would show each form twice, and only that directory's
