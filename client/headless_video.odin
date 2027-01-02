@@ -842,7 +842,12 @@ HeadlessVideoRemoteJSON :: struct {
 	frequencyRatio:     f64,
 	offsetMS:           f64,
 	hasOffset:          bool,
-	soundDropped:       map[string]u64,
+}
+
+// What did not get as far as the buffer of a sound that this client listens to, by reason.
+HeadlessVideoSoundDropsJSON :: struct {
+	userID:  int,
+	reasons: map[string]u64,
 }
 
 HeadlessVideoNetworkJSON :: struct {
@@ -869,6 +874,7 @@ HeadlessVideoStatsJSON :: struct {
 	network:   HeadlessVideoNetworkJSON,
 	// Only when the server dropped something (#232).
 	relayDrops: []HeadlessVideoRelayDropsJSON,
+	soundDrops: []HeadlessVideoSoundDropsJSON,
 	error:     string,
 }
 
@@ -1045,7 +1051,7 @@ headlessCommandVideoStats :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 			}
 			append(&remotes, entry)
 		}
-		headlessSoundAppendRemotes(state, session, &remotes)
+		result.soundDrops = headlessSoundAppendRemotes(state, session, &remotes)
 		ClientNetworkWorker_lock(state.networkWorker)
 		network := session.transport.videoStats
 		ClientNetworkWorker_unlock(state.networkWorker)

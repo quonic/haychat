@@ -744,9 +744,9 @@ all too large), and:
   while nothing came at all, as at the beginning of each `pauses`), `duplicates`, `late`,
   `fragmentsAsked`, `fragmentsRepaired`, `nacksSent` and `repairRTTMS` as above, `depthMS` and
   `wantedDepthMS` (how much is buffered and should be), `latenessMS` (how late frames come),
-  `frequencyRatio` (the speed at which it plays, 0.995 to 1.005), `offsetMS` (how far it is ahead of
-  the picture, negative behind; only with `hasOffset`, which needs a decoded picture) and
-  `soundDropped` (what did not get as far as the buffer, by reason).
+  `frequencyRatio` (the speed at which it plays, 0.995 to 1.005) and `offsetMS` (how far it is ahead
+  of the picture, negative behind; only with `hasOffset`, which needs a decoded picture). What did
+  not get as far as the buffer is in `soundDrops`.
 - `network`: channel 3's `datagramsReceived`, `fragmentsDelivered`, `dropped` (by reason:
   `Malformed`, `Replayed`, `TooOld`, `BadTag`, `Inactive`, `FragmentMalformed`, `NotJoined`,
   `WrongRoom`, `SoundNotPlayed`, `FaultDropped`, `BeforeSession`), `datagramsSent`, `enetDropped` (of the datagrams
@@ -757,6 +757,8 @@ all too large), and:
   "reasons":{"StreamRateLimited":12}}` per local stream that lost something, `session` true for
   the drops counted for the whole session; empty when the server reported none. The reasons are
   `common.VideoDropReason`'s names, as in the server's `video_drops_<reason>` status pairs.
+- `soundDrops`: the same of what this client dropped of a sound that it listens to, before it was
+  buffered: `{"userID":7,"reasons":{"NoKey":3}}`.
 
 ### Video Loss Injection
 

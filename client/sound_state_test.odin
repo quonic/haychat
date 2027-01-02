@@ -40,7 +40,8 @@ soundStateTestStream :: proc(
 // Requests of kind for the sound, in order.
 @(private = "file")
 soundStateTestRequests :: proc(kind: VideoControlRequestKind) -> []VideoControlRequest {
-	sync.mutex_guard(&videoControlTestLock)
+	sync.mutex_lock(&videoControlTestLock)
+	defer sync.mutex_unlock(&videoControlTestLock)
 	found := make([dynamic]VideoControlRequest, context.temp_allocator)
 	count := min(videoControlTestCount, VIDEO_CONTROL_TEST_CAPACITY)
 	for request in videoControlTestRequests[:count] {

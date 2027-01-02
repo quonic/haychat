@@ -204,12 +204,13 @@ headlessSoundAppendLocal :: proc(
 	append(list, entry)
 }
 
-// The sounds that this client listens to.
+// Appends the sounds that this client listens to, and returns what it dropped of them.
 headlessSoundAppendRemotes :: proc(
 	state: ^State,
 	session: ^VideoSession,
 	list: ^[dynamic]HeadlessVideoRemoteJSON,
-) {
+) -> []HeadlessVideoSoundDropsJSON {
+	drops := make([dynamic]HeadlessVideoSoundDropsJSON, 0, 4, context.temp_allocator)
 	snapshot: [SOUND_LISTENS_MAX]SoundPlayStats
 	count := SoundPlayout_stats(&session.sound, &snapshot)
 	for &stats in snapshot[:count] {
@@ -243,11 +244,17 @@ headlessSoundAppendRemotes :: proc(
 			offsetMS          = stats.earlyMS,
 			hasOffset         = stats.hasEarly,
 		}
-		entry.soundDropped = make(map[string]u64, allocator = context.temp_allocator)
-		for dropped, reason in stats.drops {
-			if dropped > 0 {
-				entry.soundDropped[fmt.tprintf("%v", reason)] = dropped
+		dropped := HeadlessVideoSoundDropsJSON {
+			userID  = stats.userID,
+			reasons = make(map[string]u64, allocator = context.temp_allocator),
+		}
+		for count, reason in stats.drops {
+			if count > 0 {
+				dropped.reasons[fmt.tprintf("%v", reason)] = count
 			}
+		}
+		if len(dropped.reasons) > 0 {
+			append(&drops, dropped)
 		}
 		for sub in state.video.sound.subscriptions {
 			if sub.userID == stats.userID {
@@ -257,6 +264,7 @@ headlessSoundAppendRemotes :: proc(
 		}
 		append(list, entry)
 	}
+	return drops[:]
 }
 
 // ── To the server directly ────────────────────────────────────────
