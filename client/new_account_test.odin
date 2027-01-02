@@ -700,7 +700,7 @@ testANewAccountAndAFullDisk :: proc(t: ^testing.T) {
 	fileWriteTestHook = isFull
 	State_pollNewAccount(state)
 	fileWriteTestHook = nil
-	testing.expect_value(t, state.newAccount.problem, NEW_ACCOUNT_FAILED_LATE_TEXT)
+	testing.expect_value(t, state.newAccount.failure, NEW_ACCOUNT_FAILED_LATE_TEXT)
 	testing.expect_value(t, state.devices.page, DevicesPage.NewAccount)
 	testing.expect_value(t, state.config.public_key, test.old.public_key)
 	testing.expect(t, len(filesWith(test.dir, test.traces)) > 0, "expected the old account there")
@@ -709,6 +709,53 @@ testANewAccountAndAFullDisk :: proc(t: ^testing.T) {
 	confirm(&test)
 	State_pollNewAccount(state)
 	expectNew(t, &test, isStillListed = false)
+}
+
+// It can fail while the user looks at something else. Then the page comes back and says so. After
+// that the notice says that this computer has no new account, until there is one or the computer is
+// on the list again.
+@(test)
+testANewAccountThatFailsIsShown :: proc(t: ^testing.T) {
+	test: NewAccountTest
+	init(t, &test, "hc468_fails")
+	defer destroy(&test)
+	state := &test.state
+	view := &test.view
+	for wasAddedAgain in ([]bool{true, false}) {
+		confirm(&test)
+		State_openSettings(state, .Keys)
+		answer(&test)
+		fileWriteTestHook = proc(step: FileWriteStep, _: string) -> bool {
+			return step == .Write
+		}
+		State_pollNewAccount(state)
+		fileWriteTestHook = nil
+		State_pollNewAccount(state)
+		DevicesViewTest_settle(view)
+		testing.expect_value(t, state.settings.tab, SettingsTab.Devices)
+		testing.expect_value(t, state.devices.page, DevicesPage.NewAccount)
+		isShown := DevicesViewTest_shows(view, NEW_ACCOUNT_FAILED_LATE_TEXT)
+		testing.expect(t, isShown, "expected why")
+		scrollAndClick(t, view, "new-account-cancel")
+		State_closeSettings(state)
+		State_pollNewAccount(state)
+		testing.expect_value(t, len(state.newAccount.name), 0)
+		testing.expect_value(t, State_ownDeviceNotice(state).title, NEW_ACCOUNT_MISSING_TITLE)
+		if !wasAddedAgain {
+			break
+		}
+		testing.expect_value(t, State_becomeDevice(state), DeviceChange.Done)
+		State_pollNewAccount(state)
+		testing.expect(t, !State_newAccountIsMissing(state), "expected it forgotten")
+		PassphraseTest_connect(&test)
+		clearSent()
+	}
+	// A server has the list already, so nobody has to remove this computer on the other one.
+	confirm(&test)
+	State_pollNewAccount(state)
+	expectNew(t, &test, isStillListed = false)
+	notice := State_ownDeviceNotice(state)
+	testing.expect(t, notice.title != NEW_ACCOUNT_MISSING_TITLE, "expected another notice")
 }
 
 // Nothing starts without the box, with a name that no server takes, or twice.
@@ -764,8 +811,19 @@ testTheOldAccountIsBackedUpFirst :: proc(t: ^testing.T) {
 		}
 		State_openDevices(state)
 		State_askNewAccount(state)
+		// The box was for going on without a backup, so it is not ticked any more after Cancel.
+		scrollAndClick(t, &test.view, "new-account-accept")
+		testing.expect(t, state.newAccount.accepted, "expected the box ticked")
 		scrollAndClick(t, &test.view, "new-account-backup")
 		testing.expect_value(t, state.devices.page, DevicesPage.NewAccountBackup)
+		scrollAndClick(t, &test.view, "keys-done")
+		testing.expect_value(t, state.devices.page, DevicesPage.NewAccount)
+		testing.expect(t, !state.newAccount.accepted, "expected the box empty")
+		scrollAndClick(t, &test.view, "new-account-backup")
+		DevicesViewTest_settle(&test.view)
+		for text in ([]string{"The old account's passphrase", NEW_ACCOUNT_PASSPHRASE_NOTE}) {
+			testing.expectf(t, DevicesViewTest_shows(&test.view, text), "expected %q", text)
+		}
 		path := keyBackupTestJoin(test.root, "alice.hckeys")
 		export := &state.keyBackup
 		passphrase := KEY_BACKUP_TEST_PASSPHRASE
@@ -796,6 +854,9 @@ testTheOldAccountIsBackedUpFirst :: proc(t: ^testing.T) {
 		remember(&test)
 		DevicesViewTest_settle(&test.view)
 		testing.expect(t, DevicesViewTest_shows(&test.view, "alice.hckeys"), "expected the file")
+		// The test's cache file is no real one, and the page with the box says so again.
+		skipped := "The kept messages of 1 conversation could not be read and are not in it."
+		testing.expect(t, DevicesViewTest_shows(&test.view, skipped), "expected what is missing")
 
 		scrollAndClick(t, &test.view, "new-account-accept")
 		scrollAndClick(t, &test.view, "new-account-confirm")
@@ -919,7 +980,8 @@ testThePagesOfANewAccount :: proc(t: ^testing.T) {
 	for text in ([]string {
 			NEW_ACCOUNT_DONE_TITLE,
 			"Now call the person who runs your server",
-			"ask them to ban it",
+			"Tell them the name of your new account: Alice 2. On Home it is Alice at home 2.",
+			"ask the admin to ban it",
 			"Your other computers still have this one on their list.",
 		}) {
 		testing.expectf(t, DevicesViewTest_shows(view, text), "expected %q", text)

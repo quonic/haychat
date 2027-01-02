@@ -49,14 +49,19 @@ NewAccountForm :: struct {
 	// computer off the account, "" for none. Both owned.
 	backup:   string,
 	removal:  string,
+	skipped:  int, // Conversations that could not be read, and are not in the file
 	chosen:   string, // The name when it was confirmed. Owned
 	// It is confirmed, and the servers have until then to take that list. 0 if nothing is going on.
 	untilMS:  i64,
 	// The servers that were told.
 	told:     [dynamic]int,
-	isOff:    bool, // config.json has that list
-	isStored: bool, // And a server
+	// config.json has that list, and a server. Both stay after the page is left: until there is a
+	// new account, this computer has none that it can sign in with.
+	isOff:    bool,
+	isStored: bool,
 	problem:  string, // Static
+	// Why there is no new account, after the time that it took. Static
+	failure:  string,
 	made:     NewAccountMade,
 }
 
@@ -264,10 +269,26 @@ State_askNewAccount :: proc(state: ^State) {
 	if State_newAccountIsBusy(state) {
 		return
 	}
-	NewAccountForm_deinit(&state.newAccount)
+	State_newAccountForget(state)
 	append(&state.newAccount.name, newAccountName(state.config.display_name))
 	State_devicesShowPage(state, .NewAccount)
 	State_messageCacheRequestUsage(state)
+}
+
+// What was typed and said on the page, but not that this computer has left the old account.
+@(private = "file")
+State_newAccountForget :: proc(state: ^State) {
+	form := &state.newAccount
+	isOff, isStored := form.isOff, form.isStored
+	NewAccountForm_deinit(form)
+	form.isOff, form.isStored = isOff, isStored
+}
+
+// Whether this computer took itself off the old account's list, and has no new account: that could
+// not be saved. Only for as long as HayChat runs. Later the list says only that somebody removed
+// this computer.
+State_newAccountIsMissing :: proc(state: ^State) -> bool {
+	return state.newAccount.isOff && !State_newAccountIsBusy(state)
 }
 
 // Whether the new account is being made.
@@ -280,21 +301,28 @@ State_newAccountAskBackup :: proc(state: ^State) {
 	if State_newAccountIsBusy(state) {
 		return
 	}
+	// What the user accepted was to go on without the backup.
+	state.newAccount.accepted = false
 	State_keyBackupForget(state)
 	State_devicesShowPage(state, .NewAccountBackup)
 	State_messageCacheRequestUsage(state)
 	State_keyBackupSuggest(state)
 }
 
-// The backup that was written on that page. Takes removal.
-State_newAccountBackedUp :: proc(state: ^State, path: string, removal: ^string) {
+// The backup that was written on that page, without the messages of skipped conversations. Takes
+// removal.
+State_newAccountBackedUp :: proc(
+	state: ^State,
+	path: string,
+	skipped: int,
+	removal: ^string,
+) {
 	form := &state.newAccount
 	delete(form.backup)
 	delete(form.removal)
 	form.backup = strings.clone(path)
 	form.removal, removal^ = removal^, ""
-	// What the user accepted was something else.
-	form.accepted = false
+	form.skipped = skipped
 }
 
 // Why the name cannot be used (static), or "".
@@ -309,6 +337,7 @@ State_confirmNewAccount :: proc(state: ^State) {
 	if State_newAccountIsBusy(state) || !form.accepted {
 		return
 	}
+	form.failure = ""
 	form.problem = State_newAccountNameProblem(state)
 	if len(form.problem) == 0 && state.keyBackup.job != nil {
 		form.problem = NEW_ACCOUNT_BUSY_TEXT
@@ -336,8 +365,11 @@ State_confirmNewAccount :: proc(state: ^State) {
 State_pollNewAccount :: proc(state: ^State) -> bool {
 	form := &state.newAccount
 	if !State_newAccountIsBusy(state) {
+		if form.isOff && State_ownDeviceStanding(state) != .Removed {
+			form.isOff, form.isStored = false, false // It was added again
+		}
 		if (form.made.isDone || len(form.name) > 0) && !State_newAccountShown(state) {
-			NewAccountForm_deinit(form)
+			State_newAccountForget(state)
 		}
 		return false
 	}
@@ -378,11 +410,14 @@ State_makeNewAccount :: proc(state: ^State) {
 	}
 	if made.err != .None {
 		fmt.println("[Error] The new account could not be made:", made.err)
-		form.problem = form.isOff ? NEW_ACCOUNT_FAILED_LATE_TEXT : NEW_ACCOUNT_FAILED_TEXT
+		form.failure = form.isOff ? NEW_ACCOUNT_FAILED_LATE_TEXT : NEW_ACCOUNT_FAILED_TEXT
 		if len(made.backup) > 0 {
 			form.backup, made.backup = made.backup, ""
 		}
 		form.made = made
+		// The user may have looked at something else in the meantime.
+		State_openDevices(state)
+		State_devicesShowPage(state, .NewAccount)
 		return
 	}
 	fmt.println("[Info] This computer has a new account")

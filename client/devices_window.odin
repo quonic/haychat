@@ -314,8 +314,13 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 			return
 		}
 		notice.kind = .Removed
-		if State_canReturnWithKey(state) {
-			notice.canReturn = true
+		notice.canReturn = State_canReturnWithKey(state)
+		if State_newAccountIsMissing(state) {
+			notice.title = NEW_ACCOUNT_MISSING_TITLE
+			notice.text = NEW_ACCOUNT_MISSING_TEXT
+			return
+		}
+		if notice.canReturn {
 			notice.text =
 				"It can no longer sign in. Did you not remove it yourself? Then somebody else can " +
 				"use your account: add this computer again, and then remove every computer that " +

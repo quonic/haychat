@@ -1623,11 +1623,13 @@ Devices → **Make a new account…**, at the bottom of the page. Then you are s
 2. **Pick a name.** Your old account keeps its name on the servers, so the new one needs another. HayChat
    suggests yours with a number behind it. An admin can give you the old name back later.
 3. **Back up the old account first…** saves the old account with its messages in a file, which is an
-   ordinary [key backup](#backing-up-your-keys). Without it nobody can give you them back.
+   ordinary [key backup](#backing-up-your-keys). Without it nobody can give you them back. If some
+   messages could not be read, the page says so before you go on.
 4. Tick **I accept that the old account is gone from this computer**, and click **Make the new account**.
 5. **Call the person who runs your server** (an admin), so that they hear or see that it is you and can give
-   the new account the roles and rooms of the old one. If somebody else can use the old account, ask them to ban it, and
-   tell your friends, by voice or camera too.
+   the new account the roles and rooms of the old one. Tell them the name of the new account: the last page
+   shows it. If somebody else can use the old account, ask the admin to ban it, and tell your friends, by
+   voice or camera too.
 
 A server that needs an invite code asks for one again. Its admin can give you one.
 
@@ -1635,6 +1637,8 @@ A server that needs an invite code asks for one again. Its admin can give you on
   do that, the last page says so: remove this computer there, under Settings → Devices. To use the new
   account on one of them too, choose [**Add a computer…**](#your-computers) here and restore that file
   there. It takes the place of the old account on that computer.
+- **If it could not be saved,** the page says so, and you can try again. This computer may have left the old
+  account already. Then it cannot sign in until it has the new one.
 - **Reading the old messages later:** restore the backup on a computer that does not have the new account.
   Over the new one it would take its place.
 

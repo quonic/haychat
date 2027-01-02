@@ -489,7 +489,8 @@ passphrase: an account that has none yet gets the one its first backup is made w
 It takes the steps of [a restored key backup](#key-backups) in the same order, with the same names,
 so a crash, a full disk or a second client has the same outcome: the profile has the old account or
 the new one, and nothing between. The new account has no key stores, no `account.dat` and no
-messages, so none of the old account's are left.
+messages, so none of the old account's are left. The backup that the page offers always has the
+messages that this computer keeps, and the page says how many conversations could not be read.
 
 | Of the old account's profile | In the new one |
 | --- | --- |
@@ -518,7 +519,9 @@ table. HayChat 0.1.0-rc9 can read the profile: nothing in it is new.
   answers by ending the session. Without an answer, or without the key, the new account is made all the
   same, and the last page says that this computer has to be removed on the other ones.
 - **A client that ends in between** has the old account and may be off its list. It says at the next
-  start that this computer was removed, and Settings → Devices has the new account there too.
+  start that this computer was removed, and Settings → Devices has the new account there too. While
+  HayChat runs, after a new account that could not be saved, it says that this computer has no new
+  account yet. Nothing in `config.json` keeps that.
 - **The only computer of an account** cannot be taken off its list. Its key is deleted here, so nobody
   signs in with it from this computer. Whoever else has the key can, until an admin bans the account.
 

@@ -55,15 +55,22 @@ NEW_ACCOUNT_DONE_TITLE :: "You have a new account on this computer."
 NEW_ACCOUNT_CALL_TEXT ::
 	"Now call the person who runs your server (an admin), so that they hear or see that it is you, " +
 	"and can give this account the roles and rooms of the old one."
+NEW_ACCOUNT_TELL_NAME_TEXT :: "Tell them the name of your new account: %s."
 NEW_ACCOUNT_BAN_TEXT ::
-	"If somebody else can use the old account, ask them to ban it, and tell your friends, by voice " +
-	"or camera too."
+	"If somebody else can use the old account, ask the admin to ban it, and tell your friends, by " +
+	"voice or camera too."
 NEW_ACCOUNT_STILL_LISTED_TEXT ::
 	"Your other computers still have this one on their list. Remove it there, under Settings → " +
 	"Devices."
 NEW_ACCOUNT_OLD_FILE_TEXT ::
 	"Your old account is saved in %s. To read the old messages, restore the file on a computer that " +
-	"does not have the new account."
+	"does not have the new account. Here it would take the place of the new account."
+
+// The notice while there is none (State_newAccountIsMissing).
+NEW_ACCOUNT_MISSING_TITLE :: "This computer has no new account yet."
+NEW_ACCOUNT_MISSING_TEXT ::
+	"It has left your old account, and cannot sign in. Go to Settings → Devices → Make a new " +
+	"account… and try again. The messages that are on it stay here until then."
 
 // The part of the list. Returns whether the button was clicked.
 viewNewAccountSection :: proc(ctx: ^ui.Context, column: ^ui.Rect) -> bool {
@@ -84,6 +91,11 @@ viewNewAccount :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) -> (ba
 	buttonH := ui.dp(ctx, ROW_HEIGHT + 4)
 	isBusy := State_newAccountIsBusy(state)
 	removalHeading(ctx, column, NEW_ACCOUNT_TITLE)
+	if len(form.failure) > 0 {
+		// It can come by itself, and the page opens at its top.
+		serverSettingsWrapped(ctx, column, form.failure, theme.danger)
+		_ = ui.cutTop(column, sectionGap)
+	}
 
 	serverSettingsLabel(ctx, column, "What stays")
 	for text in NEW_ACCOUNT_STAYS {
@@ -141,6 +153,7 @@ viewNewAccount :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) -> (ba
 	if len(form.backup) > 0 {
 		saved := fmt.tprintf("The old account is saved in %s", form.backup)
 		serverSettingsWrapped(ctx, column, saved, theme.success)
+		viewKeyBackupSkipped(ctx, column, form.skipped)
 	} else {
 		row := ui.cutTop(column, buttonH)
 		style := isBusy ? ServerSettingsButtonStyle.Inactive : .Primary
@@ -190,6 +203,8 @@ viewNewAccountDone :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) ->
 	removalHeading(ctx, column, NEW_ACCOUNT_DONE_TITLE)
 	serverSettingsWrapped(ctx, column, NEW_ACCOUNT_CALL_TEXT, theme.fg)
 	_ = ui.cutTop(column, sectionGap)
+	serverSettingsWrapped(ctx, column, newAccountNamesText(state.config), theme.fg)
+	_ = ui.cutTop(column, sectionGap)
 	serverSettingsWrapped(ctx, column, NEW_ACCOUNT_BAN_TEXT, theme.fg)
 	_ = ui.cutTop(column, sectionGap)
 	if made.isStillListed {
@@ -206,4 +221,22 @@ viewNewAccountDone :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) ->
 	ui.beginGuard(ctx, ui.idOf("new-account-done-guard"))
 	defer ui.endGuard(ctx)
 	return serverSettingsButton(ctx, &row, ui.idOf("new-account-done"), "Done", .Primary)
+}
+
+// What an admin finds the account by in a list. In the temporary allocator.
+@(private = "file")
+newAccountNamesText :: proc(config: Config) -> string {
+	name := common.nameInText(config.display_name)
+	text := fmt.tprintf(NEW_ACCOUNT_TELL_NAME_TEXT, name)
+	for server in config.servers {
+		if len(server.display_name) > 0 {
+			text = fmt.tprintf(
+				"%s On %s it is %s.",
+				text,
+				common.nameInText(server.name),
+				common.nameInText(server.display_name),
+			)
+		}
+	}
+	return text
 }

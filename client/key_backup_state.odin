@@ -585,7 +585,7 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 			return true
 		}
 		if job.leaves && state.devices.page == .NewAccountBackup {
-			State_newAccountBackedUp(state, job.path, &job.removal)
+			State_newAccountBackedUp(state, job.path, job.export.skipped, &job.removal)
 		}
 		setResult(form, &form.exportedPath, job.path)
 		form.exportedSkipped = job.export.skipped
@@ -852,7 +852,8 @@ State_keyBackupExportTo :: proc(state: ^State, path: string) {
 	job.passphrase = strings.clone(string(form.exportPassphrase[:]))
 	job.path = strings.clone(path)
 	job.parameters = form.parameters == {} ? KEY_BACKUP_ARGON2ID : form.parameters
-	job.noMessages = form.leaveOutMessages
+	// The page before a new account has no box for it: that file is all that is left of them.
+	job.noMessages = form.leaveOutMessages && state.devices.page != .NewAccountBackup
 	if Config_hasPassphrase(state.config) {
 		State_keyBackupExport(state, job)
 		return
