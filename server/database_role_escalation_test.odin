@@ -426,6 +426,21 @@ escalationTestStep :: proc(conn: pg.Conn, world: ^EscalationTestWorld, step: int
 			describe = fmt.tprintf("give %d the roles %v", target, request.roleIds)
 		}
 		outcome = databaseRoleTestRun(conn, request).outcome
+	} else if kind < 79 {
+		// Protocol 62 (#467): a helper in the place of the admin, or of anybody, or somebody in
+		// a helper's.
+		request := common.DatabaseReplaceAccountRequest {
+			actorUserId = actor,
+			oldUserId   = target,
+			newUserId   = world.users[rand.int_max(len(world.users))],
+			confirmed   = true,
+		}
+		response := databaseExecuteRequest(conn, request)
+		defer IPC__database_query_response_deinit(response)
+		result, ok := response.result.(common.DatabaseReplaceAccountResult)
+		assert(response.success && ok, fmt.tprintf("expected an answer: %s", response.message))
+		describe = fmt.tprintf("put %d in the place of %d", request.newUserId, target)
+		outcome = result.outcome
 	} else {
 		request := common.DatabaseAdminUserRequest {
 			actorUserId  = actor,

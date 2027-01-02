@@ -158,7 +158,7 @@ testModerationLogPagesAndRights :: proc(t: ^testing.T) {
 	testing.expect(
 		t,
 		State_openServerSettings(&state, MODERATION_TEST_SERVER) &&
-		moderationTestSends == [ModerationSend]int{.Log = 1, .Bans = 1},
+		moderationTestSends == [ModerationSend]int{.Log = 1, .Bans = 1, .NewAccounts = 0},
 		"expected an admin's Server settings to ask for the log and the bans",
 	)
 	Page :: common.ServerAdminModerationLogPayload
@@ -433,7 +433,7 @@ testBansFollowTheRightAndTheDirectory :: proc(t: ^testing.T) {
 	account(&state, {.BanMembers})
 	testing.expect(
 		t,
-		moderationTestSends == [ModerationSend]int{.Bans = 1, .Log = 0},
+		moderationTestSends == [ModerationSend]int{.Bans = 1, .Log = 0, .NewAccounts = 0},
 		"expected the bans, and not the log, once BanMembers was given",
 	)
 	bans(
@@ -994,6 +994,19 @@ testModerationLogRowsSayWhatHappened :: proc(t: ^testing.T) {
 				"You kicked robert",
 			},
 			{
+				{
+					action = .ReplaceAccount,
+					newName = "bob (old)",
+					newUserId = 30,
+					newUserName = "bob2",
+					rolesAdded = "helpers, players",
+					roomsAdded = 2,
+				},
+				"vera put the new account bob2 in the place of bob (now robert)|" +
+				"The old account is banned.|The old account is called: bob (old)|" +
+				"Given: helpers, players|Rooms: 2",
+			},
+			{
 				{action = common.ModerationAction(200)},
 				"vera did something this version of HayChat cannot show",
 			},
@@ -1010,7 +1023,8 @@ testModerationLogRowsSayWhatHappened :: proc(t: ^testing.T) {
 		if int(entry.action) <= int(common.ModerationAction.Unrestrict) ||
 		   entry.action == .SetRoles ||
 		   entry.action == .InviteRoles ||
-		   entry.action == .StopVideo {
+		   entry.action == .StopVideo ||
+		   entry.action == .ReplaceAccount {
 			entry.targetUserId = MODERATION_TEST_BOB
 			if len(entry.targetName) == 0 {
 				entry.targetName = "bob"
@@ -1125,7 +1139,7 @@ testHeadlessRankAndModerationCommands :: proc(t: ^testing.T) {
 		t,
 		adminSendBridgeTestLast.permissions ==
 		common.ServerPermissions{.KickMembers, .BanMembers, .RenameMembers, .ManageRoles} &&
-		moderationTestSends == [ModerationSend]int{.Log = 4, .Bans = 1} &&
+		moderationTestSends == [ModerationSend]int{.Log = 4, .Bans = 1, .NewAccounts = 0} &&
 		moderationTestBefore == 0,
 		"expected the new permissions by name and both lists asked for",
 	)
@@ -1166,7 +1180,8 @@ testHeadlessRankAndModerationCommands :: proc(t: ^testing.T) {
 		`"actorName":"mira","targetID":0,"targetName":"","roleID":2,"roleName":"mods",` +
 		`"newName":"","nameLocked":false,"reason":"","permissionsBefore":[],` +
 		`"permissionsAfter":["ban-members"],"rolesAdded":"","rolesRemoved":"",` +
-		`"placeBefore":0,"placeAfter":0,"roomsFailed":"vault, den"}]}`,
+		`"placeBefore":0,"placeAfter":0,"roomsFailed":"vault, den",` +
+		`"newID":0,"newUserName":"","roomsAdded":0}]}`,
 		"the moderation_log line",
 	)
 	bans := ClientTransportRuntimeEvent {

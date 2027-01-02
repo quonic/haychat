@@ -24,9 +24,10 @@ import "core:strings"
 //
 // Rows move for that reason, and an admin's own change can move them too ("Remove admin" under
 // the Admins filter). The accounts being acted on are therefore kept listed whatever the filter
-// says: the one with the open confirmation, the one with the open role picker, and the last one
-// an action was used on, until the filter or the page is changed. When the page does not hold a
-// kept account it comes before the page's rows. Every control names its account by ID.
+// says: the one with the open confirmation, the one with the open role picker, the one with the
+// open panel for a new account, and the last one an action was used on, until the filter or the
+// page is changed. When the page does not hold a kept account it comes before the page's rows.
+// Every control names its account by ID.
 
 ADMIN_MEMBERS_PAGE_SIZE :: 20
 ADMIN_MEMBERS_SEARCH_MAX_BYTES :: 64
@@ -261,12 +262,13 @@ buildAdminMembersView :: proc(
 	// The filter belongs to the open screen; without it this is the first page of everyone.
 	form := &state.serverSettings
 	filter: AdminMemberFilter
-	kept := make([dynamic]int, 0, 3, allocator)
+	kept := make([dynamic]int, 0, 4, allocator)
 	if form.open && form.serverID == serverID {
 		filter = form.memberFilter
 		for userID in ([?]int {
 				form.adminConfirm.kind != .None ? form.adminConfirm.userID : 0,
 				form.memberRolesUserID,
+				form.newAccount.oldUserID,
 				filter.actedUserID,
 			}) {
 			if userID > 0 && !slice.contains(kept[:], userID) {

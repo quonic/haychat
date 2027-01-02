@@ -316,6 +316,8 @@ their holders may do, and to whom, is in [Rank](#rank).
   and nothing proves it came from a ban: a server that is not honest can take any manager away
   this way, in the open, which freezes who joins a room but lets it read nothing and add no
   one.
+- **New account for an old one** (protocol 62, #467): puts the account that somebody made after
+  losing their old one in the place of that one; [below](#a-new-account-for-an-old-one).
 - **Damaged member lists** (protocol 35, #196): an encrypted room whose stored member list
   does not replay (an entry that no longer verifies, a gap, or a head that does not match, for
   example after a bad restore) refuses every change to its members. **Member logs**, under
@@ -339,6 +341,42 @@ their holders may do, and to whom, is in [Rank](#rank).
   cap what the admin settings can allow. Admins see the server's current video load (streams,
   viewers, the bandwidth in use against the total, and whether the total lowers streams) under
   the Video settings (protocol 37, #237); nobody else can ask for it.
+
+### A New Account for an Old One
+
+Whoever lost their only computer makes a new account and tells an admin, best in a call where the
+admin hears or sees that it is them. The admin then puts the new account in the place of the old one
+(protocol 62, schema migration 40, #467). Only admins can, and no role gives the right. Everything
+happens in one transaction: when a part is refused, nothing has changed.
+
+- **The old account is banned**, with everything a ban does (above), with the reason "You have a new
+  account on this server". It is called "bob (old)" from then on and is no admin any more. It keeps
+  its other roles, its rooms that are not encrypted, and its messages, which stay under its name.
+- **The new account gets**, besides what it has: the old one's name, with the lock if either had one;
+  its roles, and its being an admin; and its place in every room that is not encrypted, so also what
+  its roles and those rooms allow. If the old one was [restricted](#restricted-accounts), so is the
+  new one, and if not, not; an admin never is. It is online meanwhile and has all of it at once.
+  In a room with From join history it joins now, and sees what is written from now on.
+- **Encrypted rooms** are left to do: the server cannot let anybody in. The result names each and who
+  can add the person there: the managers, or every member of a Member invite room. Where the admin
+  is one of them, the result has the button. The new account manages none of these rooms until
+  somebody makes it a manager there. An account that was banned before left its encrypted rooms then,
+  and the server cannot say which they were: the preview and the result say so, and the person has to
+  tell.
+- **Invite codes** that the old account made still work, with the roles they give, as after any ban.
+  The preview and the result say how many, and an admin can revoke them under **Invites**.
+- **Once.** While it is banned, an account that has a new one cannot get another. The refusal names the
+  one it has, whose row is the right one then. After an unban it works again.
+- **What stays as it is:** the server tells nobody that the two are one person. Contacts compare the
+  new account's safety number like anybody's, and the conversations with the old one stay with it.
+- **An admin's account** can be replaced too; the admin sees before that the new account will be an
+  admin. Nobody can do it to the account they are using, so one admin is always left. The new account
+  may be one's own. When the only admin lost their account, the operator helps first: see
+  [deploy/README.md](../deploy/README.md#the-only-admin-lost-their-account).
+- **Before the click** the admin sees what would change. If something changed meanwhile, the change
+  goes by what is true then, and the result says what was done.
+- **Undoing it** takes the usual steps: unban the old account, and take the roles from the new one by
+  hand. The old one still has its roles, but not its admin role, its old name or its encrypted rooms.
 
 ## Roles and Permissions
 
@@ -425,10 +463,11 @@ earlier, when they had no effect, are cleared.
 
 Every action on an account or a role is kept: who did it, to whom, when, the reason, and what
 changed. That covers making and removing admins, renames, kicks, video stops, bans, unbans,
-restrictions, and creating, editing, moving, deleting and giving roles, by admins and by everyone
-else.
+restrictions, new accounts for old ones, and creating, editing, moving, deleting and giving roles, by
+admins and by everyone else.
 
-- An entry is written in the same statement as the change, so nothing happens without its entry and
+- An entry is written in the same statement as the change, or in the same transaction (a new account
+  for an old one, which is one entry about both), so nothing happens without its entry and
   nothing is logged that did not happen. A refused request leaves none, and neither does one that
   changes nothing, except a kick, a video stop or a ban.
 - Names are kept as they were at the time, also when the account is renamed or the role is deleted

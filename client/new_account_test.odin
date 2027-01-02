@@ -750,6 +750,11 @@ testANewAccountThatFailsIsShown :: proc(t: ^testing.T) {
 		PassphraseTest_connect(&test)
 		clearSent()
 	}
+	// The notice leads back to the page.
+	DevicesViewTest_settle(view)
+	DevicesViewTest_click(t, view, ui.idOf("device-notice", int(OwnDeviceAnswer.NewAccount)))
+	testing.expect_value(t, state.devices.page, DevicesPage.NewAccount)
+	testing.expect(t, State_newAccountShown(state), "expected the page on the screen")
 	// A server has the list already, so nobody has to remove this computer on the other one.
 	confirm(&test)
 	State_pollNewAccount(state)
@@ -824,6 +829,9 @@ testTheOldAccountIsBackedUpFirst :: proc(t: ^testing.T) {
 		for text in ([]string{"The old account's passphrase", NEW_ACCOUNT_PASSPHRASE_NOTE}) {
 			testing.expectf(t, DevicesViewTest_shows(&test.view, text), "expected %q", text)
 		}
+		// Only a passphrase that is new makes the others ask.
+		isSaid := DevicesViewTest_shows(&test.view, NEW_ACCOUNT_OTHERS_ASK_NOTE)
+		testing.expect_value(t, isSaid, !wasLocked)
 		path := keyBackupTestJoin(test.root, "alice.hckeys")
 		export := &state.keyBackup
 		passphrase := KEY_BACKUP_TEST_PASSPHRASE
@@ -981,7 +989,7 @@ testThePagesOfANewAccount :: proc(t: ^testing.T) {
 			NEW_ACCOUNT_DONE_TITLE,
 			"Now call the person who runs your server",
 			"Tell them the name of your new account: Alice 2. On Home it is Alice at home 2.",
-			"ask the admin to ban it",
+			NEW_ACCOUNT_STRANGER_TEXT,
 			"Your other computers still have this one on their list.",
 		}) {
 		testing.expectf(t, DevicesViewTest_shows(view, text), "expected %q", text)

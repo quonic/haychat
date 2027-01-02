@@ -126,6 +126,7 @@ ClientServerTransport_requestAdminBans :: proc(
 ModerationSend :: enum u8 {
 	Log,
 	Bans,
+	NewAccounts, // Protocol 62 (replace_account.odin)
 }
 
 ModerationSendBridge :: #type proc(
@@ -149,6 +150,12 @@ ClientServerTransport_sendModerationRequest :: proc(
 		return ClientServerTransport_requestModerationLog(transport, beforeID, filter)
 	case .Bans:
 		return ClientServerTransport_requestAdminBans(transport, beforeID)
+	case .NewAccounts:
+		return ClientServerTransport_sendEncryptedRuntimeMessage(
+			transport,
+			.ClientAdminListNewAccounts,
+			common.ClientAdminListNewAccountsPayload{},
+		)
 	}
 	return false
 }
@@ -177,8 +184,14 @@ State_sendModerationRequest :: proc(
 	sent := moderationSendBridge(transport, send, beforeID, filter)
 	ClientNetworkWorker_unlock(state.networkWorker)
 	if !sent {
-		return nil,
-			send == .Log ? "Failed to ask for the moderation log" : "Failed to ask for the bans"
+		switch send {
+		case .Log:
+			return nil, "Failed to ask for the moderation log"
+		case .Bans:
+			return nil, "Failed to ask for the bans"
+		case .NewAccounts:
+			return nil, "Failed to ask for the newest accounts"
+		}
 	}
 	return connection, ""
 }
@@ -196,6 +209,12 @@ State_requestModerationLog :: proc(state: ^State, serverID: int, beforeID := 0) 
 	if connection != nil {
 		connection.moderationLogPending = true
 	}
+	return errorMessage
+}
+
+// Asks when the newest accounts were made (protocol 62). The answer is NewAccountsReceived.
+State_requestNewAccounts :: proc(state: ^State, serverID: int) -> string {
+	_, errorMessage := State_sendModerationRequest(state, serverID, .NewAccounts)
 	return errorMessage
 }
 
@@ -631,6 +650,14 @@ moderationLogTitle :: proc(
 		return text(allocator, "%s changed the roles of %s", actor, target)
 	case .InviteRoles:
 		return text(allocator, "%s gave %s roles with an invite code", actor, target)
+	case .ReplaceAccount:
+		return text(
+			allocator,
+			"%s put the new account %s in the place of %s",
+			actor,
+			common.nameInText(userLabel(entry.newUserName, entry.newUserId)),
+			target,
+		)
 	case .Unknown:
 	}
 	// A newer server's action.
@@ -653,6 +680,17 @@ moderationLogDetails :: proc(
 	case .Rename:
 		if len(entry.newName) > 0 {
 			append(&details, entry.nameLocked ? "The name is locked." : "The name is not locked.")
+		}
+	case .ReplaceAccount:
+		append(&details, "The old account is banned.")
+		if len(entry.newName) > 0 {
+			line(&details, "The old account is called", common.nameInText(entry.newName))
+		}
+		if len(entry.rolesAdded) > 0 {
+			line(&details, "Given", common.nameInText(entry.rolesAdded))
+		}
+		if entry.roomsAdded > 0 {
+			line(&details, "Rooms", fmt.tprint(entry.roomsAdded))
 		}
 	case .CreateRole:
 		line(
@@ -813,7 +851,8 @@ buildModerationLogView :: proc(
 			)
 			// Its new name is in the sentence already.
 			user, known := State_directoryUser(state, serverID, entry.targetUserId)
-			if !(known && entry.action == .Rename && user.nickname == entry.newName) {
+			renames := entry.action == .Rename || entry.action == .ReplaceAccount
+			if !(known && renames && user.nickname == entry.newName) {
 				target = moderationAccountName(
 					state,
 					serverID,

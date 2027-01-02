@@ -34,6 +34,11 @@ DATABASE_MODERATION_MOVE_ROLE_SQL :: "12"
 DATABASE_MODERATION_SET_ROLES_SQL :: "13"
 DATABASE_MODERATION_INVITE_ROLES_SQL :: "14"
 DATABASE_MODERATION_STOP_VIDEO_SQL :: "15"
+DATABASE_MODERATION_REPLACE_ACCOUNT_SQL :: "16"
+
+// The entries that ban their target: a ban, and (protocol 62, #467) a new account in its place.
+DATABASE_MODERATION_BANS_SQL ::
+	"(" + DATABASE_MODERATION_BAN_SQL + ", " + DATABASE_MODERATION_REPLACE_ACCOUNT_SQL + ")"
 
 // The requester ($1) as actor_user_id and actor_name.
 DATABASE_MODERATION_ACTOR_SQL ::
@@ -67,7 +72,8 @@ DATABASE_MODERATION_INVITE_ROLES_CLOSE_SQL ::
 
 // A page of the log for an admin ($1; DATABASE_ACTOR_IS_ADMIN_SQL in the statement): at most $3
 // rows with an ID below $2 (0 for the newest), newest first, of those about account $4 and by
-// account $5 (0 for anybody, protocol 51, #303). moderation_log_by_target and
+// account $5 (0 for anybody, protocol 51, #303). An entry of a replaced account (protocol 62) is
+// about the new one too. moderation_log_by_target, moderation_log_by_new_user and
 // moderation_log_by_actor serve one person's page. Always one row at least: the first
 // column says whether the requester is an admin, and the rest are NULL when there is no entry
 // (or no admin). The masks are the stored ones, -1 for an admin's account.
@@ -78,10 +84,10 @@ DATABASE_MODERATION_LOG_SQL ::
 	"l.target_name, COALESCE(l.role_id, 0)::text, l.role_name, l.new_name, " +
 	"l.name_locked::text, l.reason, l.permissions_before::text, l.permissions_after::text, " +
 	"l.roles_added, l.roles_removed, l.place_before::text, l.place_after::text, " +
-	"l.rooms_failed " +
+	"l.rooms_failed, COALESCE(l.new_user_id, 0)::text, l.new_user_name, l.rooms_added::text " +
 	"FROM actor a LEFT JOIN LATERAL (SELECT * FROM moderation_log x " +
 	"WHERE a.ok AND ($2::bigint = 0 OR x.id < $2::bigint) " +
-	"AND ($4::bigint = 0 OR x.target_user_id = $4::bigint) " +
+	"AND ($4::bigint = 0 OR x.target_user_id = $4::bigint OR x.new_user_id = $4::bigint) " +
 	"AND ($5::bigint = 0 OR x.actor_user_id = $5::bigint) ORDER BY x.id DESC " +
 	"LIMIT $3::integer) l ON true ORDER BY l.id DESC NULLS LAST"
 
@@ -92,7 +98,7 @@ DATABASE_MODERATION_BAN_ROOMS_FAILED_SQL ::
 	"UPDATE moderation_log l SET rooms_failed = (SELECT COALESCE(string_agg(r.name, ', ' " +
 	"ORDER BY r.id), '') FROM rooms r WHERE r.id = ANY($2::bigint[])) WHERE l.id = (" +
 	"SELECT x.id FROM moderation_log x JOIN users u ON u.id = x.target_user_id " +
-	"WHERE x.target_user_id = $1::bigint AND x.action = " + DATABASE_MODERATION_BAN_SQL +
+	"WHERE x.target_user_id = $1::bigint AND x.action IN " + DATABASE_MODERATION_BANS_SQL +
 	" AND x.created_at >= u.banned_at ORDER BY x.id DESC LIMIT 1)"
 
 // The banned accounts the requester ($1) may see, for a holder of BanMembers: at most $2 with an
@@ -110,9 +116,17 @@ DATABASE_LIST_BANS_SQL ::
 	DATABASE_ACTOR_SEES_OPEN_SQL + "u.id" + DATABASE_ACTOR_SEES_CLOSE_SQL +
 	" ORDER BY u.id DESC LIMIT $2::integer) b " +
 	"ON true LEFT JOIN LATERAL (SELECT x.actor_user_id, x.actor_name FROM moderation_log x " +
-	"WHERE x.target_user_id = b.id AND x.action = " + DATABASE_MODERATION_BAN_SQL +
+	"WHERE x.target_user_id = b.id AND x.action IN " + DATABASE_MODERATION_BANS_SQL +
 	" AND x.created_at >= b.banned_at ORDER BY x.id DESC LIMIT 1) l ON true " +
 	"ORDER BY b.id DESC NULLS LAST"
+
+// The newest accounts whose day is known, for an admin ($1): at most $2 (protocol 62, #467). Always
+// one row at least, like the pages above. Columns: allowed, the account, and when it was made.
+DATABASE_NEW_ACCOUNTS_SQL ::
+	"WITH actor AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS ok) " +
+	"SELECT a.ok::text, n.id::text, n.created_at::text FROM actor a LEFT JOIN LATERAL (" +
+	"SELECT u.id, u.created_at FROM users u WHERE a.ok AND u.created_at IS NOT NULL " +
+	"ORDER BY u.id DESC LIMIT $2::integer) n ON true ORDER BY n.id DESC NULLS LAST"
 
 databaseExecuteModerationRequest :: proc(
 	conn: pg.Conn,
@@ -120,7 +134,15 @@ databaseExecuteModerationRequest :: proc(
 ) -> common.DatabaseQueryResponse {
 	actorParam := databaseIntParam(request.actorUserId)
 	defer delete(actorParam)
-	most := request.action == .Log ? common.MODERATION_LOG_PAGE_MAX : common.ADMIN_BANS_PAGE_MAX
+	most: int
+	switch request.action {
+	case .Log:
+		most = common.MODERATION_LOG_PAGE_MAX
+	case .Bans:
+		most = common.ADMIN_BANS_PAGE_MAX
+	case .NewAccounts:
+		most = common.ADMIN_NEW_ACCOUNTS_MAX
+	}
 	limit := request.limit > 0 ? min(request.limit, most) : most
 	// One row more than asked for tells whether there are older ones.
 	limitParam := databaseIntParam(limit + 1)
@@ -150,6 +172,9 @@ databaseExecuteModerationRequest :: proc(
 			transmute([^]byte)beforeParam,
 		}
 		result = databaseExecParams(conn, DATABASE_LIST_BANS_SQL, params[:])
+	case .NewAccounts:
+		params := [?][^]byte{transmute([^]byte)actorParam, transmute([^]byte)limitParam}
+		result = databaseExecParams(conn, DATABASE_NEW_ACCOUNTS_SQL, params[:])
 	}
 	if result == nil {
 		return databaseConnectionError(conn)
@@ -192,6 +217,17 @@ databaseExecuteModerationRequest :: proc(
 				},
 			)
 		}
+	case .NewAccounts:
+		moderation.newAccounts = make([dynamic]common.AdminNewAccount, 0, int(rows))
+		for row in 0 ..< rows {
+			append(
+				&moderation.newAccounts,
+				common.AdminNewAccount {
+					userId = databaseGetIntOrZero(result, row, 1),
+					createdAt = databaseGetText(result, row, 2),
+				},
+			)
+		}
 	}
 	return databaseSuccess(moderation)
 }
@@ -227,5 +263,8 @@ databaseGetModerationLogEntry :: proc(
 		placeBefore = databaseGetIntOrZero(result, row, 17),
 		placeAfter = databaseGetIntOrZero(result, row, 18),
 		roomsFailed = databaseGetText(result, row, 19),
+		newUserId = databaseGetIntOrZero(result, row, 20),
+		newUserName = databaseGetText(result, row, 21),
+		roomsAdded = databaseGetIntOrZero(result, row, 22),
 	}
 }

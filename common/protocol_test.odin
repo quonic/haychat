@@ -228,6 +228,11 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	// Protocol 60: whom a lost device let into an encrypted room.
 	{.ClientRemoveAddedByLost, 283},
 	{.ServerRemoveAddedByLostResult, 284},
+	// Protocol 62 (#467: a new account in the place of an old one).
+	{.ClientAdminListNewAccounts, 285},
+	{.ServerAdminNewAccounts, 286},
+	{.ClientAdminReplaceAccount, 287},
+	{.ServerAdminReplacedAccount, 288},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -272,6 +277,10 @@ testPayloadEnumWireValuesArePinned :: proc(t: ^testing.T) {
 	assert(
 		int(AdminAction.StopVideo) == 15,
 		fmt.tprintf("expected AdminAction StopVideo 15, got %d", int(AdminAction.StopVideo)),
+	)
+	assert(
+		int(AdminAction.ReplaceAccount) == 16,
+		fmt.tprintf("expected ReplaceAccount 16, got %d", int(AdminAction.ReplaceAccount)),
 	)
 	// Protocol 36 (#89): the video enums carried as numbers in payloads and fragments.
 	assert(
@@ -828,10 +837,12 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// the server's help against people whom a lost device let into an encrypted room (#86, MD6:
 	// lost_device.odin, ClientRemoveAddedByLost and ServerRemoveAddedByLostResult); 61 added the
 	// sound of a shared screen (#226: VideoStreamKind.ScreenSound, VideoCodec.Opus and the two
-	// screenSound fields of VideoSettings).
+	// screenSound fields of VideoSettings); 62 lets an admin put somebody's new account in the
+	// place of their old one (#467, replace_account.odin, four messages, AdminAction and
+	// ModerationAction.ReplaceAccount, and three fields of ModerationLogEntry).
 	assert(
-		protocolVersion == 61,
-		fmt.tprintf("expected protocol version 61 for shared sound, got %d", protocolVersion),
+		protocolVersion == 62,
+		fmt.tprintf("expected protocol version 62 for #467, got %d", protocolVersion),
 	)
 }
 
