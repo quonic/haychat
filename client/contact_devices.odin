@@ -19,10 +19,15 @@ ContactDeviceLine :: struct {
 }
 
 // The changes of the peer's devices, oldest first. The account's own first entry is none of them:
-// that computer was there from the start. Nor is the key that it gets when the account is protected
-// with a passphrase: it is still the same computer, and which one that is was decided when this
-// computer first heard of it (common.KnownDeviceLists.successor). A device that says later that it
-// came then has its line. Without a pin there are none. No device goes before it came.
+// that computer was there from the start. Without a pin there are none. No device goes before it
+// came.
+//
+// The device that took the account key's place has a line of its own (#453). Mostly it is the
+// first computer, which gets another key with the account's passphrase. But whoever has the account
+// key without one can put a computer of theirs there, and that looks the same from here. So the
+// line says what happened to the list and what it mostly is, and not whose computer it is.
+// Which device it is was decided when this computer first heard of it
+// (common.KnownDeviceLists.successor), and one that says later that it came then was added.
 contactDeviceLines :: proc(
 	state: ^State,
 	serverID, userID: int,
@@ -42,19 +47,21 @@ contactDeviceLines :: proc(
 			continue
 		}
 		addedAt := contactDeviceTime(device.addedAt)
-		if heardAt := KeyPin_heardLateAt(pin^, device.deviceKey); heardAt != 0 {
+		if heardAt := contactDeviceHeardAt(pin, device.deviceKey); heardAt != 0 {
 			addedAt = heardAt
 		}
-		if !wasLeft || device.deviceKey != after.deviceKey {
-			text := fmt.aprintf("%s added a device.", name, allocator = allocator)
-			if day, _ := contactDeviceOtherDay(pin^, device); len(day) > 0 {
-				text = fmt.aprintf(
-					"%s added a device, dated %s.",
-					name,
-					day,
-					allocator = allocator,
-				)
+		tookPlace := wasLeft && device.deviceKey == after.deviceKey
+		if !tookPlace || pin.replacedAt != 0 {
+			dated := ""
+			if day, _ := contactDeviceOtherDay(pin, device); len(day) > 0 {
+				dated = fmt.tprintf(", dated %s", day)
 			}
+			text := fmt.aprintf(
+				tookPlace ? CONTACT_DEVICE_REPLACED_TEXT : "%s added a device%s.",
+				name,
+				dated,
+				allocator = allocator,
+			)
 			append(
 				&lines,
 				ContactDeviceLine {
@@ -82,6 +89,21 @@ contactDeviceLines :: proc(
 	return lines
 }
 
+// With the name, and ", dated <day>" or "".
+@(private = "file")
+CONTACT_DEVICE_REPLACED_TEXT ::
+	"A device with a new key took the place of %s's first one%s. That happens when somebody sets a " +
+	"passphrase for their account."
+
+// Where the device's line stands if that is not simply at its date, or 0.
+@(private = "file")
+contactDeviceHeardAt :: proc(pin: ^KeyPin, deviceKey: common.DevicePublicKeyBytes) -> i64 {
+	if deviceKey == pin.known.successor {
+		return pin.replacedAt
+	}
+	return KeyPin_heardLateAt(pin^, deviceKey)
+}
+
 // Two clocks that differ by less say the same of a day.
 @(private = "file")
 CONTACT_DEVICE_CLOCKS_SECONDS :: 24 * 60 * 60
@@ -92,13 +114,13 @@ CONTACT_DEVICE_CLOCKS_SECONDS :: 24 * 60 * 60
 // the same from here.
 @(private = "file")
 contactDeviceOtherDay :: proc(
-	pin: KeyPin,
+	pin: ^KeyPin,
 	device: common.DeviceEntry,
 ) -> (
 	dated: string,
 	heard: string,
 ) {
-	heardAt := KeyPin_heardLateAt(pin, device.deviceKey)
+	heardAt := contactDeviceHeardAt(pin, device.deviceKey)
 	if heardAt - contactDeviceTime(device.addedAt) < CONTACT_DEVICE_CLOCKS_SECONDS {
 		return "", ""
 	}
@@ -215,6 +237,8 @@ State_deviceTitleInText :: proc(
 // "3 devices: since 2026-05-12, since 2026-11-30, since 2027-01-03", for the dialog that compares
 // keys, or "" for an account that has never said which it has. A device whose date does not fit has
 // the day on which this computer heard of it too: "since 2026-03-03 (known here since 2026-12-31)".
+// The one that took the account key's place counts as the first one, whose place it has, and has
+// its own day as well: "since 2026-05-12 (with a new key since 2027-01-02)".
 contactDevicesText :: proc(
 	state: ^State,
 	serverID, userID: int,
@@ -226,6 +250,7 @@ contactDevicesText :: proc(
 	}
 	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
 	devices := common.activeDevices(pin.known.accountKey, pin.known.devices[:], &buffer)
+	after, _, isReplaced := common.KnownDeviceLists_deviceAfterAccountKey(&pin.known)
 	for &device in devices {
 		device.addedAt = common.KnownDeviceLists_deviceKnownSince(&pin.known, device.deviceKey)
 	}
@@ -240,7 +265,13 @@ contactDevicesText :: proc(
 			fmt.sbprintf(&builder, "%ssince %s", separator, day)
 			separator = ", "
 		}
-		if _, heard := contactDeviceOtherDay(pin^, device); len(heard) > 0 {
+		if isReplaced && device.deviceKey == after.deviceKey {
+			fmt.sbprintf(&builder, " (with a new key since %s", messageDeviceDate(after.addedAt))
+			if _, heard := contactDeviceOtherDay(pin, after); len(heard) > 0 {
+				fmt.sbprintf(&builder, ", known here since %s", heard)
+			}
+			strings.write_byte(&builder, ')')
+		} else if _, heard := contactDeviceOtherDay(pin, device); len(heard) > 0 {
 			fmt.sbprintf(&builder, " (known here since %s)", heard)
 		}
 	}

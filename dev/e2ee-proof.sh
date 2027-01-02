@@ -300,7 +300,7 @@ store_files=("$work_dir"/profile-a/haychat/keys/*.json)
 [[ -f "${store_files[0]}" ]] || fail "alice has no key store file"
 grep -Eq "\"user_id\": ?$bob_id," "${store_files[0]}" ||
 	fail "alice's key store has no pin for bob"
-grep -Eq '"format": ?15' "${store_files[0]}" || fail "alice's key store is not format 15"
+grep -Eq '"format": ?16' "${store_files[0]}" || fail "alice's key store is not format 16"
 grep -Eq '"kem_public_key_sha256": ?"[0-9a-f]{64}"' "${store_files[0]}" ||
 	fail "alice's key store has no ML-KEM digest for bob"
 mode=$(stat -c %a "${store_files[0]}")

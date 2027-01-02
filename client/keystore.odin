@@ -16,18 +16,18 @@ import "core:strings"
 // atomically (writeFileAtomically). The fingerprint is the server's pinned key's, so a server
 // whose key changed and was trusted again gets a fresh store and its users are pinned again.
 //
-// Format 15, JSON (format 1 is the same without direct_conversations, rooms and room_chains
+// Format 16, JSON (format 1 is the same without direct_conversations, rooms and room_chains
 // entries, format 2 without rooms and room_chains, format 3 without room_chains, format 4
 // without ML-KEM keys, format 5 without cache_files, format 6 without devices, sign_in_number and
 // signed_in_name, format 7 without sync and what cache_files says of cursors, format 8 without the
 // device_key of room_chains, format 9 without restored_from, format 10 without key_changed and
 // told_by, format 11 without account_key_successor, format 12 without lost_devices, taken_back and
-// lost_answers, format 13 without names, and format 14 without heard_at and heard_late; an older
-// file loads as is and is written back as format 15, which an older build reads only read-only, so
-// it never drops what it does not know):
+// lost_answers, format 13 without names, format 14 without heard_at and heard_late, and format 15
+// without account_key_replaced_at; an older file loads as is and is written back as format 16,
+// which an older build reads only read-only, so it never drops what it does not know):
 //
 //   {
-//     "format": 15,
+//     "format": 16,
 //     "server_public_key": "<hex identity key of the server>",
 //     "sign_in_number": 12, "signed_in_name": "alice",
 //     "users": [{"user_id": 2, "identity_public_key": "<hex>", "verified": false,
@@ -37,7 +37,7 @@ import "core:strings"
 //                             "kem_public_key_sha256": "<hex SHA-256 of the ML-KEM key>",
 //                             "device_lists": "<hex, 16 bytes for each name>"}],
 //                "devices": "<hex, 48 bytes for each device>", "device_lists": ["<hex>"],
-//                "account_key_successor": "<hex>",
+//                "account_key_successor": "<hex>", "account_key_replaced_at": 1731600000,
 //                "older_device_lists": "<hex, 16 bytes for each name>",
 //                "awaited_device_lists": [{"name": "<hex 16>", "device_key": "<hex>"}],
 //                "key_changed": true, "heard_at": 1731600000,
@@ -132,6 +132,8 @@ import "core:strings"
 // awaited_device_lists the lists that a device named and that are not here yet: nothing is sealed
 // to the account until they are, also after a restart. account_key_successor is there once the
 // account key is removed: which device goes on in its place, or "none" (accountKeySuccessorText).
+// account_key_replaced_at (#453) is where the line about that stands in the conversation. It is
+// left out when there is none: an older file does not say it.
 //
 // sign_in_number (protocol 50, section 10.1) is this profile's last sign-in on the server, 0 for
 // none: a higher number confirmed on the server means that a copy of the profile has signed in
@@ -152,7 +154,7 @@ import "core:strings"
 //
 // The GUI and the headless harness both write it (State.keyStoreDir); tests keep it in memory.
 
-KEY_STORE_FORMAT :: 15
+KEY_STORE_FORMAT :: 16
 KEY_STORE_DIR_NAME :: "keys"
 
 // The file's shape. Strings are hex; every value is owned while it is decoded.
@@ -175,6 +177,7 @@ KeyStoreFileUser :: struct {
 	// Format 15.
 	heard_at:                  Maybe(i64) `json:"heard_at,omitempty"`,
 	heard_late:                [dynamic]KeyStoreFileHeardLate `json:"heard_late,omitempty"`,
+	account_key_replaced_at:   Maybe(i64) `json:"account_key_replaced_at,omitempty"`, // Format 16
 	// Up to format 6, where an account had one bundle: read, and never written.
 	encryption_public_key:     string `json:"encryption_public_key,omitempty"`,
 	encryption_key_created_at: Maybe(u64) `json:"encryption_key_created_at,omitempty"`,
@@ -986,7 +989,8 @@ keyPinFromFile :: proc(user: KeyStoreFileUser) -> (pin: KeyPin, ok: bool) {
 		append(&pin.sources, source)
 	}
 	pin.heardAt = user.heard_at.? or_else 0
-	if pin.heardAt < 0 {
+	pin.replacedAt = user.account_key_replaced_at.? or_else 0
+	if pin.heardAt < 0 || pin.replacedAt < 0 {
 		return pin, false
 	}
 	for fileLate in user.heard_late {
@@ -1370,6 +1374,9 @@ keyPinToFile :: proc(pin: KeyPin) -> KeyStoreFileUser {
 	}
 	if pin.heardAt != 0 {
 		user.heard_at = pin.heardAt
+	}
+	if pin.replacedAt != 0 {
+		user.account_key_replaced_at = pin.replacedAt
 	}
 	for pinLate in pin.heardLate {
 		late := pinLate

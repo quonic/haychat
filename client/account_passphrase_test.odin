@@ -932,6 +932,7 @@ testAPassphraseFromElsewhereIsSaid :: proc(t: ^testing.T) {
 	notice := State_ownDeviceNotice(state)
 	testing.expect_value(t, notice.kind, OwnDeviceNoticeKind.Changed)
 	testing.expect(t, strings.contains(notice.text, "on 2027-01-16"), notice.text)
+	testing.expect(t, strings.contains(notice.text, "If that was not you, somebody"), notice.text)
 	State_answerDeviceNotice(state, notice, .NotNow)
 	testing.expect(t, !State_passphraseWasChanged(state), "expected it said once")
 	restart(&test)

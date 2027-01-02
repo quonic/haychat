@@ -39,7 +39,7 @@ conversationState :: proc(account: TestDeviceAccount, listedAt: u64) -> State {
 @(private = "file")
 learn :: proc(state: ^State, account: TestDeviceAccount, listedAt: u64) {
 	pin := KeyPin_init(BOB, TestDeviceAccount_key(account))
-	common.KnownDeviceLists_learn(&pin.known, TestDeviceAccount_list(account, listedAt))
+	KeyPin_takeKeys(&pin, {}, nil, {TestDeviceAccount_list(account, listedAt)}, false)
 	KeyStore_setPin(&State_e2eeServer(state, SERVER).store, pin)
 }
 
@@ -100,12 +100,18 @@ testContactsSeeDevicesComeAndGo :: proc(t: ^testing.T) {
 	testing.expect_value(t, transcriptText(&state), "")
 }
 
-// Bob's account got a passphrase: his first computer has a key of its own since, and it is still
-// the same computer. No line says otherwise, and the dialog that compares keys counts and dates it
-// as before. Two that came in that second are no such thing: one of them is somebody's new
-// computer.
+// What contacts read when a device with a new key has taken the place of Bob's first one.
+@(private = "file")
+REPLACED_LINE ::
+	"* A device with a new key took the place of Bob's first one. That happens when somebody sets " +
+	"a passphrase for their account.\n"
+
+// Bob's account got a passphrase, and his first computer has a key of its own since. Somebody else
+// who has the account's key can do the same with a computer of theirs, and contacts cannot tell
+// (#453). So a line says what happened, and the dialog that compares keys counts one computer and
+// has both days. Two that came in that second are no such thing: both were added.
 @(test)
-testContactsAreNotToldOfAPassphrase :: proc(t: ^testing.T) {
+testContactsAreToldOfANewKeyInTheFirstOnesPlace :: proc(t: ^testing.T) {
 	DAY :: u64(24 * 60 * 60)
 	account := testDeviceAccount(BOB)
 	state := conversationState(account, 1_000)
@@ -113,12 +119,16 @@ testContactsAreNotToldOfAPassphrase :: proc(t: ^testing.T) {
 	TestDeviceAccount_add(&account, 5 * DAY)
 	TestDeviceAccount_remove(&account, account.first, 5 * DAY)
 	learn(&state, account, 5 * DAY)
-	testing.expect_value(t, transcriptText(&state), "message 11\nmessage 12\n")
+	testing.expect_value(
+		t,
+		transcriptText(&state),
+		"message 11\nmessage 12\n" + REPLACED_LINE,
+	)
 	assert(State_openVerifyDialog(&state, SERVER, BOB), "expected the dialog")
 	testing.expect_value(
 		t,
 		buildVerifyDialogView(&state).devicesText,
-		"1 device: since 1970-01-01",
+		"1 device: since 1970-01-01 (with a new key since 1970-01-06)",
 	)
 
 	TestDeviceAccount_add(&account, 5 * DAY)
@@ -155,13 +165,13 @@ testContactsSeeADeviceThatIsDatedBack :: proc(t: ^testing.T) {
 	testing.expect_value(
 		t,
 		transcriptText(&state),
-		"message 11\nmessage 12\n* Bob added a device.\n",
+		"message 11\nmessage 12\n* Bob added a device.\n" + REPLACED_LINE,
 	)
 	assert(State_openVerifyDialog(&state, SERVER, BOB), "expected the dialog")
 	testing.expect_value(
 		t,
 		buildVerifyDialogView(&state).devicesText,
-		"2 devices: since 1970-01-01, since 1970-01-05",
+		"2 devices: since 1970-01-01 (with a new key since 1970-01-06), since 1970-01-05",
 	)
 }
 

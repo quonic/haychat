@@ -99,6 +99,11 @@ set -euo pipefail
 #                conversation with her has the line where his computer heard of it, with that date,
 #                and has it there after a restart. What she adds while his computer is off has the
 #                date that it was added on, and only "added" (5.6, #442).
+#  23. replaced: somebody has a copy of the profile of vera's only computer, sets a passphrase there,
+#                and is in the account key's place while hers is off. will's conversation with her
+#                says that a device with a new key took the place of her first one: once, also after
+#                a restart, and on his other computer, which was off. vera's computer says that
+#                another one has its place, and not first that both can go on (5.6, 12.1, #453).
 #
 # dev/live-proof.sh --devices (and --all) runs it. Its server is its own, on a fresh database that
 # it creates and drops: it needs a role that may create databases and a free UDP port
@@ -209,7 +214,7 @@ self_id() {
 
 # peer_of CLIENT: the other account. alice's clients begin with a, bob's with b, erin's with e,
 # frank's with f, ida's with i, june's with j, kate's with k, leon's with l, rosa's with r, sven's
-# with s, tina's with t and uwe's with u.
+# with s, tina's with t, uwe's with u, vera's with v and will's with w.
 peer_of() {
 	case $1 in
 	b*) echo "$alice_id" ;;
@@ -223,6 +228,8 @@ peer_of() {
 	s*) echo "$rosa_id" ;;
 	t*) echo "$uwe_id" ;;
 	u*) echo "$tina_id" ;;
+	v*) echo "$will_id" ;;
+	w*) echo "$vera_id" ;;
 	*) echo "$bob_id" ;;
 	esac
 }
@@ -1898,6 +1905,57 @@ knows u1b "$tina_id" 3 0
 seen+=",\"* $tina added a device.\",\"three $run_tag\""
 shows u1b "$seen" "3 devices: $known, since [0-9-]{10}, since [0-9-]{10}"
 for name in t1 u1b; do
+	stop_client "$name"
+done
+
+echo "==> [devices] replaced: somebody's computer takes the place of the only one"
+vera="dvv-$run_tag"
+will="dvw-$run_tag"
+start_device v1 "$vera"
+start_device w1 "$will"
+vera_id=$(self_id v1)
+will_id=$(self_id w1)
+expect_ok v1 user-keys "$will_id"
+expect_ok w1 user-keys "$vera_id"
+add_device w1 w2
+listed w2
+start_device w2 "$will"
+expect_ok w2 user-keys "$vera_id"
+say v1 dm "one $run_tag" w1 w2
+expect_ok v1 device-name "$(status_field v1 key)" "Desktop"
+for name in v1 w2; do
+	stop_client "$name"
+done
+copy_profile v1 v2
+# The copy signs in only when it has the place: with the account key it would be noticed as a copy.
+start_offline_client v2_off v2
+secret_command v2_off device-lock "$passphrase"
+wait_status v2_off isAccountKey false
+stop_client v2_off
+start_device v2 "$vera"
+knows w1 "$vera_id" 1 1
+seen="\"one $run_tag\",\"* A device with a new key took the place of $vera's first one. $(
+)That happens when somebody sets a passphrase for their account.\""
+known="since [0-9-]{10} \\(with a new key since [0-9-]{10}\\)"
+shows w1 "$seen" "1 device: $known"
+sleep 1.1
+say v2 dm "two $run_tag" w1
+seen+=",\"two $run_tag\""
+stop_client w1
+start_device w1b "$will" w1
+start_device w2b "$will" w2
+for name in w1b w2b; do
+	knows "$name" "$vera_id" 1 1
+	shows "$name" "$seen" "1 device: $known"
+done
+sleep 1.1
+start_device v1b "$vera" v1
+wait_status v1b notice NewKey
+[[ $(status_field v1b isAccountKey) == false ]] || fail "v1 still signs with the account key"
+knows w1b "$vera_id" 2 1
+shows w1b "$seen,\"* $vera added a device.\"" "2 devices: $known, since [0-9-]{10}"
+not_printed "$passphrase"
+for name in v1b v2 w1b w2b; do
 	stop_client "$name"
 done
 stop_device_server

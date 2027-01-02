@@ -1011,6 +1011,14 @@ people you mean.
   told your computer late. It can also be somebody who has the key of their account and does not want
   the new device to be noticed. If you did not expect it, ask them, but not in a message: call them, or
   ask when you meet.
+- **"A device with a new key took the place of <name>'s first one. That happens when somebody sets a
+  passphrase for their account."** Mostly that is all: with [a passphrase](#the-accounts-passphrase) the
+  first computer gets a key of its own, and it is still the same computer. You have nothing to do, and the
+  numbers that you compared are the same. But somebody who has the key of their account can put a
+  computer of their own there, and your HayChat cannot tell the two apart. If you want to be sure, ask
+  them whether they have set a passphrase, with a call or when you meet. **Verify encryption…** has the
+  day: "since 2026-05-12 (with a new key since 2027-01-02)". For contacts whose HayChat did that before
+  you updated to a version with this line, only the dialog says it.
 - **"This computer was set up from a backup of …"** in a conversation: a computer that starts from a
   [key backup](#backing-up-your-keys) knows your contacts' computers as of the day of the file. The
   line goes with the next message from that person, or when one of your other computers knows more.
@@ -1320,7 +1328,8 @@ others. A name that you give on this computer stays as it is here.
 - **More than five.** The sixth computer cannot sign in. HayChat asks which one you do not use any
   more, and this one takes its place. If that one was lost or stolen, say so afterwards under **Removed
   computers…**.
-- **What others see.** Your contacts see a small grey line when you add or remove a computer. In the
+- **What others see.** Your contacts see a small grey line when you add or remove a computer, and when
+  your first one gets another key because you set a passphrase. In the
   dialog **Verify encryption…** they can see how many computers you use and since when, but not what
   they are called. The server sees which of your computers is online.
 - **After you remove a computer,** the messages that it wrote have a warning, for you and for
@@ -1352,6 +1361,13 @@ others. A name that you give on this computer stays as it is here.
   of their own: "This computer is now a device of its own." From then on you see them all under
   Settings → Devices. Until you have started it on a computer, that computer shares its keys with
   the one it was copied from, and what is written meanwhile can be missing on it.
+- **"Another computer has taken this one's place in your account."** You read that on a copy of a
+  computer's HayChat folder after you have set a [passphrase](#the-accounts-passphrase) on that computer.
+  Then click **It was me**. If it was not you, somebody else has your account's key. Removing their
+  computer does not take it from them, and mostly you cannot even do that, because the passphrase is theirs
+  now. Make a new account, ask an admin to ban this one, and tell your contacts, with a call or when you
+  meet. "Desktop got a key of its own, because your account has a passphrase now" on your other computers
+  means the same.
 - **"Is HayChat also running on another computer with a copy of this profile?"** Somebody has signed
   in with the keys of this computer, and it was not this one. If you copied the folder to another
   computer, click **Yes, make this one a device of its own**. If you only put an older copy of

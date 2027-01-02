@@ -377,6 +377,8 @@ testTheComputerThatSetThePassphraseIsKnown :: proc(t: ^testing.T) {
 	expectNotice(t, &test, .NewKey)
 	title := State_ownDeviceNotice(state).title
 	testing.expect(t, strings.has_prefix(title, "Desktop got a key of its own"), title)
+	text := State_ownDeviceNotice(state).text
+	testing.expect(t, strings.contains(text, "this account is no longer safe"), text)
 	keys := len(state.config.older_encryption_keys)
 	DevicesViewTest_click(t, &test, button(.ItWasMe))
 	testing.expect_value(t, State_deviceTitle(state, successor.key), "Desktop")
@@ -390,6 +392,46 @@ testTheComputerThatSetThePassphraseIsKnown :: proc(t: ^testing.T) {
 	notice := State_ownDeviceNotice(state)
 	testing.expect_value(t, notice.kind, OwnDeviceNoticeKind.Added)
 	testing.expect(t, notice.device == other.key, "expected the one that nobody said is theirs")
+}
+
+// The user's only computer, which goes by the account key and has a name. Somebody with a copy of
+// its profile sets a passphrase, and their computer takes its place (#453). The first thing that
+// the user reads says that, and not that both can go on, nor that it was the computer with this
+// one's name.
+@(test)
+testTheOnlyComputerSaysThatAnotherOneHasItsPlace :: proc(t: ^testing.T) {
+	test: DevicesViewTest
+	initTest(&test)
+	defer DevicesViewTest_destroy(&test)
+	state := &test.state
+	first := test.account.first
+	assert(State_nameDevice(state, first.key, "Desktop"), "expected a name")
+	DevicesViewTest_follow(&test)
+	now := deviceNow()
+	stranger := TestDeviceAccount_add(&test.account, now)
+	TestDeviceAccount_remove(&test.account, first, now)
+	DevicesViewTest_learn(&test, now)
+	State_ownDevicesTick(state)
+	assert(state.config.device.isSet, "expected a key of its own")
+	expectNotice(t, &test, .NewKey)
+	notice := State_ownDeviceNotice(state)
+	testing.expect(t, notice.device == stranger.key, "expected the one in its place")
+	testing.expect_value(
+		t,
+		notice.title,
+		"Another computer has taken this one's place in your account.",
+	)
+	testing.expect(t, strings.contains(notice.text, "this account is no longer safe"), notice.text)
+	testing.expect(t, !strings.contains(notice.text, "Desktop"), notice.text)
+
+	// Or it was the user, and this one is a copy: then it says what it is now.
+	DevicesViewTest_click(t, &test, button(.ItWasMe))
+	expectNotice(t, &test, .BecameDevice)
+	DevicesViewTest_click(t, &test, button(.ShowDevices))
+	#partial switch State_ownDeviceNotice(state).kind {
+	case .BecameDevice, .NewKey, .Added:
+		testing.expect(t, false, "expected it said once")
+	}
 }
 
 // Five computers and no place: the user says first which one goes, and types the passphrase then.

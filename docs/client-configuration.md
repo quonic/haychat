@@ -434,7 +434,7 @@ passphrase: an account that has none yet gets the one its first backup is made w
   - `users[]`: every account pinned here, with its identity key, `first_seen` and `verified` as
     they are here, also when the backup has another identity key for it. From an entry of the
     backup with the same identity key it takes the device lists, for each device the keys with the
-    later `created_at`, and `heard_at` if it is later, the entries of `heard_late` for devices that are not known here, and `verified` and `told_by`, but those only if `first_seen` here is before
+    later `created_at`, and `heard_at` if it is later, the entries of `heard_late` for devices that are not known here, `account_key_replaced_at` if this computer did not know of that, and `verified` and `told_by`, but those only if `first_seen` here is before
     the backup was made: the contact may have had another key since then. A `verified` of the backup
     becomes an entry in `told_by`, as the word of the computer that made the backup. Accounts that only the backup has are as
     there.
@@ -558,7 +558,7 @@ headless harness (`--config-dir`), never by tests.
 
 ```json
 {
-  "format": 15,
+  "format": 16,
   "server_public_key": "<the server's identity key, hex>",
   "sign_in_number": 12,
   "signed_in_name": "alice",
@@ -585,7 +585,7 @@ headless harness (`--config-dir`), never by tests.
         }
       ],
       "devices": "<hex, 48 bytes for each device>",
-      "account_key_successor": "<hex>",
+      "account_key_successor": "<hex>", "account_key_replaced_at": 1735600000,
       "device_lists": ["<hex, one signed list>"],
       "older_device_lists": "<hex, 16 bytes for each name>",
       "awaited_device_lists": [{"name": "<hex, 16 bytes>", "device_key": "<hex>"}],
@@ -626,7 +626,7 @@ headless harness (`--config-dir`), never by tests.
 
 | Key | Purpose |
 | --- | --- |
-| `format` | The file format, 15 (protocol 17 added `direct_conversations`, protocol 18 `rooms` entries, protocol 19 `room_chains`, protocol 39 the pins' ML-KEM fields, #85 `cache_files`, protocol 50 `bundles`, the device fields, `sign_in_number` and `signed_in_name`, #85 `sync` and the cursors in `cache_files`, protocol 55 the `device_key` of `room_chains`, #86 `restored_from`, protocol 59 `told_by` and `key_changed`, #86 `account_key_successor`, protocol 60 `lost_devices`, `taken_back` and `lost_answers`, #86 `names`, #442 `heard_at` and `heard_late`; an older file loads as is and is written back as 15). A client that finds a newer format uses the file read-only and never writes it, so a newer client's data survives |
+| `format` | The file format, 16 (protocol 17 added `direct_conversations`, protocol 18 `rooms` entries, protocol 19 `room_chains`, protocol 39 the pins' ML-KEM fields, #85 `cache_files`, protocol 50 `bundles`, the device fields, `sign_in_number` and `signed_in_name`, #85 `sync` and the cursors in `cache_files`, protocol 55 the `device_key` of `room_chains`, #86 `restored_from`, protocol 59 `told_by` and `key_changed`, #86 `account_key_successor`, protocol 60 `lost_devices`, `taken_back` and `lost_answers`, #86 `names`, #442 `heard_at` and `heard_late`, #453 `account_key_replaced_at`; an older file loads as is and is written back as 16). A client that finds a newer format uses the file read-only and never writes it, so a newer client's data survives |
 | `server_public_key` | The server the file belongs to; a file for another key is not used for writing |
 | `sign_in_number` | The number of this profile's last sign-in on the server (protocol 50), 0 before the first one. The client confirms it to the server once it is written here. If the server has seen a later one, a copy of this profile has signed in since, and the client writes a warning to its log ([protocol.md](protocol.md#several-devices-per-account-protocol-50)) |
 | `signed_in_name` | The display name this profile last signed in with (protocol 50). The client asks the server to rename the account only when your name here is another one ([Display Names](rooms-and-accounts.md#display-names)) |
@@ -636,7 +636,8 @@ headless harness (`--config-dir`), never by tests.
 | `users[].key_changed` | The user accepted this identity key on this computer in place of another one. The account's other computers are told so, and do not take the pin over: each one asks for itself |
 | `users[].bundles[]` | The encryption keys of each of the account's devices, at most one entry for a device. `device_key` is left out for the device whose key is the identity key, which is the only one of an account without a device list. `created_at` is when the keys were signed: other keys of the same device that are not newer are refused. `kem_algorithm` (1, ML-KEM-768) and `kem_public_key_sha256`, the SHA-256 of the ML-KEM public key, are both there or neither: the 1184-byte key itself is not stored (2368 hex characters per pin would make the file about eight times larger) but taken from the server's next bundle whose key hashes to the pin, and kept in memory. An entry without them came from a version 1 bundle and is upgraded by a newer one with the same X25519 key. `device_lists` names the device lists that the entry's signature covers, and is left out when there are none. Up to format 5 the one bundle's fields stood in the user's entry itself |
 | `users[].devices`, `device_lists`, `older_device_lists`, `awaited_device_lists` | What is known of the account's device lists (protocol 50, [plan](plan/2026-12-24-multi-device.md)), left out for an account without any, which is every account until servers take lists. `devices` are the devices of all lists together, with when each was added and removed; a removal is final and is never forgotten. `device_lists` are the newest lists, and those that an entry of `bundles` names, as they were signed, `older_device_lists` the names of the others, and `awaited_device_lists` those that a device (`device_key`) has named and that no server has sent yet: nothing is encrypted to the account until they are here |
-| `users[].account_key_successor` | Which device goes on in the place of the identity key, once that is removed from the account's devices because the account got a passphrase: the same as `account_key_successor` in `config.json`, for a contact. That device came without a line in the conversation, and keeps the date of the one before |
+| `users[].account_key_successor` | Which device goes on in the place of the identity key, once that is removed from the account's devices because the account got a passphrase: the same as `account_key_successor` in `config.json`, for a contact. In the dialog that compares keys it keeps the date of the one before, and has its own as well |
+| `users[].account_key_replaced_at` | Where the line stands in the conversation which says that a device with a new key took the place of the first one (Unix seconds): that device's date, or when this computer heard of it, if the date is from before `heard_at`. Left out when there is no such line: in a file from before format 16 that had the device already. It is not changed any more |
 | `users[].heard_at` | Until when the server has said everything that it knows of the account (Unix seconds): with a whole answer, or at a sign-in when its digest was the one that this file gives, and then until the last packet of that session. The file is written for it when a session begins, if the time is an hour old or more, then once an hour, and when it ends. Left out as long as that has not happened. In a file from before format 15 it is `first_seen` |
 | `users[].heard_late[]` | The devices of the account (`device_key`) that this computer heard of although they are dated from before `heard_at`. `heard_at` of the entry is when it heard of them, in Unix seconds, and their line in the conversation stands there. Every other device has its line at its date. An entry is not changed any more |
 | `direct_conversations[]` | The accounts (`peer_user_id`) with whom an encrypted direct message was sent or opened on this server (`encrypted` true). Such a conversation is never treated as an ordinary unencrypted one again (no silent downgrade); entries are only ever added |
