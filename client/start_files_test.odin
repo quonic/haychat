@@ -927,8 +927,8 @@ testARestoreThatHasToWaitLeavesTheClient :: proc(t: ^testing.T) {
 }
 
 // A profile in root whose key store has Carol, its backup from before that, and the client that
-// runs on it. Another computer has removed this one, so the backup can go over it.
-@(private = "file")
+// runs on it. Another computer has removed this one, so the backup can go over it. For
+// keystore_unsaved_test.odin too.
 UnsavedTest :: struct {
 	dir:      string,
 	path:     string, // of the key store
@@ -937,7 +937,6 @@ UnsavedTest :: struct {
 	contents: KeyBackupContents,
 }
 
-@(private = "file")
 UnsavedTest_init :: proc(test: ^UnsavedTest, root, name: string, hasCache := false) {
 	test.dir = keyBackupTestJoin(root, name)
 	test.config = keyBackupTestProfile(test.dir, "Alice", "home server")
@@ -964,21 +963,18 @@ UnsavedTest_init :: proc(test: ^UnsavedTest, root, name: string, hasCache := fal
 	test.path = strings.clone(test.path, context.temp_allocator)
 }
 
-@(private = "file")
 UnsavedTest_deinit :: proc(test: ^UnsavedTest) {
 	State_deinit(&test.state)
 	KeyBackupContents_deinit(&test.contents)
 	Config_deinit(&test.config)
 }
 
-@(private = "file")
 UnsavedTest_store :: proc(test: ^UnsavedTest) -> ^KeyStore {
 	e2ee, ok := State_e2eeEnsureStore(&test.state, test.state.config.servers[0].id)
 	assert(ok && e2ee.store.writable, "expected the key store")
 	return &e2ee.store
 }
 
-@(private = "file")
 UnsavedTest_pin :: proc(test: ^UnsavedTest, verified: bool) -> ^KeyPin {
 	store := UnsavedTest_store(test)
 	carol := testDeviceAccount(CAROL)

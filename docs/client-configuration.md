@@ -457,7 +457,8 @@ passphrase: an account that has none yet gets the one its first backup is made w
   a second. If it fails, HayChat says so, and you press the button again or choose the file again as
   above. A file that is held and says the same as the client's memory stops no restore. When the list
   has a server twice, under two addresses, both entries have the one file, and the restore takes that
-  as it is.
+  as it is, after [what could not be written to it](#key-store). The same goes for the file of a
+  server that you removed.
 - **What a failure leaves.** Until `config.json` is renamed into place the profile is the old
   one, afterwards it is the restored one; there is nothing between. The restored key stores are
   written first, to `keys.import-<random>` next to `keys`, and the new `config.json` names that
@@ -660,6 +661,19 @@ headless harness (`--config-dir`), never by tests.
 
 A client keeps the key store in memory and saves it whole, so only one client may run on a
 profile directory at a time; the [profile lock](#one-client-per-profile) makes sure of it.
+
+**When the file cannot be written** (#460), because the disk is full, or because another program has
+it open on Windows, the client says so under the composer and goes on with what it has in memory. It
+writes the file again by itself, 5 seconds later, then after pauses that double up to a minute, and
+takes the line away when it has worked. Until then what the file should say counts as if it stood
+there: for a server whose name or address you change, for one that you remove and add again, and in a
+key backup. Only when the list has a server twice, under two addresses, a key backup takes the file as
+it is. As long as any key store is not saved, the client confirms none of the messages from your other
+computers, on any server, so they stay there and are read again. When HayChat ends it tries once more,
+half a second long. If the file is still held then, or HayChat crashes before, the file stays as the
+last good save left it, and what was new is lost: a contact that you verified since is not verified at
+the next start. Nothing is written any more once you have deleted everything on this computer or
+restored another account.
 
 Pins are security state: a file that does not parse, has an entry that does not validate, or
 belongs to another server key is used read-only for the session and left exactly as it is, and

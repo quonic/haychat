@@ -114,7 +114,7 @@ State_ownMessagesRead :: proc(state: ^State, serverID: int) {
 	}
 	if (len(session.done) > 0 || session.missedNoted) &&
 	   nowMS - session.confirmedMS >= OWN_MESSAGES_CONFIRM_INTERVAL_MS &&
-	   State_ownReceivedIsStored(state) &&
+	   State_keyStoresAreSaved(state) &&
 	   OwnMessageSession_mayAsk(session, nowMS) {
 		count := min(len(session.done), common.OWN_DEVICE_CONFIRMED_MAX)
 		ClientNetworkWorker_lock(state.networkWorker)
@@ -140,14 +140,6 @@ OwnMessageSession_mayAsk :: proc(session: ^OwnMessageSession, nowMS: i64) -> boo
 		nowMS,
 		left = OWN_REQUESTS_LEFT,
 	)
-}
-
-// Whether every key store that was changed is on the disk. Without a message cache it was written
-// at once (State_ownKeepReceived).
-@(private = "file")
-State_ownReceivedIsStored :: proc(state: ^State) -> bool {
-	worker := State_messageCacheWorker(state)
-	return worker == nil || MessageCacheWorker_keyStoresAreWritten(worker)
 }
 
 // The worker could not write a key store. What was not confirmed yet is not: it is read again.
@@ -369,7 +361,7 @@ State_ownKeepReceived :: proc(state: ^State) -> (isKept: bool) {
 			e2ee.toldChanged = false
 			continue
 		}
-		ok, reason := KeyStore_save(&e2ee.store, {.Flush})
+		ok, reason := State_writeKeyStoreNow(state, &e2ee.store, {.Flush})
 		if ok {
 			e2ee.toldChanged = false
 		} else {

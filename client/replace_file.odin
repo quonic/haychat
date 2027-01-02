@@ -92,6 +92,7 @@ replaceFile :: proc(
 	from, to: string,
 	patience := ReplaceFilePatience.Short,
 	try: ReplaceFileProc = replaceFileOnce,
+	isQuiet := false,
 ) -> os.Error {
 	waits := REPLACE_FILE_WAITS[:]
 	path := hash.fnv64a(transmute([]u8)to)
@@ -125,7 +126,9 @@ replaceFile :: proc(
 	if again && patience == .Short && len(waits) > 0 {
 		blockedFileAdd(path)
 	}
-	fmt.eprintfln("[Warning] A file could not be replaced in %.0f ms: %v", waited, err)
+	if !isQuiet {
+		fmt.eprintfln("[Warning] A file could not be replaced in %.0f ms: %v", waited, err)
+	}
 	return err
 }
 
