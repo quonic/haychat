@@ -15,6 +15,9 @@ set -euo pipefail
 #                          --attachments | --pictures | --edits | --reports | --devices |
 #                          --new-account | --database | --voice | --video | --sound | --ui | --sql |
 #                          --measure | --e2ee-measure | test_name...]
+#   Several of them run one after the other, in the order of --all and not as given.
+#   --measure and --e2ee-measure are meant to run alone: with others, the server is built and
+#   started for the measurement, and the proofs fill its database before it begins.
 #   (no arguments)  the startup auth proof
 #   --all           also the two-client room chat, direct message and voice proofs, the headless
 #                   harness smoke test, the admin proof, the room access proof, the encryption
@@ -424,9 +427,12 @@ run_ui=false
 run_sql=false
 run_startup_failure=false
 if [[ $# -gt 0 ]]; then
+	tests=()
+fi
+while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--all)
-			tests=("$STARTUP_AUTH_TEST" "$ROOM_CHAT_TEST" "$DIRECT_MESSAGE_TEST" "$VOICE_TEST")
+			tests+=("$STARTUP_AUTH_TEST" "$ROOM_CHAT_TEST" "$DIRECT_MESSAGE_TEST" "$VOICE_TEST")
 			run_harness=true
 			run_admin=true
 			run_access=true
@@ -451,101 +457,83 @@ if [[ $# -gt 0 ]]; then
 			run_startup_failure=true
 			;;
 		--harness)
-			tests=()
 			run_harness=true
 			;;
 		--admin)
-			tests=()
 			run_admin=true
 			;;
 		--access)
-			tests=()
 			run_access=true
 			;;
 		--e2ee)
-			tests=()
 			run_e2ee=true
 			;;
 		--key-backup)
-			tests=()
 			run_key_backup=true
 			;;
 		--message-cache)
-			tests=()
 			run_message_cache=true
 			;;
 		--message-sync)
-			tests=()
 			run_message_sync=true
 			;;
 		--registration)
-			tests=()
 			run_registration=true
 			;;
 		--sign-in)
-			tests=()
 			run_sign_in=true
 			;;
 		--attachments)
-			tests=()
 			run_attachments=true
 			;;
 		--pictures)
-			tests=()
 			run_pictures=true
 			;;
 		--edits)
-			tests=()
 			run_edits=true
 			;;
 		--reports)
-			tests=()
 			run_reports=true
 			;;
 		--devices)
-			tests=()
 			run_devices=true
 			;;
 		--new-account)
-			tests=()
 			run_new_account=true
 			;;
 		--database)
-			tests=()
 			run_database=true
 			;;
 		--voice)
-			tests=()
 			run_voice=true
 			;;
 		--video)
-			tests=()
 			run_video=true
 			;;
 		--sound)
-			tests=()
 			run_sound=true
 			;;
 		--measure)
-			tests=()
 			run_measure=true
 			;;
 		--e2ee-measure)
-			tests=()
 			run_e2ee_measure=true
 			;;
 		--ui)
-			tests=()
 			run_ui=true
 			;;
 		--sql)
-			tests=()
 			run_sql=true
 			run_startup_failure=true
 			;;
-		*) tests=("$@") ;;
+		-*)
+			echo "live-proof.sh: unknown option: $1" >&2
+			exit 2
+			;;
+		*) tests+=("$1") ;;
 	esac
-fi
+	shift
+done
 
 runtime_dir=$(mktemp -d -t haychat-live.XXXXXX)
 server_bin="$runtime_dir/server"
