@@ -16,6 +16,8 @@ set -euo pipefail
 #                          --new-account | --database | --voice | --video | --sound | --ui | --sql |
 #                          --measure | --e2ee-measure | test_name...]
 #   Several of them run one after the other, in the order of --all and not as given.
+#   --measure and --e2ee-measure are meant to run alone: with others, the server is built and
+#   started for the measurement, and the proofs fill its database before it begins.
 #   (no arguments)  the startup auth proof
 #   --all           also the two-client room chat, direct message and voice proofs, the headless
 #                   harness smoke test, the admin proof, the room access proof, the encryption
