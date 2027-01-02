@@ -19,9 +19,9 @@ import "core:strings"
 // The request goes through State.adminRequest like every admin action, so a refusal is shown, here
 // in the panel. Its answer is ServerAdminReplacedAccount and no ServerAdminActionResult.
 
-NEW_ACCOUNT_CHOICES_PAGE_SIZE :: 8
+REPLACE_ACCOUNT_CHOICES_PAGE_SIZE :: 8
 
-NewAccountForm :: struct {
+ReplaceAccountForm :: struct {
 	oldUserID: int, // Under whose row the panel is open, 0 when it is closed
 	// Edited in place by the search box.
 	search:    [dynamic]u8,
@@ -39,7 +39,7 @@ NewAccountForm :: struct {
 	scrollTo:  bool,
 }
 
-NewAccountForm_deinit :: proc(form: ^NewAccountForm) {
+ReplaceAccountForm_deinit :: proc(form: ^ReplaceAccountForm) {
 	common.ServerAdminReplacedAccountPayload_deinit(&form.answer)
 	common.AdminNewAccounts_deinit(&form.made)
 	delete(form.search)
@@ -132,12 +132,12 @@ State_sendAdminReplaceAccount :: proc(
 
 // Opens the panel under userID's row, in Server settings that are shown already. Admins only, and
 // not for the account they use.
-State_openNewAccount :: proc(state: ^State, serverID, userID: int) -> bool {
+State_openReplaceAccount :: proc(state: ^State, serverID, userID: int) -> bool {
 	controls, known := buildAdminUserControls(state, serverID, userID)
 	if !known || !controls.newAccount.enabled || state.serverSettings.serverID != serverID {
 		return false
 	}
-	State_closeNewAccount(state)
+	State_closeReplaceAccount(state)
 	state.serverSettings.newAccount.oldUserID = userID
 	state.serverSettings.newAccount.scrollTo = true
 	State_clearAdminRequestStatus(state)
@@ -147,12 +147,12 @@ State_openNewAccount :: proc(state: ^State, serverID, userID: int) -> bool {
 	return true
 }
 
-State_closeNewAccount :: proc(state: ^State) {
-	NewAccountForm_deinit(&state.serverSettings.newAccount)
+State_closeReplaceAccount :: proc(state: ^State) {
+	ReplaceAccountForm_deinit(&state.serverSettings.newAccount)
 }
 
 // Back to the list of accounts, as it was.
-State_forgetNewAccountChoice :: proc(state: ^State) {
+State_forgetReplaceAccountChoice :: proc(state: ^State) {
 	form := &state.serverSettings.newAccount
 	form.newUserID = 0
 	form.answered = false
@@ -161,25 +161,25 @@ State_forgetNewAccountChoice :: proc(state: ^State) {
 }
 
 // The search box's text changed (it edits form.search in place).
-State_newAccountSearchChanged :: proc(state: ^State) {
+State_replaceAccountSearchChanged :: proc(state: ^State) {
 	state.serverSettings.newAccount.page = 0
 }
 
 // Chooses userID as the new account, and asks the server what would change.
-State_chooseNewAccount :: proc(state: ^State, userID: int) -> bool {
+State_chooseReplaceAccount :: proc(state: ^State, userID: int) -> bool {
 	form := &state.serverSettings.newAccount
 	if form.oldUserID == 0 || userID <= 0 {
 		return false
 	}
-	State_forgetNewAccountChoice(state)
+	State_forgetReplaceAccountChoice(state)
 	form.newUserID = userID
 	return State_askReplaceAccount(state, false)
 }
 
 // "Replace account": after the server said what would change.
-State_confirmNewAccount :: proc(state: ^State) -> bool {
+State_confirmReplaceAccount :: proc(state: ^State) -> bool {
 	form := &state.serverSettings.newAccount
-	if !form.answered || form.answer.confirmed || State_newAccountIsPending(state) {
+	if !form.answered || form.answer.confirmed || State_replaceAccountIsPending(state) {
 		return false
 	}
 	return State_askReplaceAccount(state, true)
@@ -203,12 +203,12 @@ State_askReplaceAccount :: proc(state: ^State, confirmed: bool) -> bool {
 }
 
 // Whether the server was asked about the open panel's accounts and has not answered.
-State_newAccountIsPending :: proc(state: ^State) -> bool {
-	return state.adminRequest.pending && State_newAccountShowsRequest(state)
+State_replaceAccountIsPending :: proc(state: ^State) -> bool {
+	return state.adminRequest.pending && State_replaceAccountShowsRequest(state)
 }
 
 // Whether the last admin request is the open panel's, which then shows what became of it.
-State_newAccountShowsRequest :: proc(state: ^State) -> bool {
+State_replaceAccountShowsRequest :: proc(state: ^State) -> bool {
 	form, request := &state.serverSettings, &state.adminRequest
 	return(
 		form.open &&
@@ -220,7 +220,7 @@ State_newAccountShowsRequest :: proc(state: ^State) -> bool {
 }
 
 // Lets the new account into an encrypted room that this admin manages, as its Members page does.
-State_addNewAccountToRoom :: proc(state: ^State, roomID: int) {
+State_addReplaceAccountToRoom :: proc(state: ^State, roomID: int) {
 	form := &state.serverSettings.newAccount
 	if !form.answer.confirmed || slice.contains(form.adding[:], roomID) {
 		return
@@ -308,7 +308,7 @@ State_replacedAccount :: proc(
 
 // A protocol error on serverID may be the refusal of a click on "Add", which can then be tried
 // again.
-State_newAccountProtocolError :: proc(state: ^State, serverID: int, message: string) {
+State_replaceAccountProtocolError :: proc(state: ^State, serverID: int, message: string) {
 	form := &state.serverSettings
 	if form.serverID != serverID || len(form.newAccount.adding) == 0 {
 		return
@@ -320,29 +320,29 @@ State_newAccountProtocolError :: proc(state: ^State, serverID: int, message: str
 
 // ── View model ────────────────────────────────────────────────────
 
-NEW_ACCOUNT_CARE_TEXT ::
+REPLACE_ACCOUNT_CARE_TEXT ::
 	"Only do this if you have seen or heard that it is them, for example in a call."
-NEW_ACCOUNT_ROOMS_TEXT ::
+REPLACE_ACCOUNT_ROOMS_TEXT ::
 	"Still to do: only somebody who is in an encrypted room can let the new account in."
-NEW_ACCOUNT_WAS_BANNED_TEXT ::
+REPLACE_ACCOUNT_WAS_BANNED_TEXT ::
 	"The old account was banned before, so HayChat does not know its encrypted rooms any more. " +
 	"Ask them which they were in."
-NEW_ACCOUNT_LOOKING_TEXT :: "Looking at what would change…"
+REPLACE_ACCOUNT_LOOKING_TEXT :: "Looking at what would change…"
 
-NewAccountStage :: enum u8 {
+ReplaceAccountStage :: enum u8 {
 	Choose,
 	Check,
 	Done,
 }
 
-NewAccountChoice :: struct {
+ReplaceAccountChoice :: struct {
 	userID: int,
 	label:  string,
 	detail: string, // "online now · made 2027-01-02 10:00 UTC", or ""
 }
 
 // An encrypted room that is left to do.
-NewAccountRoomRow :: struct {
+ReplaceAccountRoomRow :: struct {
 	roomID: int,
 	text:   string, // "# vault: alice or bob can add them"
 	add:    AdminControl,
@@ -350,12 +350,12 @@ NewAccountRoomRow :: struct {
 
 // The open panel, under the old account's row. Strings are in the view allocator, static or
 // borrowed from State.
-NewAccountView :: struct {
-	stage:     NewAccountStage,
+ReplaceAccountView :: struct {
+	stage:     ReplaceAccountStage,
 	title:     string,
 	// Choose.
 	note:      string,
-	choices:   []NewAccountChoice,
+	choices:   []ReplaceAccountChoice,
 	pager:     AdminPagerView,
 	emptyNote: string,
 	// Check and Done: the account, that it is an admin then, or "", and what else changes, a
@@ -365,7 +365,7 @@ NewAccountView :: struct {
 	lines:     []string,
 	// Done.
 	roomsNote: string,
-	rooms:     []NewAccountRoomRow,
+	rooms:     []ReplaceAccountRoomRow,
 	warning:   string, // Encrypted rooms that still list the old account
 	// Waiting for the server, or why it refused.
 	pending:   bool,
@@ -375,12 +375,12 @@ NewAccountView :: struct {
 }
 
 // What the panel under userID's row shows; ok is false when it is not open there.
-buildNewAccountView :: proc(
+buildReplaceAccountView :: proc(
 	state: ^State,
 	serverID, userID: int,
 	allocator := context.temp_allocator,
 ) -> (
-	view: NewAccountView,
+	view: ReplaceAccountView,
 	ok: bool,
 ) {
 	settings := &state.serverSettings
@@ -398,12 +398,12 @@ buildNewAccountView :: proc(
 		name = common.nameInText(userLabel(form.answer.name, old.id, allocator), allocator)
 	}
 	view.title = fmt.aprintf("New account of %s", name, allocator = allocator)
-	view.pending = State_newAccountIsPending(state)
-	if State_newAccountShowsRequest(state) && len(state.adminRequest.error) > 0 {
+	view.pending = State_replaceAccountIsPending(state)
+	if State_replaceAccountShowsRequest(state) && len(state.adminRequest.error) > 0 {
 		view.status, view.isError = state.adminRequest.error, true
 	}
 	if form.newUserID == 0 {
-		buildNewAccountChoices(state, serverID, old, &view, allocator)
+		buildReplaceAccountChoices(state, serverID, old, &view, allocator)
 		return view, true
 	}
 
@@ -411,25 +411,25 @@ buildNewAccountView :: proc(
 	user, _ := State_directoryUser(state, serverID, form.newUserID)
 	chosen := common.nameInText(userLabel(user.nickname, form.newUserID, allocator), allocator)
 	view.account = chosen
-	if detail := newAccountDetail(state, user, form.newUserID, allocator); len(detail) > 0 {
+	if detail := replaceAccountDetail(state, user, form.newUserID, allocator); len(detail) > 0 {
 		view.account = fmt.aprintf("%s · %s", chosen, detail, allocator = allocator)
 	}
 	if form.answered {
-		buildNewAccountChanges(state, serverID, user, &view, allocator)
+		buildReplaceAccountChanges(state, serverID, user, &view, allocator)
 		view.canConfirm = view.stage == .Check && !view.pending
 	}
 	if len(form.addError) > 0 {
 		view.status, view.isError = form.addError, true
 	}
 	if view.pending {
-		view.status = form.answered ? "Waiting for the server…" : NEW_ACCOUNT_LOOKING_TEXT
+		view.status = form.answered ? "Waiting for the server…" : REPLACE_ACCOUNT_LOOKING_TEXT
 	}
 	return view, true
 }
 
 // "online now · made 2027-01-02 10:00 UTC", what is known of it.
 @(private = "file")
-newAccountDetail :: proc(
+replaceAccountDetail :: proc(
 	state: ^State,
 	user: common.UserSummary,
 	userID: int,
@@ -452,11 +452,11 @@ newAccountDetail :: proc(
 // The accounts that can be somebody's new one: no banned ones, and admins only where the old one
 // is an admin too, whose new account an operator may have made an admin already.
 @(private = "file")
-buildNewAccountChoices :: proc(
+buildReplaceAccountChoices :: proc(
 	state: ^State,
 	serverID: int,
 	old: common.UserSummary,
-	view: ^NewAccountView,
+	view: ^ReplaceAccountView,
 	allocator := context.temp_allocator,
 ) {
 	form := &state.serverSettings.newAccount
@@ -481,7 +481,7 @@ buildNewAccountChoices :: proc(
 	view.pager, first, last = buildAdminPager(
 		form.page,
 		len(found),
-		NEW_ACCOUNT_CHOICES_PAGE_SIZE,
+		REPLACE_ACCOUNT_CHOICES_PAGE_SIZE,
 		allocator,
 	)
 	view.note = "Which one is it? The newest accounts come first."
@@ -492,7 +492,7 @@ buildNewAccountChoices :: proc(
 			: "There is no other account yet. They have to make one first."
 	}
 	selfUserID := State_selfUserID(state, serverID)
-	view.choices = make([]NewAccountChoice, last - first, allocator)
+	view.choices = make([]ReplaceAccountChoice, last - first, allocator)
 	for user, index in found[first:last] {
 		label := userLabel(user.nickname, user.id, allocator)
 		if user.id == selfUserID {
@@ -501,18 +501,18 @@ buildNewAccountChoices :: proc(
 		view.choices[index] = {
 			userID = user.id,
 			label  = label,
-			detail = newAccountDetail(state, user^, user.id, allocator),
+			detail = replaceAccountDetail(state, user^, user.id, allocator),
 		}
 	}
 }
 
 // What the server answered, in sentences: what would change, or what has.
 @(private = "file")
-buildNewAccountChanges :: proc(
+buildReplaceAccountChanges :: proc(
 	state: ^State,
 	serverID: int,
 	new: common.UserSummary,
-	view: ^NewAccountView,
+	view: ^ReplaceAccountView,
 	allocator := context.temp_allocator,
 ) {
 	form := &state.serverSettings.newAccount
@@ -588,7 +588,7 @@ buildNewAccountChanges :: proc(
 		)
 	}
 	if answer.wasBanned {
-		append(&lines, NEW_ACCOUNT_WAS_BANNED_TEXT)
+		append(&lines, REPLACE_ACCOUNT_WAS_BANNED_TEXT)
 	}
 	if answer.inviteCodes > 0 {
 		one := answer.inviteCodes == 1
@@ -620,11 +620,11 @@ buildNewAccountChanges :: proc(
 	}
 
 	if len(answer.encryptedRooms) > 0 {
-		view.roomsNote = NEW_ACCOUNT_ROOMS_TEXT
+		view.roomsNote = REPLACE_ACCOUNT_ROOMS_TEXT
 	}
-	view.rooms = make([]NewAccountRoomRow, len(answer.encryptedRooms), allocator)
+	view.rooms = make([]ReplaceAccountRoomRow, len(answer.encryptedRooms), allocator)
 	for room, index in answer.encryptedRooms {
-		view.rooms[index] = newAccountRoomRow(state, serverID, room, form, allocator)
+		view.rooms[index] = replaceAccountRoomRow(state, serverID, room, form, allocator)
 	}
 	if len(answer.failedRoomIds) > 0 {
 		view.warning = adminBanFailedRoomsStatus(
@@ -640,14 +640,14 @@ buildNewAccountChanges :: proc(
 // Who can let the new account into an encrypted room, and "Add" for this admin. Once it is in,
 // that.
 @(private = "file")
-newAccountRoomRow :: proc(
+replaceAccountRoomRow :: proc(
 	state: ^State,
 	serverID: int,
 	room: common.AdminReplacedAccountRoom,
-	form: ^NewAccountForm,
+	form: ^ReplaceAccountForm,
 	allocator := context.temp_allocator,
 ) -> (
-	row: NewAccountRoomRow,
+	row: ReplaceAccountRoomRow,
 ) {
 	row.roomID = room.roomId
 	row.add = {label = "Add", hidden = true}

@@ -213,7 +213,7 @@ State_closeUnavailableAdminForms :: proc(state: ^State, serverID: int) {
 		}
 	}
 	if !State_isServerAdmin(state, serverID) {
-		State_closeNewAccount(state)
+		State_closeReplaceAccount(state)
 	}
 	if editor := &form.roleEditor; editor.open {
 		allowed := State_hasPermission(state, serverID, .ManageRoles)

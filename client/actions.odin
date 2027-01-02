@@ -787,7 +787,7 @@ State_transportProtocolError :: proc(
 	State_roomEditorProtocolError(state, serverID, message)
 	State_roomMembersProtocolError(state, serverID)
 	State_adminProtocolError(state, serverID, message)
-	State_newAccountProtocolError(state, serverID, message)
+	State_replaceAccountProtocolError(state, serverID, message)
 	State_moderationProtocolError(state, serverID)
 	State_roomLogStatusProtocolError(state, serverID, message)
 	State_registrationProtocolError(state, serverID, message)

@@ -13,7 +13,7 @@ import "ui"
 // after the change); admin-new-account-confirm, admin-new-account-back; admin-new-account-add
 // (then the room's ID).
 
-NewAccountActionKind :: enum u8 {
+ReplaceAccountActionKind :: enum u8 {
 	None,
 	Toggle, // The row's button
 	Choose,
@@ -24,21 +24,21 @@ NewAccountActionKind :: enum u8 {
 	AddToRoom,
 }
 
-NewAccountAction :: struct {
-	kind:   NewAccountActionKind,
+ReplaceAccountAction :: struct {
+	kind:   ReplaceAccountActionKind,
 	userID: int, // The old account's, for Choose the new one's
 	page:   int,
 	roomID: int,
 }
 
 // "Has a new account…", at the right end of the line with the member's name.
-viewNewAccountButton :: proc(
+viewReplaceAccountButton :: proc(
 	ctx: ^ui.Context,
 	line: ^ui.Rect,
 	member: AdminMemberRow,
 	serverID: int,
 ) -> (
-	action: NewAccountAction,
+	action: ReplaceAccountAction,
 ) {
 	control := member.controls.newAccount
 	if control.hidden {
@@ -56,14 +56,14 @@ viewNewAccountButton :: proc(
 }
 
 // Draws the open panel of member's row.
-viewNewAccountPanel :: proc(
+viewReplaceAccountPanel :: proc(
 	state: ^State,
 	ctx: ^ui.Context,
 	column: ^ui.Rect,
 	member: AdminMemberRow,
 	serverID: int,
 ) -> (
-	action: NewAccountAction,
+	action: ReplaceAccountAction,
 ) {
 	view := member.newAccountView
 	padding := ui.dp(ctx, PANEL_PADDING * 1.5)
@@ -93,11 +93,11 @@ viewNewAccountPanel :: proc(
 			boxH += heightOf(ctx, text, innerW, labelGap)
 		}
 		if view.canConfirm {
-			boxH += heightOf(ctx, NEW_ACCOUNT_CARE_TEXT, innerW, labelGap) + labelGap
+			boxH += heightOf(ctx, REPLACE_ACCOUNT_CARE_TEXT, innerW, labelGap) + labelGap
 		}
 		boxH += heightOf(ctx, view.roomsNote, innerW, labelGap)
 		for room in view.rooms {
-			boxH += newAccountRoomHeight(ctx, room, innerW)
+			boxH += replaceAccountRoomHeight(ctx, room, innerW)
 		}
 		boxH += heightOf(ctx, view.warning, innerW, labelGap)
 	}
@@ -124,13 +124,13 @@ viewNewAccountPanel :: proc(
 			ADMIN_MEMBERS_SEARCH_MAX_BYTES,
 		)
 		if input.changed {
-			State_newAccountSearchChanged(state)
+			State_replaceAccountSearchChanged(state)
 			ui.requestFrame(ctx)
 		}
 		_ = ui.cutTop(&inner, labelGap)
 		for choice in view.choices {
 			row := ui.cutTop(&inner, rowH)
-			if viewNewAccountChoice(ctx, row, choice, serverID, member.userID) {
+			if viewReplaceAccountChoice(ctx, row, choice, serverID, member.userID) {
 				action = {kind = .Choose, userID = choice.userID}
 			}
 		}
@@ -156,11 +156,11 @@ viewNewAccountPanel :: proc(
 		}
 		if view.canConfirm {
 			_ = ui.cutTop(&inner, labelGap)
-			text(ctx, &inner, NEW_ACCOUNT_CARE_TEXT, ctx.theme.fg)
+			text(ctx, &inner, REPLACE_ACCOUNT_CARE_TEXT, ctx.theme.fg)
 		}
 		text(ctx, &inner, view.roomsNote, ctx.theme.fg)
 		for room in view.rooms {
-			if viewNewAccountRoom(ctx, &inner, room, serverID, member.userID) {
+			if viewReplaceAccountRoom(ctx, &inner, room, serverID, member.userID) {
 				action = {kind = .AddToRoom, roomID = room.roomID}
 			}
 		}
@@ -197,10 +197,10 @@ viewNewAccountPanel :: proc(
 
 // One account to choose: its name, and at the right whether it is online and when it was made.
 @(private = "file")
-viewNewAccountChoice :: proc(
+viewReplaceAccountChoice :: proc(
 	ctx: ^ui.Context,
 	row: ui.Rect,
-	choice: NewAccountChoice,
+	choice: ReplaceAccountChoice,
 	serverID, oldUserID: int,
 ) -> bool {
 	id := ui.idOf("admin-new-account-choice", serverID, oldUserID, choice.userID)
@@ -221,7 +221,11 @@ viewNewAccountChoice :: proc(
 }
 
 @(private = "file")
-newAccountRoomTextWidth :: proc(ctx: ^ui.Context, room: NewAccountRoomRow, width: f32) -> f32 {
+replaceAccountRoomTextWidth :: proc(
+	ctx: ^ui.Context,
+	room: ReplaceAccountRoomRow,
+	width: f32,
+) -> f32 {
 	if room.add.hidden {
 		return width
 	}
@@ -230,23 +234,23 @@ newAccountRoomTextWidth :: proc(ctx: ^ui.Context, room: NewAccountRoomRow, width
 }
 
 @(private = "file")
-newAccountRoomHeight :: proc(ctx: ^ui.Context, room: NewAccountRoomRow, width: f32) -> f32 {
-	textH := ui.wrappedTextHeight(ctx, room.text, newAccountRoomTextWidth(ctx, room, width))
+replaceAccountRoomHeight :: proc(ctx: ^ui.Context, room: ReplaceAccountRoomRow, width: f32) -> f32 {
+	textH := ui.wrappedTextHeight(ctx, room.text, replaceAccountRoomTextWidth(ctx, room, width))
 	return max(textH, room.add.hidden ? 0 : ui.dp(ctx, ROW_HEIGHT)) + ui.dp(ctx, SETTINGS_LABEL_GAP)
 }
 
 // An encrypted room that is left to do, with "Add" where this admin can. True when it was clicked.
 @(private = "file")
-viewNewAccountRoom :: proc(
+viewReplaceAccountRoom :: proc(
 	ctx: ^ui.Context,
 	inner: ^ui.Rect,
-	room: NewAccountRoomRow,
+	room: ReplaceAccountRoomRow,
 	serverID, oldUserID: int,
 ) -> (
 	clicked: bool,
 ) {
-	textW := newAccountRoomTextWidth(ctx, room, inner.w)
-	row := ui.cutTop(inner, newAccountRoomHeight(ctx, room, inner.w))
+	textW := replaceAccountRoomTextWidth(ctx, room, inner.w)
+	row := ui.cutTop(inner, replaceAccountRoomHeight(ctx, room, inner.w))
 	_ = ui.cutBottom(&row, ui.dp(ctx, SETTINGS_LABEL_GAP))
 	textRect := ui.cutLeft(&row, textW)
 	textH := ui.wrappedTextHeight(ctx, room.text, textW)
@@ -259,27 +263,27 @@ viewNewAccountRoom :: proc(
 }
 
 // Runs what the button or the panel asked for.
-runNewAccountAction :: proc(state: ^State, serverID: int, action: NewAccountAction) {
+runReplaceAccountAction :: proc(state: ^State, serverID: int, action: ReplaceAccountAction) {
 	form := &state.serverSettings.newAccount
 	switch action.kind {
 	case .None:
 	case .Toggle:
 		if form.oldUserID == action.userID {
-			State_closeNewAccount(state)
+			State_closeReplaceAccount(state)
 		} else {
-			State_openNewAccount(state, serverID, action.userID)
+			State_openReplaceAccount(state, serverID, action.userID)
 		}
 	case .Choose:
-		State_chooseNewAccount(state, action.userID)
+		State_chooseReplaceAccount(state, action.userID)
 	case .Page:
 		form.page = max(0, action.page)
 	case .Back:
-		State_forgetNewAccountChoice(state)
+		State_forgetReplaceAccountChoice(state)
 	case .Confirm:
-		State_confirmNewAccount(state)
+		State_confirmReplaceAccount(state)
 	case .Close:
-		State_closeNewAccount(state)
+		State_closeReplaceAccount(state)
 	case .AddToRoom:
-		State_addNewAccountToRoom(state, action.roomID)
+		State_addReplaceAccountToRoom(state, action.roomID)
 	}
 }

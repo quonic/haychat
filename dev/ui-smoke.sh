@@ -197,7 +197,11 @@ set -euo pipefail
 #  21. a name that somebody else set (#86): SQL renames heidi's account without the lock. Her
 #      window keeps that name through its sign-in, Server settings → Profile says which one the
 #      server has, and the button there gets her own back, which SQL must find.
-#  22. a new account for an old one (#467): judy, an admin, has ivan's old account with a role and
+#  22. a new account (#468): in Settings → Devices heidi opens the page for it, where the button does
+#      nothing before the box is ticked. She backs her account up first, makes the new one, and is
+#      on the same server under another name. In step 17 alice's copied profile shows what the
+#      page says to an admin who has other computers.
+#  23. a new account for an old one (#467): judy, an admin, has ivan's old account with a role and
 #      in an encrypted room, and his new one without either. In her window she presses Has a new
 #      account… in the old one's row, chooses the new one, goes back, chooses it again, reads what
 #      would change, and presses Replace account. The result names the encrypted room, and Add
@@ -1489,7 +1493,62 @@ screenshot $screenshot_dir/99-own-name.bmp
 quit
 EOF
 
-# Step 22's window; what it clicks is known only when ivan's accounts are there, so it is written
+# Step 22's window: the same account, whose only computer this is, makes room for a new one.
+new_account_backup="$work_dir/heidi.hckeys"
+new_account_script="$work_dir/new-account.ui"
+cat >"$new_account_script" <<EOF
+wait-text "# general" 15000
+click-id rail-settings
+click-id settings-tab 6
+scroll-until "Make a new account…" 700 400 2 20000
+screenshot $screenshot_dir/100-new-account-list.bmp
+click-id devices-new-account
+wait-text "Make a new account on this computer?" 5000
+wait 700
+screenshot $screenshot_dir/100a-new-account.bmp
+# Without the box the button does nothing.
+scroll-until "Cancel" 700 400 2 20000
+wait 700
+screenshot $screenshot_dir/100b-new-account-end.bmp
+click-id new-account-confirm
+wait 300
+wait-text "Make a new account on this computer?" 300
+scroll-until "Back up the old account first…" 700 400 2 20000
+click-id new-account-backup
+wait-text "Back up the old account" 5000
+wait-id 5000 keys-own-passphrase
+screenshot $screenshot_dir/100c-new-account-backup.bmp
+click-id keys-own-passphrase
+wait-id 5000 keys-export-repeat
+click-id keys-export-passphrase
+type "$key_passphrase"
+click-id keys-export-repeat
+type "$key_passphrase"
+save-path $new_account_backup
+click-id keys-export
+wait-text "Saved to $new_account_backup" 60000
+wait 700
+screenshot $screenshot_dir/100d-new-account-saved.bmp
+click-id new-account-go-on
+scroll-until "The old account is saved in $new_account_backup" 700 400 2 20000
+scroll-until "Cancel" 700 400 2 20000
+click-id new-account-accept
+wait 700
+screenshot $screenshot_dir/100e-new-account-ready.bmp
+click-id new-account-confirm
+wait-text "You have a new account on this computer." 15000
+wait 700
+screenshot $screenshot_dir/100f-new-account-done.bmp
+click-id new-account-done
+wait-text "Your computers" 5000
+click-id rail-settings
+wait-text "Connected as $nickname_heidi 2" 15000
+wait-text "# general" 15000
+screenshot $screenshot_dir/100g-new-account-in.bmp
+quit
+EOF
+
+# Step 23's window; what it clicks is known only when ivan's accounts are there, so it is written
 # then, and its pictures are named here.
 nickname_judy="ui-judy-$run_tag"
 nickname_ivan="ui-ivan-$run_tag"
@@ -1498,11 +1557,11 @@ ivans_role="ui-helpers-$run_tag"
 ivans_room="ui-ivans-$run_tag"
 replace_script="$work_dir/replace.ui"
 replace_shots=(
-	"$screenshot_dir/100-new-account-choose.bmp"
-	"$screenshot_dir/101-new-account-check.bmp"
-	"$screenshot_dir/102-new-account-done.bmp"
-	"$screenshot_dir/103-new-account-added.bmp"
-	"$screenshot_dir/104-new-account-log.bmp"
+	"$screenshot_dir/105-replace-account-choose.bmp"
+	"$screenshot_dir/106-replace-account-check.bmp"
+	"$screenshot_dir/107-replace-account-done.bmp"
+	"$screenshot_dir/108-replace-account-added.bmp"
+	"$screenshot_dir/109-replace-account-log.bmp"
 )
 
 # Step 17's second window: a new profile on its first-run screen.
@@ -1715,6 +1774,8 @@ click-id device-notice 2
 wait-text "Somebody else can use your account." 5000
 wait 700
 screenshot $screenshot_dir/81a-devices-not-mine.bmp
+scroll-until "It was me after all" 700 400 2 20000
+wait 700
 click-id not-mine-back
 wait-text "A computer on your account may not be yours." 5000
 wait 300
@@ -1744,6 +1805,18 @@ click-id settings-tab 6
 scroll-until "Change it…" 700 400 2 20000
 wait-gone "The key that is still on this computer without one" 15000
 screenshot $screenshot_dir/81e-devices-copied-locked.bmp
+# What the page about a new account says to an admin with other computers. She does not want one.
+scroll-until "Make a new account…" 700 400 2 20000
+screenshot $screenshot_dir/81h-devices-new-account.bmp
+click-id devices-new-account
+wait-text "Make a new account on this computer?" 5000
+wait 700
+screenshot $screenshot_dir/81i-new-account-admin.bmp
+scroll-until "Cancel" 700 400 2 20000
+wait 700
+screenshot $screenshot_dir/81j-new-account-admin-end.bmp
+click-id new-account-cancel
+wait-text "Your computers" 5000
 quit
 EOF
 
@@ -2006,7 +2079,8 @@ while IFS= read -r line; do
 	[[ "$line" == "screenshot "* ]] || continue
 	expected_shots+=("${line#screenshot }")
 done < <(cat -- "$script" "$small_script" "$restore_script" "$devices_script" "$removed_script" \
-	"$late_script" "$stolen_script" "$lost_script" "$carol_script" "$rename_script")
+	"$late_script" "$stolen_script" "$lost_script" "$carol_script" "$rename_script" \
+	"$new_account_script")
 [[ ${#expected_shots[@]} -gt 0 ]] || fail "the GUI script takes no screenshots"
 expected_shots+=("${replace_shots[@]}")
 rm -f -- "${expected_shots[@]}"
@@ -2840,6 +2914,13 @@ if [[ $rename_status -ne 0 ]] ||
 fi
 [[ $(run_sql "SELECT count(*) FROM users WHERE nickname = '$nickname_heidi'") == 1 ]] ||
 	fail "[name] the server does not have heidi's own name"
+
+echo "==> [ui] heidi backs her account up and makes a new one (#468)"
+computer_window new-account "$new_account_script" heidi
+[[ $(stat -c %a "$new_account_backup") == 600 ]] || fail "[new account] the backup is not mode 600"
+accounts=$(run_sql "SELECT count(DISTINCT public_key) FROM users
+	WHERE nickname IN ('$nickname_heidi', '$nickname_heidi 2')")
+[[ "$accounts" == 2 ]] || fail "[new account] the server does not have both of heidi's accounts"
 
 echo "==> [ui] judy puts ivan's new account in the place of his old one (#467)"
 start_client judy "$nickname_judy" judy

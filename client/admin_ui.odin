@@ -437,7 +437,7 @@ AdminMemberRow :: struct {
 	banNote:        string,
 	// Protocol 62: the panel that is open under this row.
 	newAccountOpen: bool,
-	newAccountView: NewAccountView,
+	newAccountView: ReplaceAccountView,
 }
 
 ADMIN_ROLES_NONE_REASON :: "Create a role under Roles first."
@@ -602,7 +602,7 @@ buildAdminSectionView :: proc(
 				row.rolesOpen = true
 				row.roleRows = buildAdminMemberRoleRows(state, serverID, user.id, allocator)
 			}
-			row.newAccountView, row.newAccountOpen = buildNewAccountView(
+			row.newAccountView, row.newAccountOpen = buildReplaceAccountView(
 				state,
 				serverID,
 				user.id,
@@ -683,7 +683,7 @@ buildAdminSectionView :: proc(
 
 	request := &state.adminRequest
 	// What became of the open panel's request is shown there.
-	if request.serverID == serverID && !State_newAccountShowsRequest(state) {
+	if request.serverID == serverID && !State_replaceAccountShowsRequest(state) {
 		view.statusUserID = request.userID
 		#partial switch request.action {
 		case .SaveRole, .DeleteRole, .MoveRole:

@@ -195,6 +195,7 @@ State :: struct {
 	passphrase:                     AccountPassphrase,
 	// Settings → Devices (devices_window.odin).
 	devices:                        DevicesForm,
+	newAccount:                     NewAccountForm,
 	everything:                     DeleteEverything,
 	// The messages on a computer that was removed (kept_messages.odin).
 	kept:                           KeptMessages,
@@ -403,6 +404,7 @@ State_deinit :: proc(state: ^State) {
 	AccountPassphrase_deinit(&state.passphrase)
 	OwnDevices_deinit(&state.ownDevices)
 	DevicesForm_deinit(&state.devices)
+	NewAccountForm_deinit(&state.newAccount)
 	DeleteEverything_deinit(&state.everything)
 	KeptMessages_deinit(&state.kept)
 	StorageForm_deinit(&state.storage)

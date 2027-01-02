@@ -383,6 +383,8 @@ HeadlessEventKind :: enum {
 	MessageReportChanged,
 	// Protocol 49 (seal_refused.odin): ServerSealRefused.
 	SealRefused,
+	// #468 (headless_new_account.odin): this profile has a new account, or why not.
+	NewAccount,
 }
 
 HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
@@ -473,6 +475,7 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.MessageReportChecked = "message_report_checked",
 	.MessageReportChanged = "message_report_changed",
 	.SealRefused    = "seal_refused",
+	.NewAccount     = "new_account",
 }
 
 headlessEventKindFromName :: proc(name: string) -> (HeadlessEventKind, bool) {
@@ -2369,6 +2372,10 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"key-add-messages", 1, 0, .Required, "key-add-messages PATH PASSPHRASE",
 		"adds the messages of this account's key backup that this profile lacks, and changes " +
 		"nothing else; a key_messages event says when it is done", headlessCommandKeyAddMessages},
+	{"new-account", 0, 0, .Required, "new-account NAME",
+		"gives this profile a new account with the rest of the line as its name, on the same " +
+		"servers; the old one is gone without a backup; asks for no confirmation; a new_account " +
+		"event says when it is done", headlessCommandNewAccount},
 	{"device-list", 0, 1, .None, "device-list [USER_ID]",
 		"the devices of this account, or of another one, that this profile knows",
 		headlessCommandDeviceList},
@@ -3289,6 +3296,7 @@ headlessDrainEvents :: proc(harness: ^HeadlessHarness) {
 	State_messageSyncTick(&harness.state)
 	headlessWriteMessageCacheNotes(harness)
 	headlessPollKeyBackup(harness)
+	headlessPollNewAccount(harness)
 	// #267: lists of reports that waited for a pause.
 	State_messageReportsTick(&harness.state)
 	// #78: chain retries whose back-off passed, and what they changed. #79: forwards, key stores.

@@ -620,3 +620,41 @@ testHeadlessKeyBackupMessages :: proc(t: ^testing.T) {
 	out = run(&harness, &builder, line)
 	expect(t, out, `"ok":false`, "This backup is of another account.")
 }
+
+// The file before this computer gets a new account (#468) is all that is left of the messages. So
+// that page has no box to leave them out, and they are in the file whatever the last export did.
+@(test)
+testTheBackupBeforeANewAccountHasTheMessages :: proc(t: ^testing.T) {
+	test: MessagesStateTest
+	messagesStateTestInit(t, &test, "hc468_messages")
+	defer messagesStateTestDeinit(&test)
+	bob := &test.bob
+	State_openDevices(bob)
+	State_askNewAccount(bob)
+	State_newAccountAskBackup(bob)
+	usage := make([]MessageCacheUsage, 1)
+	usage[0].bytes = 1_000
+	for old in bob.messageCache.usage {
+		delete(old.fingerprint)
+	}
+	delete(bob.messageCache.usage)
+	bob.messageCache.usage = usage
+	view: DevicesViewTest
+	DevicesViewTest_init(&view)
+	defer DevicesViewTest_destroy(&view)
+	view.other = bob
+	DevicesViewTest_settle(&view)
+	testing.expect(t, DevicesViewTest_shows(&view, "Back up the old account"), "expected the page")
+	hasBox := DevicesViewTest_shows(&view, "Include my messages")
+	testing.expect(t, !hasBox, "expected no way to leave them out")
+	bob.keyBackup.leaveOutMessages = true
+	messagesStateTestExport(t, &test)
+
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	err := keyBackupReadFile(test.path, KEY_BACKUP_TEST_PASSPHRASE, &contents)
+	testing.expect_value(t, err, KeyBackupError.None)
+	err = keyBackupCheckMessages(&contents.messages, nil)
+	testing.expect_value(t, err, KeyBackupError.None)
+	testing.expect_value(t, contents.messages.summary.conversations, 1)
+}

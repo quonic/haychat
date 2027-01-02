@@ -47,12 +47,14 @@ NOT_MINE_MISSING_TEXT ::
 	"This computer cannot do that now. Start HayChat on another computer of yours, or use a key " +
 	"backup. If you have neither, go on with step 2."
 NOT_MINE_NO_OTHER_TEXT :: "No other computer is on your account now. Look here again later."
+NOT_MINE_NEW_ACCOUNT_STEP :: 1 // Which of these has the button for it
 NOT_MINE_STEPS := [?]string {
 	"2.  Talk to the person who runs your server (an admin), by voice or camera, so that they hear " +
 	"or see that it is you. Do not only write: somebody else can write in your name. If you are on " +
 	"several servers, talk to the admin of each.",
 	"3.  Make a new account, and use only that one from now on.",
-	"4.  The admin bans the old account, and gives the new one its roles and rooms.",
+	"4.  Tell the admin the name of the new account: with \"Has a new account…\" they ban the old one " +
+	"and give the new one its roles and rooms.",
 	"5.  Tell your friends, by voice or camera too.",
 }
 

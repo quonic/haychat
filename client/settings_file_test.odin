@@ -34,7 +34,6 @@ testPin :: proc(server: ^Server, seed: string) {
 }
 
 // A profile whose every key of config.json has a value of its own.
-@(private = "file")
 testFullConfig :: proc() -> (config: Config) {
 	config = testConfigWithServers(
 		{

@@ -595,7 +595,7 @@ viewServerSettings :: proc(
 			view.admin.registration,
 		)
 	}
-	runNewAccountAction(state, serverID, adminAction.newAccount)
+	runReplaceAccountAction(state, serverID, adminAction.newAccount)
 	switch adminAction.kind {
 	case .None:
 	case .Unrestrict:
@@ -716,7 +716,7 @@ AdminSectionActionKind :: enum u8 {
 AdminSectionAction :: struct {
 	registration: RegistrationAdminAction,
 	reports:      MessageReportsAction,
-	newAccount:   NewAccountAction,
+	newAccount:   ReplaceAccountAction,
 	kind:        AdminSectionActionKind,
 	confirmKind: AdminConfirmKind,
 	userID:      int,
@@ -841,7 +841,7 @@ viewAdminSection :: proc(
 		{
 			line := ui.cutTop(column, rowH)
 			dotSize := ui.dp(ctx, 8)
-			if clicked := viewNewAccountButton(ctx, &line, member, serverID);
+			if clicked := viewReplaceAccountButton(ctx, &line, member, serverID);
 			   clicked.kind != .None {
 				action = {newAccount = clicked}
 			}
@@ -972,7 +972,7 @@ viewAdminSection :: proc(
 		}
 		if member.newAccountOpen {
 			_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
-			if clicked := viewNewAccountPanel(state, ctx, column, member, serverID);
+			if clicked := viewReplaceAccountPanel(state, ctx, column, member, serverID);
 			   clicked.kind != .None {
 				action = {newAccount = clicked}
 			}

@@ -43,6 +43,9 @@ import "core:time"
 // messages (keyBackupStageMessages, before the rest) or empty. Step 3 moves it to cache, and the
 // old account's messages to cache.old-<random>, by the same rules. The same account keeps its
 // cache; the backup's messages may be added to it afterwards (message_cache_import.odin).
+//
+// A new account on this computer (new_account.odin) is a restore of an empty one, and takes the
+// same steps.
 
 KEY_BACKUP_STAGING_PREFIX :: "keys.import-"
 KEY_BACKUP_RETIRED_PREFIX :: "keys.old-"
@@ -223,23 +226,8 @@ keyBackupCollectInto :: proc(
 		return .NoIdentity, ""
 	}
 	contents.displayName = strings.clone(strings.trim_space(config.display_name))
-	for server in config.servers {
-		entry := KeyBackupServer {
-			port = server.port,
-		}
-		if len(server.pinned_server_public_key) > 0 {
-			key, keyOK := common.identityPublicKeyFromHex(server.pinned_server_public_key)
-			if !keyOK {
-				return .BadServerPin, ""
-			}
-			entry.pinned = true
-			entry.pinnedKey = key
-		}
-		entry.name = strings.clone(server.name)
-		entry.shortName = strings.clone(server.short_name)
-		entry.host = strings.clone(server.host)
-		entry.displayName = strings.clone(server.display_name)
-		append(&contents.servers, entry)
+	if !keyBackupCollectServers(contents, config) {
+		return .BadServerPin, ""
 	}
 	if problem, namesOK := keyBackupCheckNames(contents); !namesOK {
 		return .BadNames, problem
@@ -281,6 +269,27 @@ keyBackupCollectInto :: proc(
 		append(&contents.stores, store)
 	}
 	return .None, ""
+}
+
+// config's servers, each with the key it is pinned to. False for one that is not a key.
+keyBackupCollectServers :: proc(contents: ^KeyBackupContents, config: Config) -> bool {
+	for server in config.servers {
+		entry := KeyBackupServer {
+			port = server.port,
+		}
+		if len(server.pinned_server_public_key) > 0 {
+			entry.pinnedKey = common.identityPublicKeyFromHex(
+				server.pinned_server_public_key,
+			) or_return
+			entry.pinned = true
+		}
+		entry.name = strings.clone(server.name)
+		entry.shortName = strings.clone(server.short_name)
+		entry.host = strings.clone(server.host)
+		entry.displayName = strings.clone(server.display_name)
+		append(&contents.servers, entry)
+	}
+	return true
 }
 
 @(private = "file")
@@ -553,6 +562,9 @@ keyBackupReadFile :: proc(
 // the key is used here to sign, and only the later one of the locked copies goes into it. A file
 // from before the account had its passphrase does not bring the clear key back.
 //
+// An account that nobody has used yet (KeyBackupContents.isNew) has no other computers: its key is
+// this one's own, as after HayChat's first start.
+//
 // importID is the random part of the import's directories, "" for a new one. devices is what the
 // user said about the account's computers.
 keyBackupMakeConfig :: proc(
@@ -627,7 +639,12 @@ keyBackupMakeConfig :: proc(
 		Config_deinit(&next)
 		return {}, .BadContents
 	}
-	if deviceErr := keyBackupMakeDevice(contents, current, &next, sameAccount, devices);
+	if contents.isNew {
+		if !Config_ensureDeviceList(&next, deviceNow()) {
+			Config_deinit(&next)
+			return {}, .BadContents
+		}
+	} else if deviceErr := keyBackupMakeDevice(contents, current, &next, sameAccount, devices);
 	   deviceErr != .None {
 		Config_deinit(&next)
 		return {}, deviceErr
@@ -662,7 +679,7 @@ keyBackupMakeConfig :: proc(
 			host         = strings.clone(entry.host),
 			port         = entry.port,
 			display_name = strings.clone(entry.displayName),
-			own_devices_awaited = true,
+			own_devices_awaited = !contents.isNew,
 		}
 		if entry.pinned {
 			keyHex := common.identityPublicKeyToHex(entry.pinnedKey)
