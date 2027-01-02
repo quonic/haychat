@@ -705,17 +705,36 @@ State_collectKeyBackup :: proc(
 ) {
 	// Every store the client did not load is read from the disk.
 	State_waitForKeyStores(state)
+	// But one that could not be written there, of a server that was removed, from here.
+	stores := make([dynamic]^KeyStore, context.temp_allocator)
+	append(&stores, ..State_keyStores(state))
+	unsaved := make([]KeyStore, len(state.unsavedKeyStores), context.temp_allocator)
+	defer for &store in unsaved {
+		KeyStore_deinit(&store)
+	}
+	for write, index in state.unsavedKeyStores {
+		if State_hasKeyStoreOf(state, write.serverKey) {
+			continue
+		}
+		unsaved[index] = keyStoreParse(write.data, write.serverKey)
+		append(&stores, &unsaved[index])
+	}
 	failed: string
-	err, failed = keyBackupCollect(
-		contents,
-		state.config,
-		State_keyStores(state),
-		state.keyStoreDir,
-	)
+	err, failed = keyBackupCollect(contents, state.config, stores[:], state.keyStoreDir)
 	if err == .StoreUnreadable || err == .BadNames {
 		return err, fmt.tprintf("%s (%s)", keyBackupErrorText(err), failed)
 	}
 	return err, keyBackupErrorText(err)
+}
+
+@(private = "file")
+State_hasKeyStoreOf :: proc(state: ^State, serverKey: common.IdentityPublicKeyBytes) -> bool {
+	for server in state.e2ee {
+		if server.store.loaded && server.store.serverPublicKey == serverKey {
+			return true
+		}
+	}
+	return false
 }
 
 // Other words: a passphrase that HayChat suggests, for the user to write down and type once.
@@ -1396,12 +1415,13 @@ State_keyBackupCheckOwnFiles :: proc(
 // over the same account reads them. On Windows a program that has such a file open can let others
 // read it and not replace it (#452). Then the file looks fine, and the client's last save failed.
 //
-// It compares in place of noting which saves failed: a file that is held and lacks nothing is no
-// reason to stop, and the worker's last answers may never be read (State_messageCacheStop).
+// What failed is known (State.unsavedKeyStores) and is written first. The stores are compared as
+// well, for what changed and was not saved yet. A file that is held and lacks nothing is no reason
+// to stop.
 //
-// When the list has a server twice, its two stores have one file, and that counts as it is
-// (keyBackupStoreIsShared): nobody can tell here which of them knows more, and writing either could
-// take away what the other one wrote.
+// When the list has a server twice, its two stores have one file, and that counts as it is, with
+// the last write that failed (keyBackupStoreIsShared): nobody can tell here which of the two knows
+// more, and writing either could take away what the other one wrote.
 @(private = "file")
 State_keyBackupSaveStores :: proc(
 	state: ^State,
@@ -1412,6 +1432,9 @@ State_keyBackupSaveStores :: proc(
 	}
 	// The worker writes none after this, so none of an older state comes over these.
 	State_waitForKeyStores(state)
+	if !State_writeUnsavedKeyStores(state) {
+		return .ProfileFileUnsaved
+	}
 	stores := State_keyStores(state)
 	for store, index in stores {
 		if !store.loaded ||
@@ -1420,7 +1443,7 @@ State_keyBackupSaveStores :: proc(
 		   KeyStore_isOnDisk(store^) {
 			continue
 		}
-		if ok, reason := KeyStore_save(store, {.Flush, .Patient}); !ok {
+		if ok, reason := State_writeKeyStoreNow(state, store, {.Flush, .Patient}); !ok {
 			fmt.println("[Warning] Nothing was restored:", reason, store.path)
 			return .ProfileFileUnsaved
 		}
@@ -1546,6 +1569,8 @@ State_disconnectAll :: proc(state: ^State) {
 // harness set up. Everything else goes with State_deinit, so a field added to State is dropped
 // unless it is named here. The network must be stopped. Takes keyStoreDir.
 State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string) {
+	// Their files were replaced, or are about to be deleted.
+	State_forgetUnsavedKeyStores(state)
 	// Both write through the frame store, which stays.
 	State_voiceShutdown(state)
 	State_videoPreviewStop(state)

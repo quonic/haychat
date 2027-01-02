@@ -226,6 +226,64 @@ testMessageCacheWorkerWritesKeyStoresInOrder :: proc(t: ^testing.T) {
 	MessageCacheWorker_waitForKeyStores(test.worker)
 }
 
+// Given a newer write of the same file while the first one fails.
+@(private = "file", thread_local)
+cacheWorkerTestOvertaken: ^MessageCacheWorker
+
+// A key store that could not be written is not kept when a newer write of its file is there,
+// whether that came while it failed or before anybody took it. The newer one counts as another try.
+@(test)
+testMessageCacheWorkerKeepsNoOlderKeyStore :: proc(t: ^testing.T) {
+	test: CacheWorkerTest
+	messageCacheTestInit(&test.source, "hc460_worker_newer")
+	test.root = test.source.root
+	defer cacheWorkerTestDeinit(&test)
+	test.worker = MessageCacheWorker_start(keyBackupTestJoin(test.root, "cache"), threaded = false)
+	path := keyBackupTestJoin(test.root, "keys", "one.json")
+	expectSaved :: proc(t: ^testing.T, test: ^CacheWorkerTest, path: string, byte: u8) {
+		failed: [dynamic]KeyStoreWrite
+		defer delete(failed)
+		MessageCacheWorker_takeFailedKeyStores(test.worker, &failed)
+		testing.expect_value(t, len(failed), 0)
+		for &write in failed {
+			KeyStoreWrite_deinit(&write)
+		}
+		testing.expect(t, slice.equal(keyBackupTestReadFile(path), []u8{byte}))
+		event, _ := MessageCacheWorker_pollEvent(test.worker)
+		testing.expect_value(t, event.kind, MessageCacheEventKind.KeyStoreFailed)
+		event, _ = MessageCacheWorker_pollEvent(test.worker)
+		testing.expect_value(t, event.kind, MessageCacheEventKind.KeyStoreRecovered)
+	}
+
+	// While it fails.
+	cacheWorkerTestOvertaken = test.worker
+	defer cacheWorkerTestOvertaken = nil
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		if step != .Rename || cacheWorkerTestOvertaken == nil {
+			return false
+		}
+		worker := cacheWorkerTestOvertaken
+		cacheWorkerTestOvertaken = nil
+		MessageCacheWorker_saveKeyStore(worker, path, slice.clone([]u8{2}))
+		return true
+	}
+	defer fileWriteTestHook = nil
+	MessageCacheWorker_saveKeyStore(test.worker, path, slice.clone([]u8{1}))
+	MessageCacheWorker_waitForKeyStores(test.worker)
+	expectSaved(t, &test, path, 2)
+
+	// After it failed.
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		return step == .Rename
+	}
+	MessageCacheWorker_saveKeyStore(test.worker, path, slice.clone([]u8{3}))
+	MessageCacheWorker_waitForKeyStores(test.worker)
+	fileWriteTestHook = nil
+	MessageCacheWorker_saveKeyStore(test.worker, path, slice.clone([]u8{4}))
+	MessageCacheWorker_waitForKeyStores(test.worker)
+	expectSaved(t, &test, path, 4)
+}
+
 @(private = "file", thread_local)
 cacheWorkerTestFlushed: [dynamic]string // Temp-allocated
 // Given a key store in the middle of the first append to a cache file.

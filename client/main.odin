@@ -100,6 +100,8 @@ State :: struct {
 	using process:                  StateProcess,
 	config:                         Config,
 	serverTransports:               [dynamic]ClientServerTransport,
+	// Key stores that could not be written, at most one per file (keystore_unsaved.odin).
+	unsavedKeyStores:               [dynamic]KeyStoreWrite,
 	// The server whose channels, conversations, and members the sidebar shows.
 	selected_server_id:             int,
 	selected_transport_index:       int,
@@ -396,6 +398,7 @@ State_deinit :: proc(state: ^State) {
 	State_e2eeSaveDueStores(state)
 	// While the key stores it reports to are still there.
 	State_messageCacheDeinit(state)
+	State_writeUnsavedKeyStoresLast(state)
 	KeyBackupForm_deinit(&state.keyBackup)
 	AccountPassphrase_deinit(&state.passphrase)
 	OwnDevices_deinit(&state.ownDevices)

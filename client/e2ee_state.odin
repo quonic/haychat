@@ -285,6 +285,8 @@ State_e2eeServer :: proc(state: ^State, serverID: int) -> ^ServerE2EEState {
 	return &state.e2ee[len(state.e2ee) - 1]
 }
 
+// What could not be written stays with the client (keystore_unsaved.odin): the server's next store
+// goes on from it.
 State_removeServerE2EE :: proc(state: ^State, serverID: int) {
 	State_e2eeHeardUntil(state, serverID)
 	State_e2eeSaveDueStores(state)
@@ -343,9 +345,9 @@ State_e2eeEnsureStore :: proc(
 		State_e2eeSaveDueStores(state)
 		KeyStore_deinit(&e2ee.store)
 		ServerE2EEState_forgetUsers(e2ee)
-		State_waitForKeyStores(state)
 		canRead: bool
-		e2ee.store, canRead = keyStoreLoad(
+		e2ee.store, canRead = State_loadKeyStore(
+			state,
 			keyStorePath(state.keyStoreDir, fingerprint),
 			serverKey,
 		)
@@ -378,32 +380,34 @@ State_e2eeEnsureStore :: proc(
 
 // Writes the store to its file. With a message cache its worker does, flushed to the disk, which
 // would take too long on this thread (message_cache_worker.odin). The sign-in number that waits for
-// that is confirmed once it is there (State_e2eeSignInStored).
+// that is confirmed once it is there (State_e2eeSignInStored). One that cannot be written is tried
+// again until it is (keystore_unsaved.odin).
 State_e2eeSaveStore :: proc(state: ^State, e2ee: ^ServerE2EEState) {
 	e2ee.saveDue = false
 	State_ownFactsChanged(state)
 	store := &e2ee.store
 	signInNumber := State_e2eeSignInToConfirm(state^, store.serverPublicKey)
-	if worker := State_messageCacheWorker(state);
-	   worker != nil && len(store.path) > 0 && store.writable {
+	if len(store.path) == 0 {
+		State_e2eeSignInStored(state, store.serverPublicKey, signInNumber)
+		return
+	}
+	reason := store.loadError
+	if store.writable {
 		if data, ok := keyStoreEncode(store^); ok {
-			MessageCacheWorker_saveKeyStore(
-				worker,
-				store.path,
-				data,
-				store.serverPublicKey,
-				signInNumber,
+			State_writeKeyStore(
+				state,
+				{
+					path = strings.clone(store.path),
+					data = data,
+					serverKey = store.serverPublicKey,
+					signInNumber = signInNumber,
+				},
 			)
 			return
 		}
+		reason = "the key store could not be encoded"
 	}
-	// Confirmed only once it would survive a power cut too.
-	options := signInNumber > 0 ? FileWriteOptions{.Flush} : {}
-	if ok, reason := KeyStore_save(store, options); !ok {
-		State_setChatStatus(state, fmt.tprintf("Could not save encryption pins: %s", reason))
-		return
-	}
-	State_e2eeSignInStored(state, store.serverPublicKey, signInNumber)
+	State_setChatStatus(state, fmt.tprintf("%s%s", KEY_STORE_NOT_SAVED_TEXT, reason))
 }
 
 // Writes the store at the end of this frame, once for everything that asked for it (#79): encoding

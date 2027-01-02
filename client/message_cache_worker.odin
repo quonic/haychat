@@ -75,7 +75,10 @@ MessageCacheEventKind :: enum u8 {
 	WriteFailed, // The disk is full, or refuses for another reason: reason
 	Usage,
 	Stats,
-	KeyStoreFailed, // reason
+	// A key store could not be written: reason. again: nor could the last one of this file. The UI
+	// thread tries it again (MessageCacheWorker_takeFailedKeyStores).
+	KeyStoreFailed,
+	KeyStoreRecovered, // One that had failed is on the disk
 	// The key store of key.serverKey is on the disk with the sign-in number signInNumber.
 	SignInStored,
 }
@@ -117,6 +120,7 @@ MessageCacheEvent :: struct {
 	usage:        []MessageCacheUsage, // Owned
 	stats:        MessageCacheStats,
 	reason:       string, // Not owned
+	again:        bool,
 	signInNumber: u64,
 }
 
@@ -128,15 +132,17 @@ MessageCacheEvent_deinit :: proc(event: ^MessageCacheEvent) {
 	event^ = {}
 }
 
-@(private = "file")
+// What a key store's file is to say. One that could not be written is kept until it is, or until a
+// newer one of the same file is (keystore_unsaved.odin).
 KeyStoreWrite :: struct {
 	path:         string, // Owned
 	data:         []u8, // Owned; it holds chain keys
 	serverKey:    common.IdentityPublicKeyBytes,
 	signInNumber: u64, // Reported once it is written; 0 for none
+	failures:     int, // How often in a row this file could not be written
+	tryAtMS:      i64, // While the UI thread has it: when it is tried again (State_e2eeNowMS)
 }
 
-@(private = "file")
 KeyStoreWrite_deinit :: proc(write: ^KeyStoreWrite) {
 	wipeBytes(write.data)
 	delete(write.data)
@@ -152,6 +158,9 @@ MessageCacheWorker :: struct {
 	// At most one per path, the latest. keyStoreBusy: one that was taken off is being written.
 	keyStoreWrites:  [dynamic]KeyStoreWrite,
 	keyStoreBusy:    bool,
+	// Those that could not be written, until the UI thread takes them. At most one per path, and
+	// none that a newer write is there for.
+	keyStoresFailed: [dynamic]KeyStoreWrite,
 	stopping:        bool,
 	// MessageCacheWorker_sync: how often it was asked for, and how much of that is done.
 	syncsWanted:     u64,
@@ -248,6 +257,10 @@ MessageCacheWorker_free :: proc(worker: ^MessageCacheWorker) {
 		KeyStoreWrite_deinit(&write)
 	}
 	delete(worker.keyStoreWrites)
+	for &write in worker.keyStoresFailed {
+		KeyStoreWrite_deinit(&write)
+	}
+	delete(worker.keyStoresFailed)
 	delete(worker.directory)
 	delete(worker.storageKeyPath)
 	crypto.zero_explicit(&worker.storageKey, size_of(worker.storageKey))
@@ -426,34 +439,69 @@ MessageCacheWorker_pollEvent :: proc(
 	return event, true
 }
 
-// Writes data to the key store file at path, in place of an earlier write that did not start yet.
-// Takes data. If it has a sign-in number that is not confirmed yet (signInNumber, else 0),
-// SignInStored says when it is on the disk.
+// Writes data to the key store file at path, in place of an earlier write that did not start yet or
+// that failed. Takes data. If it has a sign-in number that is not confirmed yet (signInNumber, else
+// 0), SignInStored says when it is on the disk. failures is how often this file could not be
+// written before.
 MessageCacheWorker_saveKeyStore :: proc(
 	worker: ^MessageCacheWorker,
 	path: string,
 	data: []u8,
 	serverKey := common.IdentityPublicKeyBytes{},
 	signInNumber := u64(0),
+	failures := 0,
 ) {
 	sync.guard(&worker.mutex)
-	for &write in worker.keyStoreWrites {
-		if write.path == path {
-			wipeBytes(write.data)
-			delete(write.data)
-			write.data = data
-			write.signInNumber = signInNumber
-			return
-		}
+	failures := failures
+	if index := keyStoreWriteIndex(worker.keyStoresFailed[:], path); index >= 0 {
+		failures = max(failures, worker.keyStoresFailed[index].failures)
+		KeyStoreWrite_deinit(&worker.keyStoresFailed[index])
+		ordered_remove(&worker.keyStoresFailed, index)
+	}
+	if index := keyStoreWriteIndex(worker.keyStoreWrites[:], path); index >= 0 {
+		write := &worker.keyStoreWrites[index]
+		wipeBytes(write.data)
+		delete(write.data)
+		write.data = data
+		write.signInNumber = signInNumber
+		write.failures = max(failures, write.failures)
+		return
 	}
 	append(
 		&worker.keyStoreWrites,
-		KeyStoreWrite{strings.clone(path), data, serverKey, signInNumber},
+		KeyStoreWrite {
+			path = strings.clone(path),
+			data = data,
+			serverKey = serverKey,
+			signInNumber = signInNumber,
+			failures = failures,
+		},
 	)
 	sync.cond_broadcast(&worker.cond)
 }
 
-// Waits until every key store handed over is on the disk, for whoever reads one from there.
+// The write for the file at path, or -1.
+keyStoreWriteIndex :: proc(writes: []KeyStoreWrite, path: string) -> int {
+	for write, index in writes {
+		if write.path == path {
+			return index
+		}
+	}
+	return -1
+}
+
+// Moves the key stores that could not be written to failed. The caller owns them then.
+MessageCacheWorker_takeFailedKeyStores :: proc(
+	worker: ^MessageCacheWorker,
+	failed: ^[dynamic]KeyStoreWrite,
+) {
+	sync.guard(&worker.mutex)
+	append(failed, ..worker.keyStoresFailed[:])
+	clear(&worker.keyStoresFailed)
+}
+
+// Waits until every key store handed over is on the disk or has failed, for whoever reads one from
+// there.
 MessageCacheWorker_waitForKeyStores :: proc(worker: ^MessageCacheWorker) {
 	if worker.thread == nil {
 		messageCacheWriteKeyStores(worker)
@@ -474,7 +522,11 @@ MessageCacheWorker_keyStoresAreWritten :: proc(worker: ^MessageCacheWorker) -> b
 			return false
 		}
 	}
-	return len(worker.keyStoreWrites) == 0 && !worker.keyStoreBusy
+	return(
+		len(worker.keyStoreWrites) == 0 &&
+		len(worker.keyStoresFailed) == 0 &&
+		!worker.keyStoreBusy \
+	)
 }
 
 // ── A key backup job's side ──────────────────────────────────────
@@ -942,9 +994,18 @@ messageCacheWriteKeyStores :: proc(worker: ^MessageCacheWorker) {
 			ordered_remove(&worker.keyStoreWrites, 0)
 			worker.keyStoreBusy = true
 		}
-		if ok, reason := keyStoreWriteFile(write.path, write.data, {.Flush}); !ok {
-			messageCacheEmit(worker, {kind = .KeyStoreFailed, reason = reason})
-		} else if write.signInNumber > 0 {
+		options := KeyStoreWrite_options(write) + {.Flush}
+		if ok, reason := keyStoreWriteFile(write.path, write.data, options); !ok {
+			again := write.failures > 0
+			messageCacheKeepFailed(worker, &write)
+			messageCacheEmit(worker, {kind = .KeyStoreFailed, reason = reason, again = again})
+			continue
+		}
+		if write.failures > 0 {
+			KeyStoreWrite_logRecovered(write)
+			messageCacheEmit(worker, {kind = .KeyStoreRecovered})
+		}
+		if write.signInNumber > 0 {
 			event := MessageCacheEvent {
 				kind         = .SignInStored,
 				signInNumber = write.signInNumber,
@@ -954,6 +1015,22 @@ messageCacheWriteKeyStores :: proc(worker: ^MessageCacheWorker) {
 		}
 		KeyStoreWrite_deinit(&write)
 	}
+}
+
+// Keeps a write that failed for the UI thread, unless a newer one of its file has come meanwhile.
+// Takes write.
+@(private = "file")
+messageCacheKeepFailed :: proc(worker: ^MessageCacheWorker, write: ^KeyStoreWrite) {
+	sync.guard(&worker.mutex)
+	write.failures += 1
+	if index := keyStoreWriteIndex(worker.keyStoreWrites[:], write.path); index >= 0 {
+		newer := &worker.keyStoreWrites[index]
+		newer.failures = max(newer.failures, write.failures)
+		KeyStoreWrite_deinit(write)
+		return
+	}
+	append(&worker.keyStoresFailed, write^)
+	write^ = {}
 }
 
 // ── storage.key ──────────────────────────────────────────────────

@@ -160,6 +160,60 @@ testARemovedComputerDeletesEverything :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(test.dir), "expected nothing written")
 }
 
+@(private = "file", thread_local)
+keyStoreWrites: struct {
+	path:  string,
+	count: int,
+}
+
+// A key store that could not be written before (#460) is not written after the second yes, neither
+// at the next try nor when the client ends.
+@(test)
+testNoUnsavedKeyStoreIsWrittenAfterTheDeletion :: proc(t: ^testing.T) {
+	test: DeleteTest
+	start(t, &test, "hc460_deleted")
+	defer finish(t, &test)
+	state := &test.state
+	state.messageCache.unthreaded = true // The hooks are this thread's.
+	state.everything.unthreaded = true
+	serverID := state.config.servers[0].id
+	e2ee, ok := State_e2eeEnsureStore(state, serverID)
+	assert(ok, "expected the key store")
+	path := strings.clone(e2ee.store.path, context.temp_allocator)
+	e2ee.store.signInNumber = 7
+	State_e2eeSaveStore(state, e2ee)
+	State_waitForKeyStores(state)
+	assert(os.exists(path), "expected the file")
+	startTestHoldReplacing(path)
+	e2ee.store.signInNumber = 8
+	State_e2eeSaveStore(state, e2ee)
+	State_waitForKeyStores(state)
+	startTestReleaseReplacing()
+	assert(len(state.unsavedKeyStores) == 1, "expected the save to fail")
+	desk := TestDeviceAccount_add(&test.account, 1_700_000_200)
+	TestDeviceAccount_remove(&test.account, test.account.first, 1_700_000_300)
+	learn(&test, 1_700_000_300)
+	assert(State_nameDevice(state, desk.key, "Desk"), "expected a name")
+
+	keyStoreWrites = {path, 0}
+	defer keyStoreWrites = {}
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		if step == .Create && path == keyStoreWrites.path {
+			keyStoreWrites.count += 1
+		}
+		return false
+	}
+	defer fileWriteTestHook = nil
+	testing.expect_value(t, State_deleteEverything(state), "")
+	State_pollDeleteEverything(state, wait = true)
+	testing.expectf(t, !state.everything.deletion.failed, "got %v", state.everything.deletion)
+	state.e2eeNowOverrideMS = State_e2eeNowMS(state) + 2 * KEY_STORE_RETRY_MAX_MS
+	State_e2eeTick(state)
+	State_deinit(state)
+	testing.expect_value(t, keyStoreWrites.count, 0)
+	testing.expect(t, !os.exists(path), "expected no key store")
+}
+
 // The last computer of the account is not offered it: with its files the account would be gone.
 @(test)
 testTheLastComputerIsNotDeleted :: proc(t: ^testing.T) {
