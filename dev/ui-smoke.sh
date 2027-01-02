@@ -807,6 +807,9 @@ wait-text "Managers" 10000
 wait-text "$nickname_alice (you) (manager) · You" 10000
 screenshot $screenshot_dir/36-encrypted-room-members.bmp
 click "Close"
+# The one who makes a room with managers joins it as one of them, and only the channel list that the
+# client then asks for has it.
+wait-text "# $encrypted_room" 10000
 # Sender chains (protocol 19): alice's message in the encrypted room is sealed with her chain;
 # the header and the message carry the lock (member list lines do not).
 click "# $encrypted_room"

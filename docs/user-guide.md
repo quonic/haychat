@@ -255,10 +255,11 @@ Your only computer is gone or broken, and you have no other one with HayChat and
    phone is fine, and so is a voice call in HayChat. Tell them the name of your new account.
 
 That is all. The admin puts your new account in the place of the old one: you get your name, your
-roles and your rooms back, and nobody can use the old account any more. To some rooms somebody has to
-add you again. Mostly the admin sees which, but not if they had banned the old account before, so
-remember which rooms you were in. The messages on the server stay, but encrypted ones from before,
-also your direct messages, cannot be read with the new account.
+roles and your rooms back, and nobody can use the old account there any more. If you were on several
+servers, do the same on each. To some rooms somebody has to add you again. Mostly the admin sees
+which, but not if they had banned the old account before, so remember which rooms you were in. The
+messages on the server stay, but encrypted ones from before, also your direct messages, cannot be
+read with the new account.
 
 Is the old account still on the computer that you use now, and you need a new one because somebody else can
 use the old one? Then step 1 is Settings → Devices → **Make a new account…**, at the bottom of the page. The
@@ -1657,8 +1658,9 @@ Devices → **Make a new account…**, at the bottom of the page. Then you are s
 4. Tick **I accept that the old account is gone from this computer**, and click **Make the new account**.
 5. **Call the person who runs your server** (an admin), so that they hear or see that it is you. Tell them
    the name of the new account: the last page shows it. They put it in the place of the old one, and nobody
-   can use that any more. [I lost my computer](#i-lost-my-computer) says what you get back. If somebody else
-   could use the old account, tell your friends, too, by voice or camera.
+   can use that on their server any more. If you are on several servers, call the admin of each.
+   [I lost my computer](#i-lost-my-computer) says what you get back. If somebody else could use the old
+   account, tell the admin that as well, and your friends, by voice or camera.
 
 A server that needs an invite code asks for one again. Its admin can give you one.
 
