@@ -14,6 +14,7 @@ import "core:strings"
 HEADLESS_VIDEO_KIND_NAMES := [common.VideoStreamKind]string {
 	.Camera = "camera",
 	.Screen = "screen",
+	.ScreenSound = "sound",
 }
 
 HEADLESS_VIDEO_QUALITY_NAMES := [common.VideoQuality]string {
@@ -30,6 +31,7 @@ HEADLESS_VIDEO_LOCAL_STATUS_NAMES := [VideoLocalStatus]string {
 	.Live     = "live",
 }
 
+// The kinds that the video-* commands take; sound has commands of its own (headless_sound.odin).
 headlessParseVideoKind :: proc(word: string) -> (common.VideoStreamKind, bool) {
 	switch word {
 	case "camera":
@@ -109,6 +111,8 @@ HeadlessVideoSettingsBodyJSON :: struct {
 	maxTotalKbps:        int,
 	camera:              HeadlessVideoKindLimitsJSON,
 	screen:              HeadlessVideoKindLimitsJSON,
+	screenSoundEnabled:  bool,
+	screenSoundMaxKbps:  int,
 }
 
 // video_settings: the server's video settings changed.
@@ -130,6 +134,8 @@ headlessVideoSettingsBody :: proc(settings: common.VideoSettings) -> HeadlessVid
 		maxTotalKbps = settings.maxTotalKbps,
 		camera = limits(settings.camera),
 		screen = limits(settings.screen),
+		screenSoundEnabled = settings.screenSoundEnabled,
+		screenSoundMaxKbps = settings.screenSoundMaxKbps,
 	}
 }
 
@@ -576,7 +582,7 @@ headlessCommandVideoDelay :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 
 // video-settings [KEY=VALUE...]: prints the server's video settings; with changes, sends them
 // as an admin (admin_result video-settings answers, video_settings follows for everyone).
-// Keys: camera, screen (on|off), room-streams, server-streams, total-kbps, and
+// Keys: camera, screen, sound (on|off), room-streams, server-streams, total-kbps, sound-kbps, and
 // camera-kbps|width|height|fps, screen-kbps|width|height|fps.
 HeadlessVideoSettingsResultJSON :: struct {
 	ok:       bool,
@@ -586,14 +592,13 @@ HeadlessVideoSettingsResultJSON :: struct {
 	settings: HeadlessVideoSettingsBodyJSON,
 }
 
-@(private = "file")
 headlessApplyVideoSetting :: proc(settings: ^common.VideoSettings, word: string) -> bool {
 	key, equals, valueText := strings.partition(word, "=")
 	if equals == "" {
 		return false
 	}
 	switch key {
-	case "camera", "screen":
+	case "camera", "screen", "sound":
 		on: bool
 		switch valueText {
 		case "on":
@@ -603,10 +608,13 @@ headlessApplyVideoSetting :: proc(settings: ^common.VideoSettings, word: string)
 		case:
 			return false
 		}
-		if key == "camera" {
+		switch key {
+		case "camera":
 			settings.cameraEnabled = on
-		} else {
+		case "screen":
 			settings.screenEnabled = on
+		case "sound":
+			settings.screenSoundEnabled = on
 		}
 		return true
 	}
@@ -637,6 +645,8 @@ headlessApplyVideoSetting :: proc(settings: ^common.VideoSettings, word: string)
 		settings.screen.maxHeight = value
 	case "screen-fps":
 		settings.screen.maxFps = value
+	case "sound-kbps":
+		settings.screenSoundMaxKbps = value
 	case:
 		return false
 	}
@@ -875,7 +885,7 @@ headlessCommandVideoStats :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 	}
 	locals := make([dynamic]HeadlessVideoLocalJSON, 0, 2, context.temp_allocator)
 	relayDrops := make([dynamic]HeadlessVideoRelayDropsJSON, 0, 4, context.temp_allocator)
-	for kind in common.VideoStreamKind {
+	for kind in VIDEO_PICTURE_KINDS {
 		local := &state.video.local[kind]
 		entry := HeadlessVideoLocalJSON {
 			kind   = HEADLESS_VIDEO_KIND_NAMES[kind],

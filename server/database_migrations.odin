@@ -2649,6 +2649,32 @@ DATABASE_OWN_DEVICE_MESSAGES_CHECKS ::
 	"AND to_regclass('own_device_messages_by_stored_at') IS NOT NULL " +
 	"AND to_regclass('own_device_message_wraps_by_message') IS NOT NULL)"
 
+// Migration 39, the sound of a shared screen (#226, protocol 61,
+// docs/plan/2027-01-02-shared-sound.md 3):
+//
+// - server_settings gains whether it may be shared, and what one stream of it may send
+//   (common.videoSettingsAreValid holds the same bounds).
+//
+// Never edit it; append a migration instead.
+DATABASE_MIGRATION_39_SCREEN_SOUND_SQL ::
+	"ALTER TABLE server_settings " +
+	"ADD COLUMN video_screen_sound_enabled BOOLEAN NOT NULL DEFAULT true, " +
+	"ADD COLUMN video_screen_sound_max_kbps INTEGER NOT NULL DEFAULT 128, " +
+	"ADD CONSTRAINT server_settings_video_screen_sound_check " +
+	"CHECK (video_screen_sound_max_kbps BETWEEN 64 AND 256);"
+
+// What migration 39 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_SCREEN_SOUND_CHECKS ::
+	"('server settings screen sound columns', (SELECT count(*) = 2 " +
+	"FROM information_schema.columns WHERE table_schema = current_schema() " +
+	"AND table_name = 'server_settings' AND is_nullable = 'NO' " +
+	"AND (column_name, data_type, column_default) IN (" +
+	"('video_screen_sound_enabled', 'boolean', 'true'), " +
+	"('video_screen_sound_max_kbps', 'integer', '128')))), " +
+	"('server settings screen sound check', EXISTS (SELECT 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('server_settings') AND contype = 'c' " +
+	"AND conname = 'server_settings_video_screen_sound_check'))"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -2874,6 +2900,12 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		sql = DATABASE_MIGRATION_38_OWN_DEVICE_MESSAGES_SQL,
 		checks = DATABASE_OWN_DEVICE_MESSAGES_CHECKS,
 	},
+	{
+		version = 39,
+		name = "the sound of a shared screen",
+		sql = DATABASE_MIGRATION_39_SCREEN_SOUND_SQL,
+		checks = DATABASE_SCREEN_SOUND_CHECKS,
+	},
 }
 
 DATABASE_SCHEMA_VALIDATION_PREFIX :: "WITH checks(name, valid) AS (VALUES "
@@ -3048,6 +3080,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_JOINED_CHANGE_CHECKS +
 	", " +
 	DATABASE_OWN_DEVICE_MESSAGES_CHECKS +
+	", " +
+	DATABASE_SCREEN_SOUND_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's

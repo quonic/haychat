@@ -663,11 +663,14 @@ it shared again with new `streamSessionId`s. Streams need the video wrapper
 | `video-sink USER_ID camera\|screen pattern\|synthetic\|count\|file:PATH` | What that stream's decoded pictures are used for besides the frame store: `count` (the default), `pattern` (read the test pattern's frame number from each picture: `patternFirst`, `patternLast`, `patternCount`, `patternGaps`, `patternMissing`, `patternOutOfOrder`, `patternUnreadable` in `video-stats`), `synthetic` (a synthetic source's frame number into the same counters, and its capture time into the latency figures; setting it again starts the latency over), or `file:PATH` (append every picture as raw I420; the size is in `video-stats`). Kept for later voice sessions. |
 | `video-viewing ROOM_ID` | The room the main pane would show (0: none, such as a direct conversation). While it is not the voice room every subscription is sent as `paused` (V11), 500 ms after the change; the GUI's call area (V-E) calls the same action. |
 | `video-stats` | See [Video Stats](#video-stats). |
-| `video-settings [KEY=VALUE...]` | The server's video settings as this client last heard them (`settings`: `cameraEnabled`, `screenEnabled`, `maxStreamsPerRoom`, `maxStreamsPerServer`, `maxTotalKbps`, and per kind `maxKbps`, `maxWidth`, `maxHeight`, `maxFps`). With changes it sends the whole settings as an admin (`ClientAdminSetVideoSettings`): keys `camera`, `screen` (`on`/`off`), `room-streams`, `server-streams`, `total-kbps`, `camera-kbps`, `camera-width`, `camera-height`, `camera-fps`, `screen-kbps`, `screen-width`, `screen-height`, `screen-fps`. Values outside the server's bounds are an `ok:false` result; the answer is `admin_result` `video-settings`, and every session gets `video_settings`. A non-admin gets `protocol_error "Admin permission required"`. |
+| `video-settings [KEY=VALUE...]` | The server's video settings as this client last heard them (`settings`: `cameraEnabled`, `screenEnabled`, `maxStreamsPerRoom`, `maxStreamsPerServer`, `maxTotalKbps`, per kind `maxKbps`, `maxWidth`, `maxHeight`, `maxFps`, and `screenSoundEnabled`, `screenSoundMaxKbps`). With changes it sends the whole settings as an admin (`ClientAdminSetVideoSettings`): keys `camera`, `screen`, `sound` (`on`/`off`), `room-streams`, `server-streams`, `total-kbps`, `sound-kbps`, `camera-kbps`, `camera-width`, `camera-height`, `camera-fps`, `screen-kbps`, `screen-width`, `screen-height`, `screen-fps`. Values outside the server's bounds are an `ok:false` result; the answer is `admin_result` `video-settings`, and every session gets `video_settings`. A non-admin gets `protocol_error "Admin permission required"`. |
 | `video-load` | Asks for the server's video load as an admin (`ClientAdminVideoLoad`, protocol 37): `ok` at once, then `video_load`. A non-admin gets `protocol_error "Admin permission required"`. |
 | `video-forge camera\|screen COUNT` | **Test only:** the next COUNT frames of this client's stream go out with a clear header field (the timestamp) changed after sealing, as a hostile server could; in an encrypted room every receiver must fail to open them (`openFailures`), and frames depending on them wait for a keyframe. In a plaintext room they claim to be sealed instead, so the server's relay drops them and tells this client (`video_drops`, reason `UnexpectedSeal`). |
 | `video-delay MS` | Hands on the video datagrams this client receives MS (0 to 2000) later, as if the round trip were that much longer; see [Video Loss Injection](#video-loss-injection). |
 | `video-loss FRACTION [even]` | Drops that share (0 to 1) of the video datagrams this client receives, after they opened: each by chance, or with `even` exactly that share of the original fragments; see [Video Loss Injection](#video-loss-injection). |
+| `sound-start`, `sound-stop` | **Test only** (protocol 61, #226): starts and stops a stream of sound beside this client's screen share, which no HayChat client does by itself yet (`client/headless_sound.odin`). `ok` says that the request went out; the answer is `video_bitrate` or `video_rejected` with the kind `sound`. |
+| `sound-send COUNT` | **Test only:** sends COUNT (1 to 50) made-up frames of 320 bytes on that stream at once, each a second time after the next one. They are no Opus. Only in a room without encryption. |
+| `sound-ask USER_ID on\|off` | **Test only:** asks the server for that user's sound (Full or Off). The client still drops what comes, as it does for everybody: `video-stats` counts it under `network.dropped.SoundNotPlayed`. |
 
 ### Video Events
 
@@ -727,7 +730,7 @@ all too large), and:
   one host, whose monotonic clock both clients read).
 - `network`: channel 3's `datagramsReceived`, `fragmentsDelivered`, `dropped` (by reason:
   `Malformed`, `Replayed`, `TooOld`, `BadTag`, `Inactive`, `FragmentMalformed`, `NotJoined`,
-  `WrongRoom`, `FaultDropped`, `BeforeSession`), `datagramsSent`, `enetDropped` (of the datagrams
+  `WrongRoom`, `SoundNotPlayed`, `FaultDropped`, `BeforeSession`), `datagramsSent`, `enetDropped` (of the datagrams
   sent, those ENet threw away, as in `voice-stats`), `sendFailed`, `nacksSent` (of the datagrams
   sent), `inboundOverflow` (the receive thread fell behind), `unknownStream` (fragments of no
   listed stream) and `reportsSent` (receiver reports).
@@ -785,7 +788,11 @@ decoding. Last (protocol 58, #230) B shares camera and screen and A stops them w
 `admin-stop-video`: B, who may not kick, is refused the same on A, and A on itself; B gets
 `video_ended` for both with the reason, A's list empties, B stays in voice, and B's next start is
 refused once, with the minutes left and the reason, at once, after a new voice join and after a reconnect; A's
-moderation log has the entry. The proof restores the server's video settings, also after a failure,
+moderation log has the entry. At the end (protocol 61, #226) A speaks for the sound of its screen
+with `sound-start` and `sound-send`: a start without a screen and one with sound turned off are
+refused, B gets nothing of it until `sound-ask` and then each of 50 frames once although A sent them
+twice, B's client never lists it, and it ends with its setting (the screen stays) and with the
+screen. The proof restores the server's video settings, also after a failure,
 and takes under three minutes.
 `HAYCHAT_VIDEO_PROOF_ENCRYPTED=0` skips the encrypted stage and `HAYCHAT_VIDEO_PROOF_LOSS` sets
 the injected loss that is repaired.

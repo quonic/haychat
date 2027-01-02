@@ -333,7 +333,7 @@ VP9, sound with Opus. No new message.
 | `timestamp` | 90 kHz, when the frame's first sample was played at the sharer, from the session's origin ([section 5](#5-sound-and-picture-together)). The sender counts samples, so it is 1800 more with each frame, and it sets the count anew only when the capture's clock is more than 10 ms away. A step of 3600 or more is silence, a smaller one a correction that the listener takes without a pause. |
 | fragments | Always one: index 0 of 1. Two or more are `MalformedFragment`. |
 | layer | 0 |
-| flags | `SEALED` and `RESENT` only. `KEYFRAME`, `LAYER_SYNC` and `DISCARDABLE` are refused. |
+| flags | `SEALED` and `RESENT` only. Every other bit is refused, those without a name too. |
 | copy (S19) | The same bytes again, without a mark. Under the seal the nonce is the frame's, so nothing is sealed twice. |
 | payload | One Opus packet of 20 ms, at most 700 bytes, or the same sealed (18 bytes more). In a plain room the client checks the duration, as voice does. |
 
@@ -362,13 +362,18 @@ leaving the room work through the same path. If an admin turns the sound off, on
 Everybody starts at `Off`.
 
 **Relay** (`server/video_relay.odin`). For this kind a viewer is never gated and no keyframe is
-asked for; layers do not apply; the caches are not emptied. Four things differ from a picture:
+asked for; layers do not apply; the caches are not emptied. Five things differ from a picture:
 
 - **Copies.** The relay remembers which of the last 64 frame numbers of a sound stream it has seen.
   A frame it has seen ends there: before the stream's byte bucket, which the copies would overdraw,
   and under no drop reason, or the sharer would get a `ServerVideoDrops` each second (#232). The
   peer's packet and byte buckets have charged both copies by then, before decryption
   (`:802`-`:819`).
+- **Price of a frame.** The stream's byte bucket, 1.5 times the payload's rate, pays for the whole
+  datagram that a listener gets: the payload and 49 bytes. If it paid for the payload alone, as for a
+  picture, a flood of tiny frames would cost each listener many times what the budget planned. 50
+  frames a second take 72 to 95 % of it, the most at 64 kbit/s in an encrypted room, and one second's
+  worth may come at once.
 - **Late frames.** What is late but new is forwarded to every viewer at `Full`, and cached. For
   pictures it is dropped for everybody (`:697`-`:705`, `:759`), which is right there and wrong here.
   So sound does not use the viewer's decision bits at all, neither here nor for a repair
@@ -573,7 +578,7 @@ second. Not the loudness or the kind of sound, because every frame has the same 
 `servers[].user_voice[]`. An older client forgets the last two, which is no reason to raise
 `config_version`; [client-configuration.md](../client-configuration.md) says when it is.
 
-**Server settings**, Video: **Allow sharing sound** and **Sound bitrate**.
+**Server settings**, Video: **Allow sound with a shared screen** and **Sound bitrate**.
 
 ## 8. Harness and proofs
 

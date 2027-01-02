@@ -5,7 +5,7 @@ import "core:mem"
 import "core:testing"
 
 // Sealed video frames (protocol 36, video_e2ee.odin). The vectors come from
-// dev/tools/e2ee-vectors.py: alice's camera and screen keys derived from the voice key of
+// dev/tools/e2ee-vectors.py: alice's camera, screen and sound keys derived from the voice key of
 // voice_e2ee_test.odin, and a 100-byte VP9 frame sealed under the camera key, with every input
 // SHA-256 of a label.
 
@@ -13,6 +13,8 @@ import "core:testing"
 KAT_VIDEO_KEY_CAMERA :: "8e79b390eef499ff179203a782e4ef8649afb6673401b09783156283e5df89a9"
 @(private = "file")
 KAT_VIDEO_KEY_SCREEN :: "ec597a68678845e362ee39196c9d92dd5f6cd789413648e2ca0c4d10ba4dc3ac"
+@(private = "file")
+KAT_VIDEO_KEY_SOUND :: "53101b5eb78521c306443b93bb17dea0e59162634eabc8b7817032a714e860c5"
 @(private = "file")
 KAT_VIDEO_FRAME_AAD ::
 	"686179636861742d766964656f2d6672616d652d7631bbf324b19315c060c0eeda3cfd001a3c80d5" +
@@ -114,18 +116,20 @@ testVideoKeyDerivationVectors :: proc(t: ^testing.T) {
 	_ = t
 	voiceKey := videoTestVoiceKey()
 	session := videoTestStreamSession()
-	expected: [2][VIDEO_KEY_SIZE]u8
+	expected: [3][VIDEO_KEY_SIZE]u8
 	videoTestHex(KAT_VIDEO_KEY_CAMERA, expected[0][:])
 	videoTestHex(KAT_VIDEO_KEY_SCREEN, expected[1][:])
+	videoTestHex(KAT_VIDEO_KEY_SOUND, expected[2][:])
 
 	tracking: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&tracking, context.allocator)
 	defer mem.tracking_allocator_destroy(&tracking)
-	camera, screen: VideoKey
+	camera, screen, sound: VideoKey
 	{
 		context.allocator = mem.tracking_allocator(&tracking)
 		camera = deriveVideoKey(&voiceKey, session, .Camera)
 		screen = deriveVideoKey(&voiceKey, session, .Screen)
+		sound = deriveVideoKey(&voiceKey, session, .ScreenSound)
 	}
 	assert(tracking.total_allocation_count == 0, "expected the derivation not to allocate")
 	assert(
@@ -135,6 +139,10 @@ testVideoKeyDerivationVectors :: proc(t: ^testing.T) {
 	assert(
 		string(screen[:]) == string(expected[1][:]),
 		"expected the screen key vector",
+	)
+	assert(
+		string(sound[:]) == string(expected[2][:]),
+		"expected the key vector of a screen's sound",
 	)
 
 	// Another stream run or another voice key gives another key.

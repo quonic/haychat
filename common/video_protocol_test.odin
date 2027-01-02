@@ -49,7 +49,11 @@ testVideoStartPayloadShape :: proc(t: ^testing.T) {
 	assert(videoStartPayloadIsValid(with(valid)), "expected the helper's defaults valid")
 	invalid := [?]ClientVideoStartPayload {
 		with(valid, roomId = 0),
-		with(valid, kind = VideoStreamKind(2)),
+		with(valid, kind = VideoStreamKind(3)),
+		with(valid, codec = .Opus),
+		with(valid, kind = .Screen, codec = .Opus),
+		with(valid, kind = .ScreenSound),
+		with(valid, kind = .ScreenSound, codec = .Opus),
 		with(valid, codec = VideoCodec(0)),
 		with(valid, width = 0),
 		with(valid, height = VIDEO_START_DIMENSION_MAX + 1),
@@ -61,6 +65,55 @@ testVideoStartPayloadShape :: proc(t: ^testing.T) {
 	for payload in invalid {
 		assert(!videoStartPayloadIsValid(payload), fmt.tprintf("expected %v invalid", payload))
 	}
+}
+
+// The sound of a shared screen (#226): no size, no frame rate, one layer, Opus.
+@(test)
+testVideoSoundStartPayloadShape :: proc(t: ^testing.T) {
+	_ = t
+	valid := ClientVideoStartPayload {
+		roomId         = 3,
+		kind           = .ScreenSound,
+		codec          = .Opus,
+		temporalLayers = 1,
+	}
+	assert(videoStartPayloadIsValid(valid), "expected the sound start valid")
+	for index in 0 ..< 7 {
+		invalid := valid
+		switch index {
+		case 0:
+			invalid.roomId = 0
+		case 1:
+			invalid.codec = .VP9
+		case 2:
+			invalid.width = 1
+		case 3:
+			invalid.height = 1
+		case 4:
+			invalid.fps = 1
+		case 5:
+			invalid.temporalLayers = 0
+		case 6:
+			invalid.temporalLayers = 2
+		}
+		assert(!videoStartPayloadIsValid(invalid), fmt.tprintf("expected %v refused", invalid))
+	}
+	for quality in VideoQuality {
+		assert(
+			videoQualityIsValidFor(.ScreenSound, quality) == (quality == .Off || quality == .Full),
+			fmt.tprintf("expected sound at Off and Full only, got %v wrong", quality),
+		)
+		assert(
+			videoQualityIsValidFor(.Camera, quality) && videoQualityIsValidFor(.Screen, quality),
+			fmt.tprintf("expected pictures at %v", quality),
+		)
+	}
+	assert(!videoQualityIsValidFor(.Screen, VideoQuality(4)), "expected an unknown one refused")
+	assert(
+		!videoQualityIsValidFor(VideoStreamKind(3), .Full),
+		"expected an unknown kind refused",
+	)
+	assert(VIDEO_SOUND_HEADERS_KBPS == 27, "expected 67 bytes, 50 times a second")
 }
 
 @(test)
@@ -92,6 +145,36 @@ testVideoClampSizeKeepsTheAspectRatio :: proc(t: ^testing.T) {
 			),
 		)
 	}
+}
+
+// What each kind's helpers answer. Every number differs, so a kind that took another's shows.
+@(test)
+testVideoKindHelpers :: proc(t: ^testing.T) {
+	_ = t
+	settings := VIDEO_SETTINGS_DEFAULT
+	settings.camera = {maxKbps = 1001, maxWidth = 1002, maxHeight = 1003, maxFps = 11}
+	settings.screen = {maxKbps = 2001, maxWidth = 2002, maxHeight = 2003, maxFps = 21}
+	settings.screenSoundMaxKbps = 201
+	assert(videoSettingsLimitsFor(settings, .Camera) == settings.camera, "the camera's limits")
+	assert(videoSettingsLimitsFor(settings, .Screen) == settings.screen, "the screen's limits")
+	sound := videoSettingsLimitsFor(settings, .ScreenSound)
+	assert(sound == {maxKbps = 201}, fmt.tprintf("expected a bitrate only, got %v", sound))
+
+	for on in ([2]bool{false, true}) {
+		settings.cameraEnabled, settings.screenEnabled = on, !on
+		settings.screenSoundEnabled = on
+		assert(videoSettingsKindEnabled(settings, .Camera) == on, "the camera's switch")
+		assert(videoSettingsKindEnabled(settings, .Screen) == !on, "the screen's switch")
+		assert(videoSettingsKindEnabled(settings, .ScreenSound) == on, "the sound's switch")
+	}
+
+	assert(videoStreamKindPermission(.Camera) == .ShareCamera, "the camera's permission")
+	assert(videoStreamKindPermission(.Screen) == .ShareScreen, "the screen's permission")
+	assert(videoStreamKindPermission(.ScreenSound) == .ShareScreen, "the sound's permission")
+
+	assert(videoKindMinKbps(.Camera, settings.camera) == VIDEO_CAMERA_MIN_KBPS, "its floor")
+	assert(videoKindMinKbps(.Screen, settings.screen) == VIDEO_SCREEN_MIN_KBPS, "its floor")
+	assert(videoKindMinKbps(.ScreenSound, sound) == 201, "expected sound never scaled down")
 }
 
 @(test)

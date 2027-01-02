@@ -44,10 +44,12 @@ testVideoWireConstantsAndValues :: proc(t: ^testing.T) {
 		"expected flags KEYFRAME 1, LAYER_SYNC 2, DISCARDABLE 4, SEALED 8, RESENT 16",
 	)
 	assert(
-		u8(VideoStreamKind.Camera) == 0 && u8(VideoStreamKind.Screen) == 1,
-		"expected VideoStreamKind Camera 0, Screen 1",
+		u8(VideoStreamKind.Camera) == 0 &&
+		u8(VideoStreamKind.Screen) == 1 &&
+		u8(VideoStreamKind.ScreenSound) == 2,
+		"expected VideoStreamKind Camera 0, Screen 1, ScreenSound 2",
 	)
-	assert(u8(VideoCodec.VP9) == 1, "expected VideoCodec VP9 1")
+	assert(u8(VideoCodec.VP9) == 1 && u8(VideoCodec.Opus) == 2, "expected VideoCodec VP9 1, Opus 2")
 	assert(VIDEO_STREAM_SESSION_ID_SIZE == 16, "expected 16-byte stream session IDs")
 	layer := makeVideoLayer(5, 3)
 	assert(layer == 0x1D, fmt.tprintf("expected layer byte 0x1D, got 0x%02x", layer))
@@ -167,6 +169,122 @@ testServerVideoFragmentLayoutAndRelayRewrite :: proc(t: ^testing.T) {
 	)
 }
 
+// The sound of a shared screen (protocol 61, #226): its bytes, and what only a picture may have.
+@(test)
+testVideoSoundFragmentLayoutAndRules :: proc(t: ^testing.T) {
+	_ = t
+	payload: [VIDEO_FRAGMENT_PAYLOAD_MAX]u8
+	for &value, index in payload {
+		value = u8(index + 1)
+	}
+	sound := ClientVideoFragment {
+		roomId        = 0x04030201,
+		kind          = .ScreenSound,
+		flags         = VIDEO_FRAGMENT_FLAG_SEALED,
+		codec         = .Opus,
+		frameNumber   = 0x0D0C0B0A,
+		fragmentCount = 1,
+		timestamp     = 0x14131211,
+		payload       = payload[:3],
+	}
+	clientBuffer: [CLIENT_VIDEO_FRAGMENT_MAX_SIZE]u8
+	serverBuffer: [SERVER_VIDEO_FRAGMENT_MAX_SIZE]u8
+	n, ok := encodeClientVideoFragment(sound, clientBuffer[:])
+	want := [?]u8 {
+		0x01, 0x02, 0x03, 0x04, // roomId
+		2, 0x08, 0, 2, // kind, flags, layer, codec
+		0x0A, 0x0B, 0x0C, 0x0D, // frameNumber
+		0, 0, 1, 0, // fragment 0 of 1
+		0x11, 0x12, 0x13, 0x14, // timestamp
+		1, 2, 3,
+	}
+	assert(ok && string(clientBuffer[:n]) == string(want[:]), "expected the sound's bytes")
+	decoded, result := decodeClientVideoFragment(clientBuffer[:n])
+	assert(result == .Ok && decoded.kind == .ScreenSound && decoded.codec == .Opus, "its fields")
+	server := serverVideoFragmentFromClient(decoded, 0x24232221)
+	n, ok = encodeServerVideoFragment(server, serverBuffer[:])
+	wantServer := [?]u8 {
+		0x01, 0x02, 0x03, 0x04, // roomId
+		0x21, 0x22, 0x23, 0x24, // senderUserId
+		2, 0x08, 0, 2,
+		0x0A, 0x0B, 0x0C, 0x0D,
+		0, 0, 1, 0,
+		0x11, 0x12, 0x13, 0x14,
+		1, 2, 3,
+	}
+	assert(ok && string(serverBuffer[:n]) == string(wantServer[:]), "expected the server's bytes")
+
+	// The rules, by an encoder that refuses and by decoders that say why, in both directions.
+	expect :: proc(fragment: ClientVideoFragment, want: VideoFragmentDecodeResult, what: string) {
+		buffer: [SERVER_VIDEO_FRAGMENT_MAX_SIZE]u8
+		_, encoded := encodeClientVideoFragment(fragment, buffer[:])
+		assert(encoded == (want == .Ok), fmt.tprintf("%s: the encoder", what))
+		server := serverVideoFragmentFromClient(fragment, 1)
+		_, encoded = encodeServerVideoFragment(server, buffer[:])
+		assert(encoded == (want == .Ok), fmt.tprintf("%s: the server's encoder", what))
+
+		// The same header by hand, as a client that does not use this encoder sends it.
+		for server in ([2]bool{false, true}) {
+			buffer = {}
+			at := server ? 8 : 4
+			size := server ? SERVER_VIDEO_FRAGMENT_HEADER_SIZE : CLIENT_VIDEO_FRAGMENT_HEADER_SIZE
+			buffer[at] = u8(fragment.kind)
+			buffer[at + 1] = fragment.flags
+			buffer[at + 2] = fragment.layer
+			buffer[at + 3] = u8(fragment.codec)
+			buffer[at + 8] = u8(fragment.fragmentIndex)
+			buffer[at + 10] = u8(fragment.fragmentCount)
+			data := buffer[:size + len(fragment.payload)]
+			got: VideoFragmentDecodeResult
+			if server {
+				_, got = decodeServerVideoFragment(data)
+			} else {
+				_, got = decodeClientVideoFragment(data)
+			}
+			assert(got == want, fmt.tprintf("%s: expected %v, got %v", what, want, got))
+		}
+	}
+	with :: proc(
+		base: ClientVideoFragment,
+		flags: u8 = 0,
+		layer: u8 = 0,
+		index: u16 = 0,
+		count: u16 = 1,
+		payload: []u8 = nil,
+	) -> ClientVideoFragment {
+		fragment := base
+		fragment.flags, fragment.layer = flags, layer
+		fragment.fragmentIndex, fragment.fragmentCount = index, count
+		fragment.payload = payload if payload != nil else base.payload
+		return fragment
+	}
+	SEALED :: VIDEO_FRAGMENT_FLAG_SEALED
+	expect(with(sound), .Ok, "a plain packet")
+	expect(with(sound, flags = VIDEO_FRAGMENT_FLAG_RESENT | SEALED), .Ok, "a repair")
+	expect(with(sound, flags = VIDEO_FRAGMENT_FLAG_KEYFRAME), .BadSoundHeader, "a keyframe")
+	expect(with(sound, flags = VIDEO_FRAGMENT_FLAG_LAYER_SYNC), .BadSoundHeader, "a layer sync")
+	expect(with(sound, flags = VIDEO_FRAGMENT_FLAG_DISCARDABLE), .BadSoundHeader, "a discardable")
+	for flag in ([]u8{0x20, 0x40, 0x80}) {
+		expect(with(sound, flags = flag), .BadSoundHeader, "a flag without a name")
+		expect(with(sound, flags = flag | SEALED), .BadSoundHeader, "one on a sealed packet")
+	}
+	expect(with(sound, layer = makeVideoLayer(1, 0)), .BadSoundHeader, "a temporal layer")
+	expect(with(sound, layer = makeVideoLayer(0, 1)), .BadSoundHeader, "a spatial layer")
+	expect(with(sound, count = 2), .BadFragmentIndex, "the first of two")
+	expect(with(sound, index = 1, count = 2), .BadFragmentIndex, "the second of two")
+	longest := VIDEO_SOUND_PACKET_MAX_BYTES
+	expect(with(sound, payload = payload[:longest]), .Ok, "the largest packet")
+	expect(with(sound, payload = payload[:longest + 1]), .PayloadTooLarge, "one byte more")
+	longest += VIDEO_E2EE_OVERHEAD
+	expect(with(sound, flags = SEALED, payload = payload[:longest]), .Ok, "the largest sealed")
+	expect(
+		with(sound, flags = SEALED, payload = payload[:longest + 1]),
+		.PayloadTooLarge,
+		"one byte more sealed",
+	)
+	assert(longest == 718, "expected 700 bytes, and 18 for the seal")
+}
+
 @(test)
 testVideoFragmentDecodeErrors :: proc(t: ^testing.T) {
 	_ = t
@@ -217,10 +335,12 @@ testVideoFragmentDecodeErrors :: proc(t: ^testing.T) {
 		want:   VideoFragmentDecodeResult,
 	}
 	cases := [?]Case {
-		{4, 2, .UnknownKind},
+		{4, 2, .UnknownCodec}, // ScreenSound with VP9
+		{4, 3, .UnknownKind},
 		{4, 0xFF, .UnknownKind},
 		{7, 0, .UnknownCodec},
-		{7, 2, .UnknownCodec},
+		{7, 2, .UnknownCodec}, // a screen with Opus
+		{7, 3, .UnknownCodec},
 		{14, 0, .BadFragmentIndex}, // fragmentCount 0
 		{12, 1, .BadFragmentIndex}, // fragmentIndex 1 of 1
 	}
@@ -379,7 +499,7 @@ testVideoNackMalformed :: proc(t: ^testing.T) {
 		reason: string,
 	}
 	cases := [?]Case {
-		{8, 2, "an unknown kind"},
+		{8, 3, "an unknown kind"},
 		{9, 0, "no entries"},
 		{9, 1, "fewer entries than bytes"},
 		{9, 3, "more entries than bytes"},
