@@ -4,11 +4,12 @@ set -euo pipefail
 # Checks the client's Wayland screen share source (screen:portal, #210) end to end in a
 # throwaway dev container: a private PipeWire and WirePlumber, a stand-in screen cast node
 # (dev/tools/screencast-producer.c: a known picture in BGRx, RGBx, NV12 or 10 bits per
-# colour, a size change, a stop, or DMA-BUF only), and a fake portal (dev/tools/screencast-fake-portal, the unit tests'
-# mock ScreenCast portal on a private dbus-daemon) whose OpenPipeWireRemote connects to that
-# PipeWire. `client --screen-check` then goes through the portal flow, negotiates the stream
-# through libhaychat-screencast.so and reads the frames. Never the host's PipeWire, the host's
-# portal or a real screen. Manual, not in CI (it installs PipeWire in the container).
+# colour, a size change, a stop, or DMA-BUF only), and a fake portal
+# (dev/tools/screencast-fake-portal, the unit tests' mock ScreenCast portal on a private
+# dbus-daemon) whose OpenPipeWireRemote connects to that PipeWire. `client --screen-check` then
+# goes through the portal flow, negotiates the stream through libhaychat-screencast.so and reads
+# the frames. Never the host's PipeWire, the host's portal or a real screen. Manual, not in CI
+# (it installs PipeWire in the container).
 #
 # Usage: dev/screencast-pipewire-check.sh   (needs podman and network access for the packages)
 

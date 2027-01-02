@@ -4,8 +4,9 @@
  * picture (left half red, right half blue, a white 16x16 square at the top left) in BGRx,
  * RGBx, NV12 or a format with 10 bits per colour (#429), in shared memory or (to prove the
  * consumer refuses it) only as DMA-BUF. With --also it offers a second format, after the first,
- * and sends the one that was negotiated. It can change its size after some frames (as a resized window or a monitor's mode change does)
- * and stop after some frames (as a compositor does when the user stops sharing).
+ * and sends the one that was negotiated. It can change its size after some frames (as a resized
+ * window or a monitor's mode change does) and stop after some frames (as a compositor does when
+ * the user stops sharing).
  *
  * Usage: screencast-producer [--size WxH] [--format FORMAT] [--also FORMAT] [--fps N]
  *                            [--resize-after N --resize WxH] [--stop-after N]

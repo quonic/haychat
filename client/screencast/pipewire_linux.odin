@@ -156,23 +156,24 @@ pipewireLoadPath :: proc(lib: ^PipeWireLibrary, path: string) -> bool {
 		)
 		return false
 	}
-	if !pipewireSymbolsComplete(&lib.symbols) {
-		lib.errorLength = len(
-			fmt.bprintf(lib.errorBuffer[:], "Screen capture library at %s is incomplete", path),
-		)
-		_ = dynlib.unload_library(lib.symbols.__handle)
-		lib.symbols = {}
-		return false
-	}
-	if abi := lib.symbols.abi_version(); abi != PIPEWIRE_ABI_VERSION {
+	// Before the other symbols: a library of another version may lack some of them.
+	if lib.symbols.abi_version != nil && lib.symbols.abi_version() != PIPEWIRE_ABI_VERSION {
 		lib.errorLength = len(
 			fmt.bprintf(
 				lib.errorBuffer[:],
 				"Screen capture library at %s has ABI %d, not %d",
 				path,
-				abi,
+				lib.symbols.abi_version(),
 				PIPEWIRE_ABI_VERSION,
 			),
+		)
+		_ = dynlib.unload_library(lib.symbols.__handle)
+		lib.symbols = {}
+		return false
+	}
+	if !pipewireSymbolsComplete(&lib.symbols) {
+		lib.errorLength = len(
+			fmt.bprintf(lib.errorBuffer[:], "Screen capture library at %s is incomplete", path),
 		)
 		_ = dynlib.unload_library(lib.symbols.__handle)
 		lib.symbols = {}

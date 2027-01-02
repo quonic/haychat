@@ -12,11 +12,12 @@
  * Negotiation: raw video in BGRx, RGBx, BGRA, RGBA or NV12 (HCS_FORMAT_*, the same numbers
  * as libhaychat-video's HCV_FORMAT_*), or, when the producer has none of these, xRGB_210LE,
  * xBGR_210LE, ARGB_210LE or ABGR_210LE (10 bits per colour, #429), at most
- * max_width x max_height, in shared memory (MemFd or MemPtr) only: no DMA-BUF is offered (no modifiers in the format, no DmaBuf in the
- * buffer types), so a producer that has only DMA-BUF fails the link and the stream ends with
- * an error. Each delivered buffer is copied out of PipeWire on its thread into a triple buffer
- * (the newest wins), and one with 10 bits per colour is brought down to 8 by that copy, so the
- * caller sees it as BGRX or RGBX; hcs_stream_next_frame lends the newest copy to the caller.
+ * max_width x max_height, in shared memory (MemFd or MemPtr) only: no DMA-BUF is offered (no
+ * modifiers in the format, no DmaBuf in the buffer types), so a producer that has only DMA-BUF
+ * fails the link and the stream ends with an error. Each delivered buffer is copied out of
+ * PipeWire on its thread into a triple buffer (the newest wins), and one with 10 bits per colour
+ * is brought down to 8 by that copy, so the caller sees it as BGRX or RGBX;
+ * hcs_stream_next_frame lends the newest copy to the caller.
  */
 #ifndef HAYCHAT_SCREENCAST_H
 #define HAYCHAT_SCREENCAST_H
