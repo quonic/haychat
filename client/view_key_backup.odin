@@ -352,6 +352,9 @@ viewKeyBackupExport :: proc(
 		_ = ui.cutTop(column, labelGap)
 		note := beforeNewAccount ? NEW_ACCOUNT_PASSPHRASE_NOTE : KEY_BACKUP_FIRST_PASSPHRASE_NOTE
 		serverSettingsWrapped(ctx, column, note, theme.fgMuted)
+		if beforeNewAccount && State_newAccountHasOthers(state) {
+			serverSettingsWrapped(ctx, column, NEW_ACCOUNT_OTHERS_ASK_NOTE, theme.fgMuted)
+		}
 		_ = ui.cutTop(column, sectionGap)
 	}
 	// Before a new account they always go along.
@@ -464,6 +467,9 @@ NEW_ACCOUNT_BACKUP_TEXT ::
 	"a passphrase. With the file and the passphrase you can read the old messages later, on a " +
 	"computer that does not have the new account."
 NEW_ACCOUNT_PASSPHRASE_NOTE :: "The file opens only with this passphrase. Nobody can reset it."
+// It becomes the old account's first passphrase (offered_key.odin asks there).
+NEW_ACCOUNT_OTHERS_ASK_NOTE ::
+	"Your other computers will ask whether it was you who set a new passphrase. Say yes there."
 NEW_ACCOUNT_BACKUP_SAVED_TEXT ::
 	"Keep the file, and do not forget its passphrase. Whoever has both has the old account."
 

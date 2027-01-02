@@ -382,7 +382,6 @@ State_pollNewAccount :: proc(state: ^State) -> bool {
 	return true
 }
 
-@(private = "file")
 State_newAccountShown :: proc(state: ^State) -> bool {
 	#partial switch state.devices.page {
 	case .NewAccount, .NewAccountBackup, .NewAccountDone:
