@@ -1702,11 +1702,27 @@ EOF
 # A copy of alice's profile from before her account had a passphrase, which was away since.
 late_script="$work_dir/late.uis"
 cat >"$late_script" <<EOF
-# Her first computer has its place now: that was her.
-wait-text "Another computer has taken this one's place in your account." 20000
+# Her first computer has its place now, and a passphrase, which this one asks about before it takes
+# it. It was her, though she says no at first.
+wait-text "Was it you who set a new passphrase for your account?" 20000
 wait 700
-screenshot $screenshot_dir/81-devices-replaced.bmp
-click-id device-notice 7
+screenshot $screenshot_dir/81-devices-offered.bmp
+click-id device-notice 2
+wait-text "Somebody else can use your account." 5000
+wait 700
+screenshot $screenshot_dir/81a-devices-not-mine.bmp
+click-id not-mine-back
+wait-text "A computer on your account may not be yours." 5000
+wait 300
+screenshot $screenshot_dir/81d-devices-not-mine-list.bmp
+scroll-until "What you have to do…" 700 400 2 20000
+screenshot $screenshot_dir/81f-devices-not-mine-section.bmp
+click-id passphrase-not-mine
+wait-text "Somebody else can use your account." 5000
+scroll-until "It was me after all" 700 400 2 20000
+wait 700
+screenshot $screenshot_dir/81g-devices-not-mine-end.bmp
+click-id not-mine-it-was-me
 wait-text "This computer is now a device of its own." 5000
 screenshot $screenshot_dir/81-devices-copied.bmp
 wait 700
@@ -1718,7 +1734,7 @@ wait-gone "This computer is now a device of its own." 5000
 wait-text "# general" 15000
 wait 1000
 screenshot $screenshot_dir/81c-devices-copied-next.bmp
-# Her other computers give it the locked key, and then it deletes the one that it came with.
+# It has the locked key since she said so, and deletes the one that it came with.
 click-id rail-settings
 click-id settings-tab 6
 scroll-until "Change it…" 700 400 2 20000
@@ -2361,7 +2377,15 @@ computer_window removed "$removed_script" restored
 left=$(cd "$removed_dir" && find . -mindepth 1 | sort | paste -sd' ')
 [[ "$left" == "./notes.txt" ]] || fail "[devices] the removed computer still has $left"
 
-echo "==> [ui] a copy of alice's profile from before her passphrase becomes a device (#86)"
+# Her other session has the same question since she set the passphrase in her window (#463).
+deadline=$((SECONDS + 30))
+until expect_ok alice-watch device-status && [[ "$last_result" == *'"offered":"open"'* ]]; do
+	((SECONDS < deadline)) || fail "[devices] alice's other session does not ask: $last_result"
+	sleep 0.5
+done
+expect_ok alice-watch device-offered yes
+
+echo "==> [ui] a copy of alice's profile from before her passphrase becomes a device (#86, #463)"
 computer_window late "$late_script" alicelate
 [[ $(alice_devices "removed_at = 0") == 3 ]] || fail "[devices] the old copy is no device"
 # The passphrase was set in alice's window, which is the account's first computer. The others got the

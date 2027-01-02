@@ -95,8 +95,8 @@ ACCOUNT_PASSPHRASE_NO_PLACE_TEXT ::
 // know the passphrase.
 ACCOUNT_PASSPHRASE_PAUSE_SECONDS :: 30 * 24 * 60 * 60
 ACCOUNT_PASSPHRASE_TRY_SECONDS :: 365 * 24 * 60 * 60
-// The other computers get the passphrase by themselves when they are started. Only then is it worth
-// a notice that one of them has not.
+// The other computers ask about the passphrase when they are started. Only after a day is it worth
+// a notice that one of them has not got it.
 ACCOUNT_PASSPHRASE_ELSEWHERE_SECONDS :: 24 * 60 * 60
 
 // Why a job did not work, for the user (static).
@@ -378,8 +378,8 @@ accountKeyDoneText :: proc(use: AccountKeyUse) -> string {
 // ── Notices ──────────────────────────────────────────────────────
 
 // Whether the copy of the locked key that is here came from another computer and took the place of
-// another one, and the user has not said OK to that yet: whoever types the old passphrase now, or
-// the one that they set here in the same moment, would be told that it is wrong.
+// another one, and the user has not said OK to that yet. A version before #463 took it without
+// asking, and its profile can still have this to say.
 State_passphraseWasChanged :: proc(state: ^State) -> bool {
 	changedAt := state.config.passphrase_changed_at
 	return changedAt != 0 && changedAt == LockedAccountKey_lockedAt(state.config.lockedKey)
@@ -406,6 +406,7 @@ State_passphrasePutOff :: proc(state: ^State, kind: OwnDeviceNoticeKind) {
 State_passphraseNotice :: proc(state: ^State, devices: []common.DeviceEntry) -> OwnDeviceNotice {
 	now := e2eeNowUnix()
 	config := &state.config
+	_, offered := Config_offeredKey(config^)
 	if !Config_hasPassphrase(config^) {
 		if State_passphraseIsDue(state) {
 			return {
@@ -418,6 +419,7 @@ State_passphraseNotice :: proc(state: ^State, devices: []common.DeviceEntry) -> 
 		}
 		if len(devices) < 2 ||
 		   now < config.passphrase_ask_after ||
+		   offered == .Refused || // They are to make a new account
 		   len(State_newPassphraseRefusal(state)) > 0 {
 			return {}
 		}
@@ -454,8 +456,8 @@ State_passphraseNotice :: proc(state: ^State, devices: []common.DeviceEntry) -> 
 		return {
 			kind = .Elsewhere,
 			title = fmt.tprintf("%s: not protected by the passphrase yet.", title),
-			text = "Start HayChat there once, while this one is running or after it. If nobody " +
-			"uses it any more, remove it.",
+			text = "Start HayChat there, while this one is running or after it, and say that it " +
+			"was you who set it. If nobody uses that computer any more, remove it.",
 		}
 	}
 	if now >= config.passphrase_files_after && len(State_olderKeyBackups(state)) > 0 {
@@ -535,8 +537,9 @@ State_unprotectedDevices :: proc(
 	devices := State_activeDevices(state, buffer)
 	count := 0
 	for device in devices {
+		protection := Config_deviceKeyProtection(state.config, device.deviceKey)
 		if device.deviceKey != own &&
-		   Config_deviceKeyProtection(state.config, device.deviceKey) != .Protected &&
+		   (protection == .Unprotected || protection == .OlderPassphrase) &&
 		   State_sharesServer(state, device.deviceKey) {
 			devices[count] = device
 			count += 1

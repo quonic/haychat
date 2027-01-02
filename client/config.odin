@@ -128,6 +128,11 @@ Config :: struct {
 	// The time in the locked key that came from another computer with another passphrase, until the
 	// user has heard of it (State_passphraseWasChanged).
 	passphrase_changed_at:     u64 `json:"passphrase_changed_at,omitempty"`,
+	// A locked key that another computer of the account sent, in hex, until the user has said
+	// whether it was them who set its passphrase, and after they have said no (#463,
+	// offered_key.odin). Then the time up to which no copy is asked about any more, else 0.
+	offered_locked_key:        string `json:"offered_locked_key,omitempty"`,
+	offered_key_refused_at:    u64 `json:"offered_key_refused_at,omitempty"`,
 	// Not before then (Unix seconds) HayChat says again: that the account, or one of its computers,
 	// has no passphrase; that there are key backups with an older one; and asks whether the user
 	// still knows it.
@@ -306,6 +311,9 @@ loadConfig :: proc() -> (config: Config, err: ConfigError) {
 	now := u64(max(time.time_to_unix(time.now()), 1))
 	accountState, changed, cause := accountFileLoad(configDir, &config, now, isStart = true)
 	if changed {
+		shouldPersist = true
+	}
+	if Config_tidyOfferedKey(&config) {
 		shouldPersist = true
 	}
 	// Without one of these the client would take its account or its contacts for new ones.

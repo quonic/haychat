@@ -566,17 +566,20 @@ testALockedKeyFromAnotherComputer :: proc(t: ^testing.T) {
 	fileWriteTestHook = nil
 	testing.expect(t, !Config_hasPassphrase(state.config), "expected it not taken")
 
-	testing.expect(t, receive(state, other, first), "expected it taken")
-	testing.expect(t, state.config.lockedKey == first, "expected the first one")
-	testing.expect(t, !state.config.device.isSet, "expected nothing else while messages are read")
+	testing.expect(t, receive(state, other, first), "expected it kept for the question")
 	PassphraseTest_tick(&test)
+	testing.expect(t, !Config_hasPassphrase(state.config), "expected it not taken")
+	testing.expect(t, !state.config.device.isSet, "expected nothing else without an answer")
+	offeredKeyTestAnswer(state, true)
+	testing.expect(t, state.config.lockedKey == first, "expected the first one")
 	testing.expect(t, state.config.device.isSet, "expected a key of its own")
 	testing.expect(t, len(state.config.private_key) > 0, "expected the clear key without a server")
 	testing.expect_value(t, confirmed(state, other), 1_800_000_000)
 	testing.expect(t, receive(state, other, first), "expected the same one done with")
 
 	// A later one, before this computer was ready with the first.
-	testing.expect(t, receive(state, other, second), "expected it taken")
+	testing.expect(t, receive(state, other, second), "expected it kept for the question")
+	offeredKeyTestAnswer(state, true)
 	testing.expect_value(t, len(accountTestFilesWith(test.dir, first[:])), 0)
 	PassphraseTest_connect(&test)
 	expectLocked(t, &test, key, "a copy from another computer")
@@ -599,7 +602,8 @@ testALockedKeyFromAnotherComputer :: proc(t: ^testing.T) {
 	if lockedKeyCountsMore(loses, wins) {
 		loses, wins = wins, loses
 	}
-	testing.expect(t, receive(state, other, wins), "expected it taken")
+	testing.expect(t, receive(state, other, wins), "expected it kept for the question")
+	offeredKeyTestAnswer(state, true)
 	testing.expect(t, receive(state, third, loses), "expected it done with")
 	testing.expect(t, state.config.lockedKey == wins, "expected the one that counts kept")
 	protection = Config_deviceKeyProtection(state.config, third.key)
@@ -650,8 +654,11 @@ testAnOldCopyComesBack :: proc(t: ^testing.T) {
 	assert(len(pin.sources) == 1, "expected the mark to be the first computer's word")
 	testing.expect(t, pin.sources[0].deviceKey == original, "expected it named by its key of now")
 
-	testing.expect(t, State_receivedLockedKey(state, original, locked), "expected it taken")
+	testing.expect(t, State_receivedLockedKey(state, original, locked), "expected it kept")
 	PassphraseTest_connect(&test)
+	testing.expect(t, !Config_isLocked(state.config), "expected the clear key until the answer")
+	offeredKeyTestAnswer(state, true)
+	PassphraseTest_tick(&test)
 	expectLocked(t, &test, key, "the old copy")
 	protection := Config_deviceKeyProtection(state.config, original)
 	testing.expect_value(t, protection, DeviceKeyProtection.Protected)
@@ -856,6 +863,17 @@ testPassphrasesOfTheSameSecondEndAsOne :: proc(t: ^testing.T) {
 				item.locked,
 			)
 			assert(done, "expected the item done with")
+			receiver := &states[item.to]
+			if offered, asks := Config_offeredKey(receiver.config); asks == .Open {
+				before := LockedAccountKey_lockedAt(receiver.config.lockedKey)
+				offeredKeyTestAnswer(receiver, true)
+				if before == LockedAccountKey_lockedAt(offered) {
+					// It asks the others to say everything again (State_answerOfferedKey).
+					for from in 0 ..< COMPUTERS {
+						told[from][item.to] = {}
+					}
+				}
+			}
 			arrived += 1
 			assert(arrived < 500, "expected them to agree")
 		}
@@ -878,77 +896,38 @@ testPassphrasesOfTheSameSecondEndAsOne :: proc(t: ^testing.T) {
 	}
 }
 
-// A passphrase that another computer set takes the place of the one that the user knows from this
-// one, so the user hears of it, until they say OK. Not of the first one that this computer gets,
-// not of one that was set here, and not before this computer has it.
+// The question about a passphrase from elsewhere has nothing to do with the user's own next one:
+// that counts here at once, and the file that was made with the one before is an old one. Nothing
+// is asked any more then, and of two from the same second the one that counts is taken or asked.
 @(test)
-testAPassphraseFromElsewhereIsSaid :: proc(t: ^testing.T) {
+testAnOwnPassphraseWhileOneIsOffered :: proc(t: ^testing.T) {
 	test: PassphraseTest
-	PassphraseTest_init(t, &test, "hc86_lock_changed")
+	PassphraseTest_init(t, &test, "hc463_own_passphrase")
 	defer PassphraseTest_deinit(&test)
 	state := &test.state
 	desktop := testDevice()
 	accountTestAddDevice(&state.config, desktop.key, 1_750_000_000)
-	receive :: proc(state: ^State, from: TestDevice, locked: LockedAccountKey) -> bool {
-		return State_receivedLockedKey(state, from.key, locked)
-	}
-	restart :: proc(test: ^PassphraseTest) {
-		PassphraseTest_stop(test)
-		PassphraseTest_start(test, test.dir)
-	}
-	AT :: 1_800_000_000
-	copies: [4]LockedAccountKey
-	for &locked, index in copies {
-		locked = accountTestLock(state.config, AT + u64(index) * 86_400)
-	}
-	assert(receive(state, desktop, copies[0]), "expected the first one taken")
-	PassphraseTest_tick(&test)
-	PassphraseTest_connect(&test)
-	testing.expect(t, Config_isLocked(state.config), "expected the account locked")
-	testing.expect(t, !State_passphraseWasChanged(state), "expected nothing said of the first one")
-
-	// The client ends after config.json was written: the passphrase of before still counts.
-	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
-		return step == .Rename && strings.has_suffix(path, ACCOUNT_FILE_NAME)
-	}
-	testing.expect(t, !receive(state, desktop, copies[1]), "expected it to come again")
-	fileWriteTestHook = nil
-	restart(&test)
-	testing.expect(t, state.config.lockedKey == copies[0], "expected the one of before")
-	testing.expect_value(t, state.config.passphrase_changed_at, AT + 86_400)
-	testing.expect(t, !State_passphraseWasChanged(state), "expected nothing said before it counts")
-
-	assert(receive(state, desktop, copies[1]), "expected the second one taken")
-	restart(&test)
-	notice := State_ownDeviceNotice(state)
-	testing.expect_value(t, notice.kind, OwnDeviceNoticeKind.Changed)
-	testing.expect(t, strings.contains(notice.text, "on 2027-01-16"), notice.text)
-	testing.expect(t, strings.contains(notice.text, "If that was not you, somebody"), notice.text)
-	State_answerDeviceNotice(state, notice, .NotNow)
-	testing.expect(t, !State_passphraseWasChanged(state), "expected it said once")
-	restart(&test)
-	testing.expect(t, !State_passphraseWasChanged(state), "expected it said once")
-
-	// One that is set here is no news, whatever was not read yet.
-	assert(receive(state, desktop, copies[2]), "expected the third one taken")
-	testing.expect(t, State_passphraseWasChanged(state), "expected it said")
-	taken := State_takeLockedKey(state, copies[3])
-	testing.expect_value(t, taken, LockedKeyTaken.Taken)
-	testing.expect(t, !State_passphraseWasChanged(state), "expected nothing said of the user's own")
+	offered := accountTestLock(state.config, deviceNow() + 1_000, "the other passphrase")
+	assert(State_receivedLockedKey(state, desktop.key, offered), "expected it kept")
+	testing.expect_value(t, State_ownDeviceNotice(state).kind, OwnDeviceNoticeKind.Offered)
+	PassphraseTest_lock(&test)
+	testing.expect(t, lockedKeyCountsMore(state.config.lockedKey, offered), "expected it later")
+	testing.expect_value(t, state.config.offered_locked_key, "")
+	testing.expect(t, State_ownDeviceNotice(state).kind != .Offered, "expected nothing asked")
 
 	// Two are set in the same second. The one from the desktop counts.
-	at := LockedAccountKey_lockedAt(copies[3]) + 1
-	here, there := accountTestLock(state.config, at), LockedAccountKey{}
-	there = accountTestLock(state.config, at)
+	at := LockedAccountKey_lockedAt(state.config.lockedKey) + 1
+	here, there := accountTestLock(state.config, at), accountTestLock(state.config, at)
 	if lockedKeyCountsMore(here, there) {
 		here, there = there, here
 	}
-	taken = State_takeLockedKey(state, here)
+	taken := State_takeLockedKey(state, here)
 	testing.expect_value(t, taken, LockedKeyTaken.Taken)
 	State_noteKeyBackup(state, "/backups/here.hckeys", here)
 	testing.expect_value(t, len(State_olderKeyBackups(state)), 0)
-	assert(receive(state, desktop, there), "expected it taken")
-	testing.expect_value(t, State_ownDeviceNotice(state).kind, OwnDeviceNoticeKind.Changed)
+	assert(State_receivedLockedKey(state, desktop.key, there), "expected it kept")
+	offeredKeyTestAnswer(state, true)
+	testing.expect(t, state.config.lockedKey == there, "expected the one that counts")
 	// A file with the one that lost opens with a passphrase that does not count any more.
 	testing.expect_value(t, len(State_olderKeyBackups(state)), 1)
 
@@ -958,14 +937,14 @@ testAPassphraseFromElsewhereIsSaid :: proc(t: ^testing.T) {
 	if lockedKeyCountsMore(there, here) {
 		here, there = there, here
 	}
-	assert(receive(state, desktop, there), "expected it taken")
-	testing.expect(t, State_passphraseWasChanged(state), "expected it said")
+	assert(State_receivedLockedKey(state, desktop.key, there), "expected it kept")
 	taken = State_takeLockedKey(state, here)
 	testing.expect_value(t, taken, LockedKeyTaken.Taken)
-	testing.expect(t, !State_passphraseWasChanged(state), "expected nothing said of the user's own")
-	restart(&test)
+	testing.expect_value(t, state.config.offered_locked_key, "")
+	PassphraseTest_stop(&test)
+	PassphraseTest_start(&test, test.dir)
 	testing.expect(t, state.config.lockedKey == here, "expected the user's own")
-	testing.expect(t, !State_passphraseWasChanged(state), "expected nothing said of the user's own")
+	testing.expect_value(t, state.config.offered_locked_key, "")
 }
 
 // Somebody with the account key dates a copy as late as it goes. The very last second is refused.
@@ -1014,15 +993,16 @@ testACopyOfTheLastSecondDoesNotEndTheChanges :: proc(t: ^testing.T) {
 	State_receivedLockedKey(state, desktop.key, tooLate)
 	testing.expect(t, state.config.lockedKey == before, "expected the last second refused")
 
-	assert(State_receivedLockedKey(state, desktop.key, last), "expected the one before it taken")
+	assert(State_receivedLockedKey(state, desktop.key, last), "expected the one before it kept")
+	offeredKeyTestAnswer(state, true)
 	setAnother(t, state)
 	testing.expect(t, state.config.lockedKey != last, "expected another passphrase")
 	testing.expect_value(t, state.devices.done, ACCOUNT_PASSPHRASE_SET_TEXT)
-	testing.expect(t, !State_passphraseWasChanged(state), "expected nothing said of the user's own")
 
 	// Whoever made the copy can see to it that none has greater bytes. The user is told.
 	greatest := lockWith(&privateKey, max(u8))
-	assert(State_receivedLockedKey(state, desktop.key, greatest), "expected it taken")
+	assert(State_receivedLockedKey(state, desktop.key, greatest), "expected it kept")
+	offeredKeyTestAnswer(state, true)
 	setAnother(t, state)
 	testing.expect(t, state.config.lockedKey == greatest, "expected none to count more")
 	testing.expect_value(t, state.devices.problem, ACCOUNT_PASSPHRASE_OTHER_TEXT)

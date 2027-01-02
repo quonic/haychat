@@ -140,7 +140,9 @@ version has started on a profile, no older one does, so raising it is a breaking
 | `private_key`, `public_key` | The client's Ed25519 identity in hex (64 characters each), generated on first start. A new one is made only when both are missing; one that is not valid is [an error](#a-config-that-cannot-be-read). In an account with a passphrase `private_key` is not there: see `account_key_locked` |
 | `account_key_locked` | `true`: the account has a [passphrase](user-guide.md#the-accounts-passphrase) (#86). `private_key` is not in this file any more but, locked with the passphrase, in [`account.dat`](#accountdat), and this computer signs in with `device_private_key`. Written by HayChat; do not add, change or delete it by hand |
 | `locked_key_devices[]` | What the account's other computers have of the locked key: `device_key` and `confirmed_at`, the last copy that came from it, by the time in it (Unix seconds). A computer sends its copy only once it has the key in no other form, so HayChat says from this which computers have no passphrase yet |
-| `passphrase_changed_at` | The time in the locked key that came from another of the account's computers and took the place of another one here, while the user has not said **OK** to "Your account has a new passphrase." It counts only as long as that copy is the one in `account.dat`. Default 0 |
+| `offered_locked_key` | The locked key (176 bytes in hex) of a passphrase that was set on another of the account's computers, as long as you have not said here that it was you (#463). This computer keeps the key that it has until then. At most one; a later one takes its place, and it goes when this computer has it or a later one. Default: not there |
+| `offered_key_refused_at` | 0: HayChat still asks about `offered_locked_key`. Otherwise you said that it was not you, and no locked key with this time in it or an earlier one is asked about again (Unix seconds). Default 0 |
+| `passphrase_changed_at` | Only from v0.1.0-rc9 and before, which took such a key without asking: the time in it, while the user has not said **OK** to "Your account has a new passphrase." It counts only as long as that copy is the one in `account.dat`. Default 0 |
 | `passphrase_ask_after`, `passphrase_files_after`, `passphrase_try_after` | Until these times (Unix seconds) HayChat does not say again that the account or one of its computers has no passphrase, that there are key backups with an older one, and does not ask whether you still know yours. **Not now** and **Later** set them 30 days ahead; the question comes a year after the passphrase was last typed. Default 0 |
 | `passphrase_seek_after` | Until this time (Unix seconds) this computer does not ask the account's other computers again whether they have the locked key. It asks when the account's lists look as if there was a passphrase and it has none, and then waits 30 days. A computer that has lost its `account.dat` does not wait: it asks after every start. Default 0; back to 0 as soon as it has one |
 | `servers[]` | Configured servers: `id`, `name`, `short_name` (rail label), `host`, `port` |
@@ -313,6 +315,7 @@ table above under the same names, and has nothing that is not a preference:
 - **Left out on purpose:** every key, signature and seed (the account belongs in a key backup),
   the account's computers (`device_lists[]`, `own_devices[]`, `told_device_names[]`,
   `key_backups[]`) and its passphrase (`account_key_locked`, `locked_key_devices[]`,
+  `offered_locked_key`, `offered_key_refused_at`,
   `passphrase_changed_at`, `passphrase_ask_after`, `passphrase_files_after`,
   `passphrase_seek_after`, `passphrase_try_after`), `restored_key_stores`,
   `servers[].use_invite_code`, `servers[].video_screen_restore_token`, the server's `id` and fingerprint; and what belongs to
@@ -367,6 +370,8 @@ Without the passphrase nobody can use it, HayChat included.
   the account's; then a server accepts that key; only then does `private_key` leave `config.json`.
   Until a server was there, the account's key therefore stays in `config.json`, and Settings →
   Devices says so.
+- **A passphrase that was set on another computer** changes nothing in this file before you have said
+  that it was you. Until then the locked key from there is in `config.json`, as `offered_locked_key`.
 - **When it is gone or damaged,** HayChat works as before but can neither add nor remove a computer
   here. It asks the account's other computers for it at every start, and has it back as soon as one
   of them answers. Settings → Devices says that it is missing, and takes the key from a key backup
@@ -421,7 +426,7 @@ passphrase: an account that has none yet gets the one its first backup is made w
   and spells out any byte of a host that is not plain ASCII (`\xNN`).
 - **What an import changes.** `private_key` and `public_key` (or `account.dat`), the
   `encryption_*` keys, `display_name` (when the backup has one), `servers[]` and the whole key store
-  directory are replaced. Of two locked keys of the same account the later one stays. The bundle in `encryption_key_signature` is signed again with a newer
+  directory are replaced. Of two locked keys of the same account the later one stays. An `offered_locked_key` stays if it is later than that one, and HayChat goes on asking about it. The bundle in `encryption_key_signature` is signed again with a newer
   `encryption_key_created_at`, so no contact takes it for an old key served again. The voice, video, picture and link handler keys of this computer stay, and so do
   `servers[].user_voice[]` and `servers[].video_screen_restore_token` of a server that both
   profiles pin to the same key. Its `servers[].picture_*` keys, and entries this version does not
@@ -434,7 +439,7 @@ passphrase: an account that has none yet gets the one its first backup is made w
   - `users[]`: every account pinned here, with its identity key, `first_seen` and `verified` as
     they are here, also when the backup has another identity key for it. From an entry of the
     backup with the same identity key it takes the device lists, for each device the keys with the
-    later `created_at`, and `heard_at` if it is later, the entries of `heard_late` for devices that are not known here, `account_key_replaced_at` if this computer did not know of that, and `verified` and `told_by`, but those only if `first_seen` here is before
+    later `created_at`, and `heard_at` if it is later, the entries of `heard_late` for devices that are not known here, `account_key_replaced_at` if this computer did not know of that and the backup's had heard of the device late (a date that only fitted there is checked again against the `heard_at` of here), and `verified` and `told_by`, but those only if `first_seen` here is before
     the backup was made: the contact may have had another key since then. A `verified` of the backup
     becomes an entry in `told_by`, as the word of the computer that made the backup. Accounts that only the backup has are as
     there.

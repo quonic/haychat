@@ -816,6 +816,28 @@ bridgeConfirm :: proc(transport: ^ClientServerTransport, ids: []int, missed: boo
 
 // ── What a test looks at ─────────────────────────────────────────
 
+// The user says on each of the computers that it was them who set the passphrase.
+OwnTestNet_agree :: proc(computers: ..^OwnTestComputer, loc := #caller_location) {
+	for computer in computers {
+		offeredKeyTestAnswer(&computer.state, true, loc)
+	}
+}
+
+// Answers the question about the passphrase that waits, as the notice does.
+offeredKeyTestAnswer :: proc(state: ^State, isMine: bool, loc := #caller_location) {
+	offered, answer := Config_offeredKey(state.config)
+	assert(answer == .Open, "expected the question", loc)
+	change: DeviceChange
+	if isMine {
+		buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
+		device, _ := State_offeredKeyDevice(state, offered, State_activeDevices(state, &buffer))
+		change = State_offeredKeyWasMine(state, offered, device)
+	} else {
+		change = State_answerOfferedKey(state, offered, false)
+	}
+	assert(change == .Done, "expected the answer kept", loc)
+}
+
 // The messages that wait for the computer.
 OwnTestNet_waiting :: proc(net: ^OwnTestNet, computer: ^OwnTestComputer) -> (count: int) {
 	for mail in net.mail {

@@ -573,7 +573,7 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 	case .Export:
 		if job.err != .None {
 			// One that does not open the account key is not the account's.
-			setResult(form, &form.exportError, accountKeyErrorText(job.err, false))
+			setResult(form, &form.exportError, State_accountKeyErrorText(state, job.err, false))
 			return true
 		}
 		setResult(form, &form.exportedPath, job.path)
@@ -873,7 +873,7 @@ State_keyBackupExport :: proc(state: ^State, job: ^KeyBackupJob) {
 State_keyBackupLocked :: proc(state: ^State, locked: ^KeyBackupJob) {
 	form := &state.keyBackup
 	if locked.err != .None {
-		setResult(form, &form.exportError, accountKeyErrorText(locked.err, false))
+		setResult(form, &form.exportError, State_accountKeyErrorText(state, locked.err, false))
 		return
 	}
 	// If another computer was faster, its passphrase counts, and the export says so.
