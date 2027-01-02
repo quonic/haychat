@@ -203,22 +203,21 @@ videoRouterTestStart :: proc(
 ) {
 	session, ok := common.generateVideoStreamSessionID()
 	assert(ok, "expected a stream session ID")
-	routerTestSendSealed(
-		h,
-		&client.transport,
-		client.peerID,
-		.ClientVideoStart,
-		common.ClientVideoStartPayload {
-			roomId = roomID,
-			kind = kind,
-			streamSessionId = session,
-			codec = .VP9,
-			width = width,
-			height = height,
-			fps = fps,
-			temporalLayers = temporalLayers,
-		},
-	)
+	payload := common.ClientVideoStartPayload {
+		roomId          = roomID,
+		kind            = kind,
+		streamSessionId = session,
+		codec           = .VP9,
+		width           = width,
+		height          = height,
+		fps             = fps,
+		temporalLayers  = temporalLayers,
+	}
+	if kind == .ScreenSound { // it has no picture, so the sizes do not apply
+		payload.codec = .Opus
+		payload.width, payload.height, payload.fps, payload.temporalLayers = 0, 0, 0, 1
+	}
+	routerTestSendSealed(h, &client.transport, client.peerID, .ClientVideoStart, payload)
 }
 
 videoRouterTestSend :: proc(

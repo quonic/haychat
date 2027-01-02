@@ -308,6 +308,7 @@ version below therefore needs clients and servers rebuilt together.
 | 58 | Stopping someone's video (#230, [below](#stopping-someones-video-protocol-58)): `ClientAdminStopVideo{userId, reason}` (277) ends the camera and screen share of an account and keeps it from sharing for ten minutes, by the rules of a kick; `AdminAction.StopVideo` 15 and `ModerationAction.StopVideo` 15. No schema migration |
 | 59 | [Messages between an account's own computers](#messages-between-an-accounts-own-computers-protocol-59) (#86): `ClientOwnDeviceMessage`, `ServerOwnDeviceMessageResult`, `ClientFetchOwnDeviceMessages`, `ServerOwnDeviceMessages` and `ClientConfirmOwnDeviceMessages` (278 to 282), and the envelope kind `OwnDevice` (5) in version 3. An account with one computer never sends or gets any of them. Schema migration 38 |
 | 60 | [A computer that was lost](#a-computer-that-was-lost-protocol-60) (#86): the user's signed word that a removed computer was lost or stolen goes to the account's other computers (item kind 7), and `ClientRemoveAddedByLost` (283) and `ServerRemoveAddedByLostResult` (284) let a member who is not a manager take somebody out of an encrypted room whom that computer had let in. No schema migration |
+| 61 | [The sound of a shared screen](#the-sound-of-a-shared-screen-protocol-61) (#226): `VideoStreamKind.ScreenSound` (2) and `VideoCodec.Opus` (2), and `screenSoundEnabled` and `screenSoundMaxKbps` in `VideoSettings`, with schema migration 39 (the same two in `server_settings`). No new message. HayChat clients change these settings, but neither send nor play sound yet, and show nothing of such a stream |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -2773,10 +2774,10 @@ camera and one screen stream.
   | --- | --- | --- |
   | `roomId` u32 | 0 | 0 |
   | `senderUserId` u32 | – | 4 |
-  | `kind` u8 (Camera 0, Screen 1) | 4 | 8 |
+  | `kind` u8 (Camera 0, Screen 1, ScreenSound 2) | 4 | 8 |
   | `flags` u8 | 5 | 9 |
   | `layer` u8 (temporal ID bits 0-2, spatial ID bits 3-5) | 6 | 10 |
-  | `codec` u8 (VP9 1) | 7 | 11 |
+  | `codec` u8 (VP9 1, Opus 2) | 7 | 11 |
   | `frameNumber` u32 | 8 | 12 |
   | `fragmentIndex` u16 | 12 | 16 |
   | `fragmentCount` u16 | 14 | 18 |
@@ -2785,12 +2786,13 @@ camera and one screen stream.
 
   Flags: `KEYFRAME` 1, `LAYER_SYNC` 2, `DISCARDABLE` 4, `SEALED` 8 (every fragment in an
   encrypted room, never in others), and since protocol 44 `RESENT` 16, set only by the relay on a
-  fragment it repeats for a `VideoNack`; readers ignore unknown bits. `RESENT` is not part of the
+  fragment it repeats for a `VideoNack`; readers ignore unknown bits, except that sound with one does not decode. `RESENT` is not part of the
   frame: the relay clears it on what a sender sends, and a viewer before it opens the frame. `frameNumber` counts one stream
   run's frames from 0 and never wraps; `fragmentCount` is 1..874 (a frame is at most 1 MiB),
   `fragmentIndex` is below it, and every fragment of a frame repeats the header but its index.
   A fragment that is too short, has no or too much payload, a bad index or count, or an unknown
-  kind or codec does not decode.
+  kind or codec does not decode. Opus goes with ScreenSound and VP9 with the other two
+  ([below](#the-sound-of-a-shared-screen-protocol-61)).
 - **Encryption in encrypted rooms** (`common/video_e2ee.odin`). No key of its own: the sender
   derives each stream's key from its current voice key (protocol 21),
   `HKDF-SHA256(ikm = voice key, salt = streamSessionId, info = "haychat-video-key-v1" ‖ kind)`,
@@ -2830,8 +2832,9 @@ camera and one screen stream.
   its streams ("Camera video is turned off on this server", "Screen sharing is turned off on this
   server"), lower caps reach running senders as a new `ServerVideoBitrate` (and a stream listed
   larger than the new caps is listed again at the clamped size), and lower stream limits refuse
-  only new starts.
-- **Starting a stream.** `ClientVideoStart` must name a room, a known kind, VP9, 1..8192 pixels
+  only new starts. Since protocol 61 there are two more settings, for the sound of a shared screen.
+- **Starting a stream.** `ClientVideoStart` must name a room, a known kind with its codec
+  (VP9 for a picture; [sound](#the-sound-of-a-shared-screen-protocol-61) has other rules), 1..8192 pixels
   each way, 1..240 fps and 1..3 temporal layers (else "Invalid video stream"). The checks, in
   order, each refused with `ServerVideoStartRejected{reason}` to the sender only: the session is
   in that room's voice ("Join this room's voice to share video"); the room allows voice ("Voice is
@@ -2951,7 +2954,7 @@ camera and one screen stream.
   the sender's voice room and an active stream of the sender with its codec; `SEALED` on every
   fragment in an encrypted room, with a first fragment (index 0) starting with the sealed version
   byte, and never in a plaintext room; the stream's byte bucket of 1.5 × the target the sender was
-  last told (payload bytes, one second's burst); then each viewer's keyframe gate and layer
+  last told (payload bytes, for sound the headers too; one second's burst); then each viewer's keyframe gate and layer
   filter, decided once per frame at its first fragment so a frame is forwarded whole or not at
   all (fragments of a frame whose first fragment arrives after a newer frame's go to nobody).
   The server announces the two per-session caps in `ServerAuthSuccess.videoSession`
@@ -3031,6 +3034,46 @@ from every device. Voice and chat go on.
 - **The ten minutes** belong to the account: a voice re-join, another room or device, a new
   connection and a kick do not end them. Another stop starts them again; there is no way to end them
   early. They are kept in the server's memory only, so a restart of the server forgets them.
+
+### The sound of a shared screen (protocol 61)
+
+The sound of what somebody shares is a third kind of stream on the video channel (#226,
+[plan](plan/2027-01-02-shared-sound.md)): `ScreenSound` (2) with the codec `Opus` (2), 48 kHz in
+frames of 20 ms. It belongs to its sender's screen share, and only who asks for it gets it. What the
+[video protocol](#video-protocol-36) says holds for it too, with these differences:
+
+- **Fragments.** One frame is one fragment: `fragmentIndex` 0 of `fragmentCount` 1, `layer` 0, and no
+  flags but `SEALED` and `RESENT`. The payload is one Opus packet of at most 700 bytes, in an
+  encrypted room sealed (18 bytes more). Anything else, and a codec that does not belong to the kind,
+  does not decode. `frameNumber` counts the frames that are sent, so a pause leaves no gap.
+  `timestamp` is when the frame's first sample was played at the sharer, on the screen's 90 kHz
+  clock: 1800 more with each frame, and a step of 3600 or more is a pause. The stream key has the
+  kind in it like the others.
+- **Twice.** A sender sends each frame again with the next one, the same bytes without a mark (`S19`
+  in the plan). In an encrypted room it is the same sealed frame: nothing is sealed twice under one
+  nonce.
+- **Starting.** `ClientVideoStart` has width, height and fps 0, one temporal layer and Opus. The
+  checks are those of a screen (ShareScreen), and the session's own screen must run in the same room
+  ("Share your screen first"), and sound must be on ("Sharing sound is turned off on this server").
+  `ServerVideoStreams` lists it with the same zeros. It does not count against
+  `maxStreamsPerRoom` and `maxStreamsPerServer`.
+- **Ending.** It ends with its screen: whatever ends that one, also a new start that replaces it, ends
+  the sound first, with the same reason. Its own stop or its setting ends it alone.
+- **Watching.** Everybody starts at Off, and the only other quality is Full: Low and Paused are
+  refused like an unknown one. It has no keyframes, so the relay forwards it from the next frame on,
+  and `ClientVideoKeyframeRequest` for it is a protocol error.
+- **What the relay does.** It keeps the last 64 frame numbers of each stream of sound. A frame that it
+  has seen goes no further: that is not a drop, `ServerVideoDrops` does not name it, and the stream's
+  byte bucket does not pay for it (the session's two buckets have). For a new one that bucket pays
+  what goes out to one viewer, the payload and 49 bytes of headers. One that is new goes to every
+  viewer at Full, also when a newer one went before it, and into the cache for repairs. A frame counts
+  as lost when its number leaves those 64 without having come. A `VideoNack` gets any frame that the
+  cache has.
+- **Targets.** Its floor is its cap, so the budget is never met by scaling it, only the pictures. In
+  the budget each viewer of it counts 27 kbps more, for the headers of 50 datagrams a second.
+  `VideoLoad` has it in the three sums in kbps and in no count.
+- **Settings.** `VideoSettings.screenSoundEnabled` (default on) and `screenSoundMaxKbps` (default 128,
+  64..256), stored in `server_settings` (migration 39).
 
 ## End-to-end encryption primitives
 

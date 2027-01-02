@@ -127,12 +127,14 @@ json_object() {
 
 # settings_command JSON: the video-settings arguments that set exactly JSON's settings.
 settings_command() {
-	local json=$1 camera screen on_camera=off on_screen=off
+	local json=$1 camera screen on_camera=off on_screen=off on_sound=off
 	[[ "$json" == *'"cameraEnabled":true'* ]] && on_camera=on
 	[[ "$json" == *'"screenEnabled":true'* ]] && on_screen=on
+	[[ "$json" == *'"screenSoundEnabled":true'* ]] && on_sound=on
 	camera=$(json_object "$json" camera)
 	screen=$(json_object "$json" screen)
-	printf '%s' "camera=$on_camera screen=$on_screen"
+	printf '%s' "camera=$on_camera screen=$on_screen sound=$on_sound"
+	printf ' sound-kbps=%s' "$(json_number "$json" screenSoundMaxKbps)"
 	printf ' room-streams=%s' "$(json_number "$json" maxStreamsPerRoom)"
 	printf ' server-streams=%s' "$(json_number "$json" maxStreamsPerServer)"
 	printf ' total-kbps=%s' "$(json_number "$json" maxTotalKbps)"

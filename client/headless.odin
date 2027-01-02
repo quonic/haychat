@@ -2488,8 +2488,9 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"local streams (encoder, network, server target), received streams (frames, loss, " +
 		"layer, decoder, pattern numbers) and channel 3 counters", headlessCommandVideoStats},
 	{"video-settings", 0, 0, .Optional, "video-settings [KEY=VALUE...]",
-		"the server's video settings; with changes (camera|screen=on|off, room-streams, " +
-		"server-streams, total-kbps, camera-|screen-kbps|width|height|fps) admins set them " +
+		"the server's video settings; with changes (camera|screen|sound=on|off, " +
+		"room-streams, server-streams, total-kbps, sound-kbps, " +
+		"camera-|screen-kbps|width|height|fps) admins set them " +
 		"(admin_result video-settings, then video_settings)", headlessCommandVideoSettings},
 	{"video-load", 0, 0, .None, "video-load",
 		"asks for the server's video load (admins): video_load with its streams, viewers, " +
@@ -2504,6 +2505,16 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"drops that share of received video datagrams, each by chance, or with even exactly " +
 		"that share of the original fragments (a -define:HAYCHAT_TEST_FAULTS=true build, " +
 		"whose environment can set it at start)", headlessCommandVideoLoss},
+	{"sound-start", 0, 0, .None, "sound-start",
+		"starts a stream of sound beside this client's screen (the server refuses it without " +
+		"one: video_rejected); only sound-send sends on it", headlessCommandSoundStart},
+	{"sound-stop", 0, 0, .None, "sound-stop", "stops that stream", headlessCommandSoundStop},
+	{"sound-send", 1, 0, .None, "sound-send COUNT",
+		"sends COUNT made-up frames of sound (at most 50), each twice, in a room without " +
+		"encryption", headlessCommandSoundSend},
+	{"sound-ask", 2, 0, .None, "sound-ask USER_ID on|off",
+		"asks the server for that user's sound; what comes is counted in video-stats " +
+		"(network.dropped.SoundNotPlayed)", headlessCommandSoundAsk},
 	{"attach-upload", 1, 0, .Required,
 		"attach-upload ROOM_ID|@USER_ID [--unchecked] [--as-is] FILE...",
 		"uploads a file to a room or a direct conversation; attachment_progress, then " +
@@ -2775,6 +2786,7 @@ HeadlessHarness :: struct {
 	measure:              HeadlessMeasureProbe,
 	lineTimes:            bool,
 	pictures:             HeadlessPictures, // headless_pictures.odin
+	soundFrames:          u32, // sent since sound-start (headless_sound.odin)
 }
 
 HeadlessHarness_deinit :: proc(harness: ^HeadlessHarness) {

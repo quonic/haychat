@@ -151,7 +151,7 @@ buildVideoTiles :: proc(
 	participants := buildVoiceParticipantRows(state, serverID, roomID, allocator)
 	receiveCameras := Config_videoReceiveCameras(state.config)
 	for stream in State_videoRoomStreams(state, serverID, roomID) {
-		if stream.userId == selfUserID || !common.videoStreamKindIsKnown(stream.kind) {
+		if stream.userId == selfUserID || stream.kind not_in VIDEO_PICTURE_KINDS {
 			continue
 		}
 		key := VideoStreamKey{serverID, roomID, stream.userId, stream.kind}
@@ -184,6 +184,7 @@ buildVideoTiles :: proc(
 		case .Camera:
 			tile.needsWatch = !receiveCameras && !tile.watched
 			tile.watchLabel = VIDEO_SHOW_CAMERA_LABEL
+		case .ScreenSound: // not reached: it has no tile
 		}
 		if !tile.needsWatch {
 			tile.note = State_videoStreamNote(state, key)
@@ -444,6 +445,9 @@ videoWantedQuality :: proc(
 	quality: common.VideoQuality,
 	change: bool,
 ) {
+	if kind not_in VIDEO_PICTURE_KINDS {
+		return .Off, false // nothing that is drawn says anything about sound
+	}
 	optIn := kind == .Screen || !receiveCameras
 	if optIn && !watched {
 		return .Off, true
@@ -507,10 +511,10 @@ voiceBarVideoButton :: proc(
 	return button
 }
 
-// Both toggles for the joined voice session (shown only while joined).
+// Both toggles for the joined voice session (shown only while joined). Sound's entry stays empty.
 buildVoiceBarVideoButtons :: proc(state: ^State) -> [common.VideoStreamKind]VoiceBarVideoButton {
 	buttons: [common.VideoStreamKind]VoiceBarVideoButton
-	for kind in common.VideoStreamKind {
+	for kind in VIDEO_PICTURE_KINDS {
 		ok, reason := State_videoCanStart(state, kind)
 		buttons[kind] = voiceBarVideoButton(kind, state.video.local[kind].status, ok, reason)
 	}

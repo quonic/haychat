@@ -1294,8 +1294,12 @@ type "$video_limit"
 scroll-until "Server key" 760 400 2 30000
 click-id admin-video-save 1
 wait-text "Saved." 10000
+# The sound of a shared screen (#226) has a switch and a bitrate there.
+scroll-until "Allow sound with a shared screen" 760 400 -2 30000
+wait-text "Allow sound with a shared screen" 5000
 # Current load (protocol 37, #237): bob's camera and screen, asked for while the screen is open.
-wait-text "Budget in use" 10000
+scroll-until "Budget in use" 760 400 2 30000
+wait-text "Sound bitrate (kbit/s)" 5000
 screenshot $screenshot_dir/73-admin-video.bmp
 scroll-until "Streams per room" 760 400 -2 30000
 click-id admin-video-field 1 0

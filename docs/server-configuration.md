@@ -217,7 +217,11 @@ network thread whatever the admin's video settings say; the admin settings thems
 screen sharing on or off, streams per room and per server, the total video bandwidth and each
 kind's bitrate, size and frame rate caps) are in the database (`server_settings`, migration 20)
 and changed from Server settings → Admin, and an SQL change to them applies at the next server
-start. Out-of-range values are clamped to the range; a value that does not parse uses the default.
+start. So are the two for the sound of a shared screen (protocol 61, migration 39): **Allow sound
+with a shared screen** (`video_screen_sound_enabled`, on) and **Sound bitrate** (`video_screen_sound_max_kbps`, 128
+kbit/s, 64 to 256). Sound is no stream in the limits on streams, and the **Total video** limit never
+lowers it: each listener takes the bitrate and 27 kbit/s of headers from it. No HayChat client sends
+or plays such sound yet. Out-of-range values are clamped to the range; a value that does not parse uses the default.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -233,7 +237,8 @@ from viewers), `video_fragments_resent` and `video_bytes_resent` (part of `video
 (`rate_limited`, `malformed`, `not_watching`), one `video_repair_skips_<reason>` pair per reason a
 fragment was not sent again (`not_forwarded`, `above_layer`, `not_cached`, `repeated`,
 `viewer_budget`, `server_budget`), and `video_drop_reports`, how often a sender was told of its
-drops. Repairs need no setting: they stay within the **Total video** limit the admin set and the
+drops. `video_sound_copies` (protocol 61) counts frames of a shared screen's sound that had arrived
+before: the sender sends each twice, so about half of them is normal. Repairs need no setting: they stay within the **Total video** limit the admin set and the
 per-connection limits above.
 
 For repairs the server keeps the last 300 ms of every watched stream in memory. A stream with a
@@ -246,7 +251,7 @@ asked and each part its answer came from. A stream keeps the parts it took, also
 little, until it ends, loses its last viewer or gets a lower bitrate. Once all are in use, a stream
 that would take more goes on with what it has, and a new one gets its first part from the stream
 that has the most, but never another's only one.
-With more than 128 watched streams the rest have none: their video still flows, but a lost
+With more than 128 watched streams (sound that somebody listens to is one) the rest have none: their video still flows, but a lost
 fragment is not sent again (`video_repair_skips_not_cached`), and the viewer waits for a keyframe.
 
 ### Attachments

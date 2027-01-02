@@ -379,6 +379,7 @@ SQL_TESTS+=,server.testOwnDeviceMessagesAreRefusedAgainstPostgreSQL
 SQL_TESTS+=,server.testOwnDeviceMailboxHasRoomForEveryoneAgainstPostgreSQL
 SQL_TESTS+=,server.testOwnDeviceMessagesGoWithAgeAndDevicesAgainstPostgreSQL
 SQL_TESTS+=,server.testOwnDeviceMessagesMigrationAgainstPostgreSQL
+SQL_TESTS+=,server.testScreenSoundMigrationUpgradesVersion38AgainstPostgreSQL
 # Skipped here: it only measures, with HAYCHAT_CRYPTO_BENCH=1.
 SQL_TESTS+=,server.testRoomDevicesBenchAgainstPostgreSQL
 

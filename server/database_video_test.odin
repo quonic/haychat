@@ -54,6 +54,8 @@ testVideoSettingsStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		maxHeight = 2160,
 		maxFps    = 60,
 	}
+	wanted.screenSoundEnabled = false
+	wanted.screenSoundMaxKbps = common.VIDEO_SETTINGS_SOUND_KBPS_MAX
 	refused := databaseVideoTestRun(conn, {set = true, actorUserId = bob, settings = wanted})
 	assert(
 		!refused.allowed && !refused.changed,
@@ -68,6 +70,19 @@ testVideoSettingsStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		stored.allowed && stored.changed && stored.found && stored.settings == wanted,
 		fmt.tprintf("expected the admin's row written and returned, got %v", stored),
 	)
+	// Each of the sound's two alone is a change too.
+	for change in 0 ..< 2 {
+		if change == 0 {
+			wanted.screenSoundEnabled = true
+		} else {
+			wanted.screenSoundMaxKbps = common.VIDEO_SETTINGS_SOUND_KBPS_MIN
+		}
+		one := databaseVideoTestRun(conn, {set = true, actorUserId = admin, settings = wanted})
+		assert(
+			one.changed && one.settings == wanted,
+			fmt.tprintf("expected the sound's setting %d stored, got %v", change, one),
+		)
+	}
 	again := databaseVideoTestRun(conn, {set = true, actorUserId = admin, settings = wanted})
 	assert(
 		again.allowed && !again.changed && again.settings == wanted,
@@ -113,6 +128,8 @@ testVideoSettingsStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"video_screen_max_height = 2161",
 		"video_camera_max_fps = 0",
 		"video_screen_max_fps = 61",
+		"video_screen_sound_max_kbps = 63",
+		"video_screen_sound_max_kbps = 257",
 	}
 	for violation in violations {
 		databaseDefaultRoomTestExec(conn, "savepoint", "SAVEPOINT video_check")
@@ -131,6 +148,8 @@ testVideoSettingsStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	edges := [?]string {
 		"video_max_streams_per_room = 0, video_max_streams_per_server = 1000",
 		"video_max_total_kbps = 10000000",
+		"video_screen_sound_max_kbps = 64",
+		"video_screen_sound_max_kbps = 256",
 		"video_camera_max_kbps = 100, video_camera_max_width = 160, " +
 		"video_camera_max_height = 120, video_camera_max_fps = 1",
 	}
@@ -175,13 +194,17 @@ testVideoSettingsMigrationUpgradesVersion19AgainstPostgreSQL :: proc(t: ^testing
 	)
 	row := databaseMigrationTestValue(
 		conn,
-		"SELECT concat_ws(',', registration_mode, " + DATABASE_VIDEO_SETTINGS_COLUMNS_SQL +
-		") FROM server_settings",
+		"SELECT concat_ws(',', registration_mode, video_camera_enabled, video_screen_enabled, " +
+		"video_max_streams_per_room, video_max_streams_per_server, video_max_total_kbps, " +
+		"video_camera_max_kbps, video_camera_max_width, video_camera_max_height, " +
+		"video_camera_max_fps, video_screen_max_kbps, video_screen_max_width, " +
+		"video_screen_max_height, video_screen_max_fps) FROM server_settings",
 	)
 	assert(
 		row == "3,t,t,10,32,100000,1500,1280,720,30,3000,1920,1080,30",
 		fmt.tprintf("expected V12's defaults beside the kept mode, got %s", row),
 	)
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:])
 	response := databaseExecuteRequest(conn, common.DatabaseVideoSettingsRequest{})
 	defer delete(response.message)
 	loaded, ok := response.result.(common.DatabaseVideoSettingsResult)
@@ -236,6 +259,78 @@ testVideoSettingsMigrationKeepsItsShape :: proc(t: ^testing.T) {
 		assert(
 			strings.contains(migration.sql, fragment),
 			fmt.tprintf("expected migration 20 to hold %q", fragment),
+		)
+	}
+}
+
+// Migration 39 from version 38 with rows: an admin's video settings stay as they are, sound may be
+// shared at its default, and nothing else changes.
+@(test)
+testScreenSoundMigrationUpgradesVersion38AgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	VERSION :: 39
+	conn, _ := databaseMigrationTestOpen(t, "screen_sound_v38")
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:VERSION - 1])
+	databaseDefaultRoomTestExec(
+		conn,
+		"fill version 38",
+		"INSERT INTO users (nickname, public_key) VALUES ('before', sha256('before')); " +
+		"UPDATE server_settings SET registration_mode = 3, video_camera_enabled = false, " +
+		"video_screen_enabled = false, video_max_streams_per_room = 3, " +
+		"video_screen_max_kbps = 7000",
+	)
+	SETTINGS_SQL ::
+		"SELECT (to_jsonb(s) - 'video_screen_sound_enabled' - 'video_screen_sound_max_kbps')::text " +
+		"FROM server_settings s"
+	kept := databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL)
+	settings := databaseMigrationTestValue(conn, SETTINGS_SQL)
+	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:VERSION])
+	testing.expect_value(
+		t,
+		outcome,
+		DatabaseMigrationOutcome{previousVersion = VERSION - 1, version = VERSION},
+	)
+	databaseMigrationTestValidationPassesFor(conn, DATABASE_MIGRATIONS[:VERSION])
+	testing.expect_value(
+		t,
+		databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL),
+		kept,
+	)
+	testing.expect_value(t, databaseMigrationTestValue(conn, SETTINGS_SQL), settings)
+
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:])
+	expected := common.VIDEO_SETTINGS_DEFAULT
+	expected.cameraEnabled, expected.screenEnabled = false, false
+	expected.maxStreamsPerRoom = 3
+	expected.screen.maxKbps = 7000
+	loaded := databaseVideoTestRun(conn, {})
+	testing.expect(t, loaded.found, "expected the row found")
+	testing.expect_value(t, loaded.settings, expected)
+}
+
+// The migration's defaults and bounds are the ones common/video_protocol.odin holds.
+@(test)
+testScreenSoundMigrationKeepsItsShape :: proc(t: ^testing.T) {
+	migration := DATABASE_MIGRATIONS[38]
+	testing.expect_value(t, migration.version, 39)
+	defaults := common.VIDEO_SETTINGS_DEFAULT
+	fragments := [?]string {
+		fmt.tprintf("sound_enabled BOOLEAN NOT NULL DEFAULT %v", defaults.screenSoundEnabled),
+		fmt.tprintf("sound_max_kbps INTEGER NOT NULL DEFAULT %d", defaults.screenSoundMaxKbps),
+		fmt.tprintf(
+			"BETWEEN %d AND %d",
+			common.VIDEO_SETTINGS_SOUND_KBPS_MIN,
+			common.VIDEO_SETTINGS_SOUND_KBPS_MAX,
+		),
+	}
+	for fragment in fragments {
+		testing.expectf(
+			t,
+			strings.contains(migration.sql, fragment),
+			"expected migration 39 to hold %q",
+			fragment,
 		)
 	}
 }
