@@ -281,7 +281,8 @@ testAStartDropsWhatIsNoOffer :: proc(t: ^testing.T) {
 }
 
 // The account key is here in no form: there is nothing to keep, so nobody is asked. But the copy
-// that the user did not want stays away.
+// that the user did not want stays away, and a later one is asked about, however often it comes.
+// The user's own comes back all the same, and a yes works without a key here.
 @(test)
 testALostKeyIsTakenWithoutAQuestion :: proc(t: ^testing.T) {
 	test: PassphraseTest
@@ -295,20 +296,53 @@ testALostKeyIsTakenWithoutAQuestion :: proc(t: ^testing.T) {
 	own := state.config.lockedKey
 	refused := offer(state, desktop.key, deviceNow() + 100)
 	offeredKeyTestAnswer(state, false)
+	laters := [2]LockedAccountKey {
+		accountTestLock(state.config, deviceNow() + 200, OTHER_PASSPHRASE),
+		accountTestLock(state.config, deviceNow() + 300, OTHER_PASSPHRASE),
+	}
 	PassphraseTest_stop(&test)
-	assert(os.remove(keyBackupTestJoin(test.dir, ACCOUNT_FILE_NAME)) == nil, "expected it gone")
+	path := keyBackupTestJoin(test.dir, ACCOUNT_FILE_NAME)
+	assert(os.remove(path) == nil, "expected it gone")
 	PassphraseTest_start(&test, test.dir)
 	testing.expect(t, State_accountKeyIsMissing(state), "expected it missing")
 	assert(State_receivedLockedKey(state, desktop.key, refused), "expected it done with")
 	testing.expect(t, State_accountKeyIsMissing(state), "expected the refused one not taken")
-	assert(State_receivedLockedKey(state, desktop.key, own), "expected it taken")
-	testing.expect(t, state.config.lockedKey == own, "expected the user's own back")
 	expectOffer(t, state, refused, .Refused)
+	for later, index in laters {
+		isMine := index == 1
+		for _ in 0 ..< 2 {
+			assert(State_receivedLockedKey(state, desktop.key, later), "expected it done with")
+		}
+		testing.expect(t, State_accountKeyIsMissing(state), "expected the later one not taken")
+		expectOffer(t, state, later, .Open)
+		notice := State_ownDeviceNotice(state)
+		testing.expect_value(t, notice.kind, OwnDeviceNoticeKind.Offered)
+		testing.expect(t, !strings.contains(notice.text, "Until you answer"), notice.text)
+		if isMine {
+			State_answerDeviceNotice(state, notice, .ItWasMe)
+			testing.expect(t, state.config.lockedKey == later, "expected it taken after a yes")
+			testing.expect(t, !State_accountKeyIsMissing(state), "expected a key here")
+			expectOffer(t, state, {}, .None)
+			break
+		}
+		State_answerDeviceNotice(state, notice, .No)
+		assert(State_receivedLockedKey(state, desktop.key, own), "expected it taken")
+		testing.expect(t, state.config.lockedKey == own, "expected the user's own back")
+		expectOffer(t, state, later, .Refused)
+		// And it is lost once more.
+		PassphraseTest_stop(&test)
+		assert(os.remove(path) == nil, "expected it gone")
+		PassphraseTest_start(&test, test.dir)
+	}
+	PassphraseTest_stop(&test)
+	PassphraseTest_start(&test, test.dir)
+	testing.expect(t, !State_accountKeyIsMissing(state), "expected it on the disk")
 }
 
 // Somebody sets a passphrase on a copy of the user's only computer, and theirs takes its place.
 // That is one event, and the user is asked once: a yes knows the other computer too, and after a no
-// its notice says what to do. If that one comes first, its answer counts for the passphrase.
+// its notice says what to do. If that one comes first, the
+// answer about it does not count for the passphrase.
 @(test)
 testAPassphraseAndItsComputerAreAskedAboutOnce :: proc(t: ^testing.T) {
 	Case :: enum {
@@ -342,8 +376,9 @@ testAPassphraseAndItsComputerAreAskedAboutOnce :: proc(t: ^testing.T) {
 			notice := State_ownDeviceNotice(state)
 			testing.expect_value(t, notice.kind, OwnDeviceNoticeKind.NewKey)
 			State_answerDeviceNotice(state, notice, .ItWasMe)
-			assert(State_receivedLockedKey(state, stranger.key, locked), "expected it taken")
-			testing.expect(t, state.config.lockedKey == locked, "expected no second question")
+			assert(State_receivedLockedKey(state, stranger.key, locked), "expected it kept")
+			expectOffer(t, state, locked, .Open)
+			testing.expect(t, state.config.lockedKey == {}, "expected nothing taken")
 			continue
 		}
 		assert(State_receivedLockedKey(state, stranger.key, locked), "expected it kept")
@@ -376,43 +411,90 @@ testAPassphraseAndItsComputerAreAskedAboutOnce :: proc(t: ^testing.T) {
 	}
 }
 
-// Only from computers that the user has called theirs, and only the passphrase that the one in the
-// account key's place came with.
+// The user gives the computer that has taken the account key's place a name, or says "It was me" of
+// it. That says nothing of a passphrase, and whoever has the account key chooses when a copy comes
+// and which time is in it. So with a key here each one is asked about: after a no, while another
+// one waits, and when there was none before.
 @(test)
-testAKnownComputerBringsOnlyItsOwnPassphrase :: proc(t: ^testing.T) {
+testAKnownComputerBringsNoPassphraseUnasked :: proc(t: ^testing.T) {
+	Case :: enum {
+		Refused,
+		Open,
+		NoneBefore,
+	}
 	test: PassphraseTest
 	PassphraseTest_init(t, &test, "hc463_known")
 	defer PassphraseTest_deinit(&test)
-	state := &test.state
-	desktop, other := testDevice(), testDevice()
-	at := deviceNow()
-	list := accountTestForgedList(
-		accountTestKey(state.config),
-		State_ownDeviceLists(state).devices[:],
-		desktop.key,
-		at,
-	)
-	assert(State_keepOwnLists(state, {list}), "expected the list kept")
-	PassphraseTest_connect(&test)
-	fits := accountTestLock(state.config, at, OTHER_PASSPHRASE)
-	isTaken := State_takesUnasked(state, desktop.key, fits)
-	testing.expect(t, !isTaken, "expected a question about a computer that nobody knows")
-	assert(State_knowDevice(state, desktop.key), "expected it known")
-	testing.expect(t, State_takesUnasked(state, desktop.key, fits), "expected none")
-	testing.expect(t, !State_takesUnasked(state, other.key, fits), "from an unknown one")
-	accountTestAddDevice(&state.config, other.key, at + 10)
-	assert(State_knowDevice(state, other.key), "expected it known")
-	testing.expect(t, State_takesUnasked(state, other.key, fits), "from one that is known")
-	for lockedAt in ([]u64{at - ACCOUNT_KEY_LEFT_WITHIN_SECONDS - 1, at + 1}) {
-		locked := accountTestLock(state.config, lockedAt, OTHER_PASSPHRASE)
-		testing.expect(t, !State_takesUnasked(state, desktop.key, locked), "of another time")
+	for what in Case {
+		startOver(&test, fmt.tprint(what))
+		state := &test.state
+		stranger := testDevice()
+		at := deviceNow()
+		list := accountTestForgedList(
+			accountTestKey(state.config),
+			State_ownDeviceLists(state).devices[:],
+			stranger.key,
+			at + 1,
+		)
+		assert(State_keepOwnLists(state, {list}), "expected the list kept")
+		PassphraseTest_connect(&test)
+		fits := accountTestLock(state.config, at, OTHER_PASSPHRASE)
+		expected, answer := fits, OfferedKeyAnswer.Open
+		switch what {
+		case .Refused:
+			assert(State_receivedLockedKey(state, stranger.key, fits), "expected it kept")
+			offeredKeyTestAnswer(state, false)
+			answer = .Refused
+		case .Open:
+			expected = offer(state, stranger.key, at + 500)
+		case .NoneBefore:
+		}
+		assert(State_nameDevice(state, stranger.key, "which one is this"), "expected a name")
+		assert(State_receivedLockedKey(state, stranger.key, fits), "expected it done with")
+		expectOffer(t, state, expected, answer)
+		PassphraseTest_connect(&test)
+		PassphraseTest_connect(&test)
+		testing.expectf(t, state.config.lockedKey == {}, "%v: taken unasked", what)
+		testing.expectf(t, len(state.config.private_key) > 0, "%v: no clear key", what)
 	}
-	PassphraseTest_lock(&test)
-	testing.expect(t, !State_takesUnasked(state, desktop.key, fits), "over a passphrase")
 }
 
-// A computer that was removed offers the way back with the key that it has, if a passphrase was set
-// that the user has not called theirs there. Else only another computer brings it back.
+// The time in a copy is the word of whoever made it. So a stranger can choose one that counts for
+// more than the user's own, and after a no to that one the user's own is not asked about either.
+// What is said of their computer is true all the same, and another passphrase is asked about again.
+@(test)
+testANoAlsoSilencesAnEarlierPassphrase :: proc(t: ^testing.T) {
+	test: PassphraseTest
+	PassphraseTest_init(t, &test, "hc463_shadow")
+	defer PassphraseTest_deinit(&test)
+	state := &test.state
+	desktop, other := testDevice(), testDevice()
+	accountTestAddDevice(&state.config, desktop.key, 1_750_000_000)
+	accountTestAddDevice(&state.config, other.key, 1_750_000_000)
+	now := deviceNow()
+	owners := offer(state, desktop.key, now - 100)
+	strangers := offer(state, other.key, now - 99)
+	expectOffer(t, state, strangers, .Open)
+	offeredKeyTestAnswer(state, false)
+	assert(State_receivedLockedKey(state, desktop.key, owners), "expected it done with")
+	expectOffer(t, state, strangers, .Refused)
+	hints := 0
+	for row in buildDeviceRows(state) {
+		if row.deviceKey == desktop.key {
+			hints += 1
+			expected := "It has a passphrase that this computer did not take."
+			testing.expect(t, strings.has_prefix(row.hint, expected), row.hint)
+		}
+	}
+	testing.expect_value(t, hints, 1)
+	changed := offer(state, desktop.key, now)
+	expectOffer(t, state, changed, .Open)
+}
+
+// A computer that was removed offers the way back with the key that it has, while a passphrase
+// waits for an answer there or was refused. Else only another computer brings it back: also a lost
+// one with the clear key, which was off while the user set a passphrase on another one and removed
+// it.
 @(test)
 testARemovedComputerComesBackWithItsKey :: proc(t: ^testing.T) {
 	for hasOffer in ([]bool{false, true}) {
@@ -443,6 +525,39 @@ testARemovedComputerComesBackWithItsKey :: proc(t: ^testing.T) {
 	}
 }
 
+// The same with another computer in the account key's place: the user set the passphrase there
+// while this one was off, and removed this one as lost. Whoever has it gets no button for the way
+// back. Only if it has heard of the passphrase before that, and nobody has answered, it is there.
+@(test)
+testALostComputerDoesNotComeBackWithOneClick :: proc(t: ^testing.T) {
+	test: PassphraseTest
+	PassphraseTest_init(t, &test, "hc463_lost_computer")
+	defer PassphraseTest_deinit(&test)
+	for hasHeard in ([]bool{false, true}) {
+		startOver(&test, fmt.tprint(hasHeard))
+		state := &test.state
+		key := accountTestKey(state.config)
+		testing.expect_value(t, State_becomeDevice(state), DeviceChange.Done)
+		own, _ := Config_deviceKey(state.config)
+		PassphraseTest_connect(&test)
+		owners := testDevice()
+		at := deviceNow() + 5
+		if hasHeard {
+			offer(state, owners.key, at - 1)
+		}
+		entries := make([dynamic]common.DeviceEntry, context.temp_allocator)
+		append(&entries, ..State_ownDeviceLists(state).devices[:])
+		assert(common.removeDevice(&entries, own, at + 1) == .None, "expected it removed")
+		list := accountTestForgedList(key, entries[:], owners.key, at)
+		assert(State_keepOwnLists(state, {list}), "expected the list kept")
+
+		notice := State_ownDeviceNotice(state)
+		testing.expect_value(t, notice.kind, OwnDeviceNoticeKind.Removed)
+		testing.expect_value(t, notice.canReturn, hasHeard)
+		testing.expect_value(t, strings.contains(notice.text, "add it again"), hasHeard)
+	}
+}
+
 // The question and what follows from it, as they are drawn and clicked.
 @(test)
 testTheQuestionAndThePageAfterANo :: proc(t: ^testing.T) {
@@ -470,7 +585,7 @@ testTheQuestionAndThePageAfterANo :: proc(t: ^testing.T) {
 	DevicesViewTest_settle(&test)
 	said := DevicesViewTest_shows(&test, "Another computer has a new one.")
 	testing.expect(t, said, "expected it said of this computer")
-	said = DevicesViewTest_shows(&test, "It has the new passphrase, and this computer does not.")
+	said = DevicesViewTest_shows(&test, "It has a passphrase that this computer has not taken.")
 	testing.expect(t, said, "expected it said of the other one")
 	testing.expect(t, !has(&test, ui.idOf("passphrase-not-mine")), "expected no page yet")
 

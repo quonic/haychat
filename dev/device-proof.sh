@@ -1997,6 +1997,9 @@ sleep 1.1
 secret_command v2 device-passphrase "$passphrase"
 expect_ok v2 device-remove "$(status_field v1c key)"
 wait_status v1c notice Removed
+# The copy still waits there: that is when the window offers "Add this computer again".
+[[ $(status_field v1c offered) == open ]] || fail "v1 forgot the question with its removal"
+with_account_key v1
 sleep 1.1
 expect_ok v1c device-become
 wait_status v1c standing active

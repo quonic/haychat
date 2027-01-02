@@ -210,9 +210,9 @@ State_deviceKeyHint :: proc(state: ^State, deviceKey: common.DevicePublicKeyByte
 		switch _, answer := Config_offeredKey(state.config); answer {
 		case .None:
 		case .Open:
-			return "It has the new passphrase, and this computer does not. Say first whether it was you who set it."
+			return "It has a passphrase that this computer has not taken. Say first whether it was you who set the new one."
 		case .Refused:
-			return "It has the passphrase that you said was not set by you. If it is not your computer, remove it."
+			return "It has a passphrase that this computer did not take. If it is not your computer, remove it."
 		}
 		return ""
 	}

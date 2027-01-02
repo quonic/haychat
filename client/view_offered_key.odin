@@ -22,7 +22,9 @@ viewOfferedKeyNote :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) ->
 		note :=
 			"Another computer has a new one. Until you have said above whether it was you who set " +
 			"it, your account's key stays on this computer without a passphrase."
-		if Config_hasPassphrase(state.config) {
+		if State_accountKeyIsMissing(state) {
+			note = "Another computer has a new one. Say above whether it was you who set it."
+		} else if Config_hasPassphrase(state.config) {
 			note =
 				"Another computer has a new one. Until you have said above whether it was you who " +
 				"set it, the one from before goes on counting on this computer."
@@ -56,7 +58,8 @@ viewNotMine :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) -> (back:
 	labelGap := ui.dp(ctx, SETTINGS_LABEL_GAP)
 	sectionGap := ui.dp(ctx, SETTINGS_SECTION_GAP)
 	removalHeading(ctx, column, NOT_MINE_TITLE)
-	serverSettingsWrapped(ctx, column, NOT_MINE_ABOUT, theme.fg)
+	about := State_accountKeyIsMissing(state) ? NOT_MINE_ABOUT_MISSING : NOT_MINE_ABOUT
+	serverSettingsWrapped(ctx, column, about, theme.fg)
 	_ = ui.cutTop(column, sectionGap)
 
 	serverSettingsWrapped(ctx, column, NOT_MINE_REMOVE_TEXT, theme.fg)

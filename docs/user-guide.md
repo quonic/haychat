@@ -1378,9 +1378,8 @@ others. A name that you give on this computer stays as it is here.
   [My computer was lost or stolen](#my-computer-was-lost-or-stolen).
 - **"This computer was removed from your account."** See
   [On the computer that was removed](#on-the-computer-that-was-removed). When nobody else is left on
-  the account's list, HayChat also offers **Add this computer again**. It does so too when a
-  passphrase was set that you have not said was yours. If you did not remove this computer yourself,
-  add it again, and then remove every computer that is not yours.
+  the account's list, HayChat also offers **Add this computer again**. It does so too while it asks
+  whether it was you who set a new passphrase, and after **No, it was not me**.
 
 ### My Computer Was Lost or Stolen
 
@@ -1512,6 +1511,10 @@ your messages.
     by itself at the next start.
   - The disk can still have parts of what was deleted. Before the computer goes to somebody else, erase
     the whole disk.
+- **Add this computer again** is there when no other computer is left on your account. It is there too
+  when this computer had asked whether it was you who set a new passphrase, and you had not answered or
+  had said **No, it was not me**. If you did not remove this computer yourself, click it, and then remove
+  every computer that is not yours. If you removed it yourself, leave it.
 - To use it again, make a file with **Add a computer…** on one of the others and restore it here.
 
 #### When a contact lost a computer

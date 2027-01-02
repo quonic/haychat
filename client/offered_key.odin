@@ -23,9 +23,8 @@ OfferedKeyAnswer :: enum u8 {
 
 OFFERED_KEY_TITLE :: "Was it you who set a new passphrase for your account?"
 OFFERED_KEY_REFUSED_NOTICE_TEXT ::
-	"You said that it was not you who set the passphrase. Remove that computer: this one can do it, " +
-	"because your account's key is still on it. Then make a new account. Whoever set the " +
-	"passphrase has the key of this one for good."
+	"You said that it was not you who set the new passphrase. If this other computer is not yours, " +
+	"remove it. Then make a new account. Whoever set the passphrase has the key of this one for good."
 // Instead of ACCOUNT_PASSPHRASE_WRONG_TEXT: the user may have typed the one of the other computer.
 OFFERED_KEY_WRONG_TEXT ::
 	"This is not the passphrase that this computer has. Another one was set on another computer. " +
@@ -37,6 +36,12 @@ NOT_MINE_ABOUT ::
 	"This computer did not take their passphrase. Your account's key is still on it, so you can " +
 	"remove computers and tell people. But whoever set the passphrase has the key for good. They " +
 	"can add a computer again at any time, and nobody can take the key away from them. So:"
+// The same when account.dat was lost.
+NOT_MINE_ABOUT_MISSING ::
+	"This computer did not take their passphrase. But your account's key is missing on it, and it " +
+	"needs that to remove another one. A key backup brings it back, or another computer of yours. " +
+	"Whoever set the passphrase has the key for good. They can add a computer again at any time, " +
+	"and nobody can take the key away from them. So:"
 NOT_MINE_REMOVE_TEXT ::
 	"1.  Remove every computer that is not yours. It can then no longer sign in or read new messages."
 NOT_MINE_NO_OTHER_TEXT :: "No other computer is on your account now. Look here again later."
@@ -122,37 +127,19 @@ State_offerLockedKey :: proc(state: ^State, locked: LockedAccountKey) -> (isDone
 	return true
 }
 
-// Whether a copy from another computer is taken without a question:
+// Whether a copy from another computer is taken without a question: only when the account key is
+// here in no form (account.dat was lost), so there is nothing to keep. And then never the copy that
+// waits or that the user did not want, nor one that counts for more than that.
 //
-// - The account key is here in no form (account.dat was lost), so there is nothing to keep. But
-//   never the very copy that the user did not want.
-// - The user has said "It was me" of the computer that took the account key's place because of a
-//   passphrase (OwnDeviceNoticeKind.NewKey), and this one is from then and comes from a computer
-//   that they know.
-State_takesUnasked :: proc(
-	state: ^State,
-	from: common.DevicePublicKeyBytes,
-	locked: LockedAccountKey,
-) -> bool {
-	if State_accountKeyIsMissing(state) {
-		offered, answer := Config_offeredKey(state.config)
-		return answer != .Refused || locked != offered
-	}
-	if state.config.lockedKey != {} {
+// With a key here every copy that counts for more is asked about, whoever sends it. That the user
+// has given its sender a name, or has said "It was me" of it, says nothing of the passphrase, and
+// the time in a copy is the word of whoever made it.
+State_takesUnasked :: proc(state: ^State, locked: LockedAccountKey) -> bool {
+	if !State_accountKeyIsMissing(state) {
 		return false
 	}
-	known := State_ownDeviceLists(state)
-	after, account, isReplaced := common.KnownDeviceLists_deviceAfterAccountKey(known)
-	lockedAt := LockedAccountKey_lockedAt(locked)
-	own, _ := Config_deviceKey(state.config)
-	return(
-		isReplaced &&
-		after.deviceKey != own &&
-		Config_ownDeviceIndex(state.config, after.deviceKey) >= 0 &&
-		Config_ownDeviceIndex(state.config, from) >= 0 &&
-		account.removedAt >= lockedAt &&
-		account.removedAt - lockedAt <= ACCOUNT_KEY_LEFT_WITHIN_SECONDS \
-	)
+	offered, answer := Config_offeredKey(state.config)
+	return answer == .None || lockedKeyCountsMore(offered, locked)
 }
 
 // ── The user's answer ────────────────────────────────────────────
@@ -293,23 +280,14 @@ State_accountKeyErrorText :: proc(state: ^State, err: KeyBackupError, fromBackup
 
 // ── A computer that somebody removed ─────────────────────────────
 
-// Whether a computer that was removed offers the way back, with the account key that it still has.
-// Mostly the user removed it themselves, and a click would undo that. But if a passphrase was set
-// that they have not called their own here, it can have been somebody else: there is a copy of it,
-// or another computer took the account key's place.
+// Whether a computer that was removed offers the way back, with the account key that it still has:
+// while a copy of a passphrase waits for the user's answer, or they have said no to it. Else the
+// user mostly removed it themselves, and whoever has a lost computer would undo that with one
+// click.
 State_canReturnWithKey :: proc(state: ^State) -> bool {
 	if len(state.config.private_key) == 0 && state.config.lockedKey == {} {
 		return false
 	}
-	if _, answer := Config_offeredKey(state.config); answer != .None {
-		return true
-	}
-	known := State_ownDeviceLists(state)
-	after, _, isReplaced := common.KnownDeviceLists_deviceAfterAccountKey(known)
-	own, _ := Config_deviceKey(state.config)
-	return(
-		isReplaced &&
-		after.deviceKey != own &&
-		Config_ownDeviceIndex(state.config, after.deviceKey) < 0 \
-	)
+	_, answer := Config_offeredKey(state.config)
+	return answer != .None
 }

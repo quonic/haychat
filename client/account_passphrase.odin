@@ -400,7 +400,7 @@ State_receivedLockedKey :: proc(
 		fmt.println("[Warning] Another computer of the account sent a locked key that is not one")
 		return true
 	case .Taken:
-		if !State_takesUnasked(state, from, locked) {
+		if !State_takesUnasked(state, locked) {
 			if !State_offerLockedKey(state, locked) {
 				return false
 			}

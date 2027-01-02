@@ -2114,9 +2114,9 @@ Points that sections 5.6 and 10 to 12 leave open or that turned out differently.
   page that asks. It says that whoever has the computer can add it again, and promises nothing about
   a passphrase.
 - **A removed computer** is told to restore a file from one of the others. **Add this computer
-  again** is there only when no computer is left on the list, or when a passphrase was set that the
-  user has not called their own (#463, 12.2): else the user has one that can make a file, and a click
-  on the removed one would undo what they did there. It cannot add or remove others.
+  again** is there only when no computer is left on the list, or while a copy of a passphrase waits for
+  an answer on this one or was refused (#463, 12.2): else the user has one that can make a file, and a
+  click on the removed one would undo what they did there. It cannot add or remove others.
 - **With five active devices** the first computer of the account is one of the choices, as "The
   computer that this one is a copy of" if it is that.
 - **"Delete everything on this computer"** (12) came with MD6 (12.2).
@@ -2186,7 +2186,7 @@ computer of theirs. As long as the user's own computer was off, no contact had a
   every passphrase. Until #463 they took it, and deleted the clear key or the locked one that they
   had. So from then on **Remove it…** asked for a passphrase that only the stranger knew.
 - **Since #463 they ask first** (12.2, "Asking first"). In all three cases the notice is "Was it you who
-  set a new passphrase for your account?", and it is the only question about what was done once. The
+  set a new passphrase for your account?", and mostly it is the only question about what was done once. The
   notices of the table come only where there is nothing to ask about: the locked key did not reach
   this computer or came after the list, or the user has set a passphrase of their own here since. A
   user who says no can remove the stranger's computer. The stranger has the account's key all the same,
@@ -2598,11 +2598,11 @@ account long enough to make another one and tell their contacts. No text promise
    | --- | --- |
    | A key backup is restored, or the key is taken from one | No. The user has just typed its passphrase. A copy that waits and counts for more than the file's still waits after it. |
    | Messages are added from a backup | It brings no key |
-   | `account.dat` is lost | No. There is nothing to keep, and without the key this computer could do nothing. Only the very copy that was refused is not taken. |
+   | `account.dat` is lost | No. There is nothing to keep, and without the key this computer could do nothing. But while a copy waits or was refused, neither that one is taken nor one that counts for more: a later one is asked about, as with a key. An earlier one is taken, so that the user's own comes back. |
    | The user types a passphrase here while a copy waits | No. Theirs gets a later time than the one that waits, so it counts for more everywhere, and the question ends with it (`Config_nextLockedAt`). The notice about the other computer stays. |
    | Two copies of one second | Of two that wait the one that counts more is asked about. After a yes to one from the second of the passphrase that was here, the others are asked for everything, because what is noted of them goes by the time alone. |
-   | The user has said "It was me" to the computer that took the account key's place, before the locked key came | No, if the copy is from the 120 seconds before that change and comes from a computer that the user knows. It is the same event, and was asked about once. |
-   | This computer was removed while it had not answered | It offers **Add this computer again** (below) |
+   | The user has said "It was me" to the computer that took the account key's place, before the locked key came | Yes. What the user knows of a computer, or its name, says nothing of a passphrase, and the time in a copy is the word of whoever made it. Mostly both come within seconds, and then there is one question. |
+   | This computer was removed while a copy waited or was refused | It offers **Add this computer again** (below) |
 
 6. **One question for one event.** If another computer got a key of its own because of the passphrase,
    the question says so, and **Yes, it was me** answers for both. After a no the notice of that
@@ -2620,8 +2620,7 @@ account long enough to make another one and tell their contacts. No text promise
 - **A computer that the stranger removed comes back with its key.** Removing the others is the first thing
   that a stranger would do. Until #463 a removed computer offered **Add this computer again** only when
   nobody was left on the list (12.1). Now it does so too when it has the account key and a copy waits
-  or was refused, or when a computer that its user has not called their own has the account key's place.
-  It says that somebody else has the account's key if it was not the user who removed it
+  or was refused. It says that somebody else has the account's key if it was not the user who removed it
   (`State_canReturnWithKey`).
 - **After a no the client stops asking for a passphrase.** "Protect this account…" stays on the page,
   but neither the reminder nor the notice after a loss comes: the user is to make another account.
@@ -2631,11 +2630,23 @@ What it does not help against:
 - **The stranger can do the same.** They can remove the user's computers as often as the user removes
   theirs, and read along in between. Who stays is who does it last.
 - **A removal without a passphrase** looks like one of the user's own. Somebody who only adds and removes
-  computers leaves no copy and no device in the account key's place, and the removed computer does not
-  offer the way back then.
-- **Two passphrases in a row.** If a stranger sets one right after the user did, and this computer was
-  off, it asks once, about the later one. A user who says yes without looking at the time takes the
-  wrong one. The question has the day and the time for that reason.
+  computers leaves no copy, and the removed computer does not offer the way back then.
+- **A computer that was off during the whole attack** and is removed before it has heard of the
+  passphrase does not offer the way back, as in v0.1.0-rc9. Nothing on it tells a stranger's removal
+  from the user's own, and there the button would be worse: whoever has a lost computer with the clear
+  key could undo its removal with one click.
+- **A lost computer that was online between the passphrase and its removal** has that button, if nobody
+  said yes there. With a clear key on it, whoever has it could come back without the button too. With a
+  passphrase from before, the button asks for that one.
+- **Two passphrases at once.** The time in a copy is the word of whoever made it. A stranger can
+  choose one that counts for more than the user's own, and then this computer asks once, about the
+  stranger's. The time in the question tells a user that something is wrong only if it is one at which
+  they set none. A yes takes the wrong one. A no also silences the user's own earlier copy on this
+  computer, which goes on with the key that it has. When the user changes the passphrase on the other
+  computer, this one asks again (`testANoAlsoSilencesAnEarlierPassphrase`). That is why Settings →
+  Devices says of a computer only that it has a passphrase that this one did not take.
+- **A computer that has lost its `account.dat` remembers one refused copy.** After a no to two of them,
+  the earlier one is taken there if it comes again, because it looks like the user's own.
 - **A folder that was put back from before the passphrase** has forgotten the answer and asks again. So
   does a copy that was dated years ahead and refused, if another one took its place in the meantime.
 - **A computer on which the user never answers** keeps the clear key for as long as that is so.
@@ -2683,7 +2694,7 @@ Tests: `client/offered_key_test.odin`, and steps 13, 14, 16, 18, 23 and 24 of `.
 
 | Where | What is in it after the locking |
 | --- | --- |
-| `config.json` | This computer's own key and its encryption keys, the older ones too. With them the thief is this computer until it is removed. Not the account key. The paths of the key backups. |
+| `config.json` | This computer's own key and its encryption keys, the older ones too. With them the thief is this computer until it is removed. Not the account key. The paths of the key backups. While a passphrase from another computer waits for the user's answer, or was refused, the account key locked with that one (`offered_locked_key`): the thief can try passphrases on it. Without a yes, a computer that had no passphrase has the clear key too. |
 | `account.dat` | The locked account key, so the thief can try passphrases. The account's lists, which are no secret. |
 | `storage.key` and `cache/` | The messages of this computer: the first opens the second. No key of the account. |
 | `keys/` | Contacts' keys and room keys, as before |

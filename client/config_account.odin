@@ -378,6 +378,7 @@ Config_deviceKeyProtection :: proc(
 // How long after the account's first passphrase the computer that set it has a key of its own at
 // the latest: at once, or a minute later when the config could not be written
 // (State_accountLockTick).
+@(private = "file")
 ACCOUNT_KEY_LEFT_WITHIN_SECONDS :: 2 * 60
 
 // Whether a computer that was removed surely has the account key in the clear, whatever happens to
